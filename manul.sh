@@ -453,14 +453,14 @@ have() { command -v "$1" >/dev/null 2>&1; }
 run_if_changed() {
   local label="$1" watch_dir="$2"; shift 2
   local before after start end dur
-  before=$(find "$watch_dir" -type f 2>/dev/null | sort | xargs shasum 2>/dev/null | shasum | cut -d' ' -f1)
+  before=$(find "$watch_dir" -type f -print0 2>/dev/null | sort -z | xargs -0 shasum 2>/dev/null | shasum | cut -d' ' -f1)
   printf '%s$ %s%s\n' "${DIM}" "$*" "${RESET}"
   start=$(date +%s)
   "$@"
   local rc=$?
   end=$(date +%s)
   dur=$((end - start))
-  after=$(find "$watch_dir" -type f 2>/dev/null | sort | xargs shasum 2>/dev/null | shasum | cut -d' ' -f1)
+  after=$(find "$watch_dir" -type f -print0 2>/dev/null | sort -z | xargs -0 shasum 2>/dev/null | shasum | cut -d' ' -f1)
   if [[ "$rc" == "0" ]]; then
     printf '%s✓ %s%s %s(%ds)%s\n' "${GREEN}" "$label" "${RESET}" "${DIM}" "$dur" "${RESET}"
     [[ "$before" != "$after" ]] && RESULTS+=("${GREEN}✓${RESET} ${CURRENT_COLOR}${label}${RESET} ${DIM}(${dur}s)${RESET}")

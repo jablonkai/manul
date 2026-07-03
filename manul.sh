@@ -731,7 +731,9 @@ registry_remove() {  # abs-path
 }
 
 # Prints registered project paths, skipping comments, blanks, and (with a
-# warning) directories that no longer exist.
+# warning) directories that no longer exist. Output is consumed by
+# do_projects, so it must stay machine-clean — annotated human output lives
+# in 'project list'.
 registry_list() {
   [[ -f "$REGISTRY_FILE" ]] || return 0
   local line
@@ -740,7 +742,7 @@ registry_list() {
     if [[ -d "$line" ]]; then
       echo "$line"
     else
-      echo "warning: registered project no longer exists: $line" >&2
+      echo "warning: registered project no longer exists: $line (run '$(basename "$0") project prune')" >&2
     fi
   done < "$REGISTRY_FILE"
 }
@@ -1546,7 +1548,35 @@ cmd_project() {
       echo "removed: $root"
       ;;
     list)
-      registry_list
+      if [[ -f "$REGISTRY_FILE" ]]; then
+        local line
+        while IFS= read -r line || [[ -n "$line" ]]; do
+          [[ -z "$line" || "$line" == \#* ]] && continue
+          if [[ -d "$line" ]]; then
+            echo "$line"
+          else
+            echo "$line  (missing — run '$(basename "$0") project prune')"
+          fi
+        done < "$REGISTRY_FILE"
+      fi
+      ;;
+    prune)
+      if [[ ! -f "$REGISTRY_FILE" ]]; then
+        echo "nothing to prune"
+        return 0
+      fi
+      local line removed=0
+      local missing=()
+      while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ -z "$line" || "$line" == \#* ]] && continue
+        [[ -d "$line" ]] || missing+=("$line")
+      done < "$REGISTRY_FILE"
+      for line in ${missing[@]+"${missing[@]}"}; do
+        registry_remove "$line"
+        echo "pruned: $line"
+        removed=$((removed + 1))
+      done
+      ((removed)) || echo "nothing to prune"
       ;;
     init)
       root=$(cd "${1:-$PWD}" 2>/dev/null && pwd) || {
@@ -1561,7 +1591,7 @@ cmd_project() {
       echo "registered: $root"
       ;;
     *)
-      echo "usage: $(basename "$0") project add|remove|list|init [PATH]" >&2
+      echo "usage: $(basename "$0") project add|remove|list|prune|init [PATH]" >&2
       return 2
       ;;
   esac

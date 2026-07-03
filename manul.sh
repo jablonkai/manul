@@ -5,6 +5,9 @@
 
 set -u
 
+MANUL_VERSION="0.1.0"
+readonly MANUL_VERSION
+
 # =========================================================================
 # DEFAULT CONFIG
 # Everything in this section can be overridden (or extended with +=) from
@@ -1328,6 +1331,7 @@ Failures in one step do not abort the rest.
 
 ${BOLD}Options:${RESET}
   -h, --help            Show this help and exit
+  -V, --version         Print version and exit
   -l, --list            List available step IDs and exit
   -o, --only IDS        Comma-separated list of step IDs to run
                         (may be passed multiple times; combines with positional IDs)
@@ -1535,6 +1539,7 @@ add_csv() {
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
+    -V|--version) echo "manul $MANUL_VERSION"; exit 0 ;;
     -l|--list) list_steps; exit 0 ;;
     -o|--only)
       [[ $# -ge 2 ]] || { echo "error: --only requires an argument" >&2; exit 2; }

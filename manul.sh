@@ -1023,7 +1023,7 @@ do_cleanup() {
   fi
 
   # Android Studio cache cleanup
-  if [[ -d "$HOME/Library/Caches/Google" ]]; then
+  if compgen -G "$HOME/Library/Caches/Google/AndroidStudio*" > /dev/null 2>&1; then
     run "rm -rf ~/Library/Caches/Google/AndroidStudio*" rm -rf "$HOME"/Library/Caches/Google/AndroidStudio*
   else
     cleanup_skip "android studio cache cleanup" "android studio not found"

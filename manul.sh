@@ -928,8 +928,8 @@ do_cleanup() {
   fi
 
   # Playwright cache cleanup
-  if [[ -d "$HOME/.cache/ms-playwright" ]]; then
-    run "rm -rf ~/.cache/ms-playwright" rm -rf "$HOME"/.cache/ms-playwright
+  if [[ -d "$HOME/Library/Caches/ms-playwright" ]]; then
+    run "rm -rf ~/Library/Caches/ms-playwright" rm -rf "$HOME"/Library/Caches/ms-playwright
   else
     cleanup_skip "playwright cache cleanup" "playwright cache not found"
   fi
@@ -981,8 +981,8 @@ do_cleanup() {
   fi
 
   # Go cache cleanup
-  if [[ -d "$HOME/.cache/go-build" ]]; then
-    run "rm -rf ~/.cache/go-build" rm -rf "$HOME"/.cache/go-build
+  if [[ -d "$HOME/Library/Caches/go-build" ]]; then
+    run "rm -rf ~/Library/Caches/go-build" rm -rf "$HOME"/Library/Caches/go-build
   else
     cleanup_skip "go cache cleanup" "go cache not found"
   fi
@@ -1016,8 +1016,8 @@ do_cleanup() {
   fi
 
   # JetBrains IDE caches cleanup
-  if [[ -d "$HOME/.cache/JetBrains" ]]; then
-    run "rm -rf ~/.cache/JetBrains" rm -rf "$HOME"/.cache/JetBrains
+  if [[ -d "$HOME/Library/Caches/JetBrains" ]]; then
+    run "rm -rf ~/Library/Caches/JetBrains" rm -rf "$HOME"/Library/Caches/JetBrains
   else
     cleanup_skip "jetbrains cache cleanup" "jetbrains cache not found"
   fi
@@ -1285,8 +1285,9 @@ do_init() {
     skip "install context7 CLI (ctx7)" "npm not installed"
   fi
   # playwright-cli — backs the repo's playwright-cli skill (browser automation).
-  # Browsers download lazily on first use; the trailing cleanup step prunes
-  # ~/.cache/ms-playwright, so don't warm them up here.
+  # Browsers download lazily on first use; note that the trailing cleanup step
+  # wipes ~/Library/Caches/ms-playwright via the blanket ~/Library/Caches/* rm,
+  # so don't warm them up here (they'd be deleted immediately).
   if have npm; then
     ensure_cmd playwright-cli "Playwright CLI" npm install -g @playwright/cli@latest
   else

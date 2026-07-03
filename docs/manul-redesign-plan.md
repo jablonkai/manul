@@ -1,3 +1,5 @@
+> **Historical document** — this redesign plan predates the implementation and has drifted from it (e.g. `GROUPS` is now `SKILL_GROUPS`). See the README for current behavior.
+
 # `manul` — az update-all.sh config-vezérelt újratervezése
 
 > Név: **manul** (Pallas-macska) — a user választása; a `devup` munkanevet váltotta. A név szabad a gépen (`command -v manul` üres).

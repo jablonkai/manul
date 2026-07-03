@@ -507,7 +507,7 @@ do_android_skills() {
   fi
 
   resolve_skills ${ENABLED_GROUPS[@]+"${ENABLED_GROUPS[@]}"} -- \
-    ${EXTRA_SKILLS[@]+"${EXTRA_SKILLS[@]}"} || return
+    ${EXTRA_SKILLS[@]+"${EXTRA_SKILLS[@]}"} || { skip "android skills" "unknown group in ENABLED_GROUPS"; return; }
 
   if ((${#RESOLVED_ANDROID_SKILLS[@]} == 0)); then
     skip "android skills" "no android skills in enabled groups"
@@ -634,7 +634,7 @@ do_skills() {
   fi
 
   resolve_skills ${ENABLED_GROUPS[@]+"${ENABLED_GROUPS[@]}"} -- \
-    ${EXTRA_SKILLS[@]+"${EXTRA_SKILLS[@]}"} || return
+    ${EXTRA_SKILLS[@]+"${EXTRA_SKILLS[@]}"} || { skip "gh skill" "unknown group in ENABLED_GROUPS"; return; }
 
   if ((${#RESOLVED_GH_SKILLS[@]} == 0)); then
     skip "gh skill" "no gh skills in enabled groups"

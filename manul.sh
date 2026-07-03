@@ -740,9 +740,40 @@ registry_list() {
   done < "$REGISTRY_FILE"
 }
 
+# Validates that a .manul.conf contains nothing but blank lines, comments,
+# and literal assignments (= or +=) to SKILL_GROUPS / EXTRA_SKILLS / TARGETS.
+# Values must be literal words or quoted strings — no command substitution,
+# variable expansion, or any other command syntax — because the file is
+# sourced (i.e. executed) afterwards and may come from an untrusted repo.
+# Rejects the whole file on the first offending line and returns 1.
+validate_project_config() {  # conf-file
+  local conf="$1" line lineno=0
+  local sq="'[^']*'"                       # single-quoted literal
+  local dq='"[^"$`\]*"'                    # double-quoted literal, no $ ` \
+  local word='[A-Za-z0-9_.:/@%+-]+'        # bare-word literal
+  local elem="($word|$dq|$sq)"
+  local blank_re='^[[:space:]]*(#.*)?$'
+  local assign_re="^[[:space:]]*(SKILL_GROUPS|EXTRA_SKILLS|TARGETS)\+?=(\(([[:space:]]*$elem)*[[:space:]]*\)|$elem?)[[:space:]]*(#.*)?$"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    lineno=$((lineno + 1))
+    [[ "$line" =~ $blank_re ]] && continue
+    [[ "$line" =~ $assign_re ]] && continue
+    {
+      echo "warning: REFUSING to load $conf"
+      echo "         line $lineno is not a literal SKILL_GROUPS/EXTRA_SKILLS/TARGETS assignment:"
+      echo "         $line"
+      echo "         (the file is executed as bash, so anything else could run arbitrary code)"
+    } >&2
+    return 1
+  done < "$conf"
+  return 0
+}
+
 # Reads a project's .manul.conf into PROJ_GROUPS / PROJ_SKILLS / PROJ_TARGETS.
-# The file is sourced in a subshell so it cannot alter global state; only the
-# variables SKILL_GROUPS, EXTRA_SKILLS, and TARGETS are honored.
+# The file is validated first (literal assignments only, see
+# validate_project_config) and skipped entirely if anything else is found;
+# only then is it sourced, in a subshell so it cannot alter global state.
+# Only the variables SKILL_GROUPS, EXTRA_SKILLS, and TARGETS are honored.
 # (Not GROUPS — bash silently ignores assignments to that special variable.)
 load_project_config() {  # project_root
   local conf="$1/$PROJECT_CONF_NAME"
@@ -750,6 +781,7 @@ load_project_config() {  # project_root
   PROJ_SKILLS=()
   PROJ_TARGETS=(${DEFAULT_PROJECT_TARGETS[@]+"${DEFAULT_PROJECT_TARGETS[@]}"})
   [[ -f "$conf" ]] || return 1
+  validate_project_config "$conf" || return 1
   local out
   out=$(
     SKILL_GROUPS=(); EXTRA_SKILLS=(); TARGETS=()

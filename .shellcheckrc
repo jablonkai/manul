@@ -5,3 +5,10 @@ disable=SC2034
 # SC2329 (function never invoked): do_* step functions are dispatched
 # dynamically as "do_${id//-/_}" from the STEPS registry.
 disable=SC2329
+# SC2317 (command unreachable): same dynamic-dispatch false positive as SC2329,
+# reported per-line by the shellcheck version on ubuntu-latest.
+disable=SC2317
+# SC2119/SC2120 (function uses $1, called without args): find_project_root's
+# argument is optional by design (defaults to $PWD).
+disable=SC2119
+disable=SC2120

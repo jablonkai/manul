@@ -1130,17 +1130,36 @@ install_homebrew()    { NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.
 install_android_cli() {
   # Google publishes a per-platform install.sh; it moves the binary into
   # /usr/local/bin (may prompt for sudo on macOS).
-  local os arch
+  local os arch _tmp
   os=$(uname -s | tr '[:upper:]' '[:lower:]')
   case "$(uname -m)" in
     arm64|aarch64) arch=arm64 ;;
     x86_64|amd64)  arch=x86_64 ;;
     *)             arch=$(uname -m) ;;
   esac
-  curl -fsSL "https://dl.google.com/android/cli/latest/${os}_${arch}/install.sh" | bash
+  _tmp=$(mktemp)
+  local rc=0
+  curl -fsSL "https://dl.google.com/android/cli/latest/${os}_${arch}/install.sh" -o "$_tmp" \
+    && bash -n "$_tmp" && bash "$_tmp" || rc=$?
+  rm -f "$_tmp"
+  return $rc
 }
-install_gen_ai()      { curl -fsSL https://picsart.com/gen-ai-cli/install.sh | bash; }
-install_sdkman()      { curl -fsSL https://get.sdkman.io | bash; }
+install_gen_ai() {
+  local _tmp rc=0
+  _tmp=$(mktemp)
+  curl -fsSL https://picsart.com/gen-ai-cli/install.sh -o "$_tmp" \
+    && bash -n "$_tmp" && bash "$_tmp" || rc=$?
+  rm -f "$_tmp"
+  return $rc
+}
+install_sdkman() {
+  local _tmp rc=0
+  _tmp=$(mktemp)
+  curl -fsSL https://get.sdkman.io -o "$_tmp" \
+    && bash -n "$_tmp" && bash "$_tmp" || rc=$?
+  rm -f "$_tmp"
+  return $rc
+}
 
 # Manual Flutter install per https://docs.flutter.dev/install/manual — download
 # the official stable zip and extract it (no Homebrew). Picks the right archive

@@ -80,6 +80,19 @@ manul init
 
 It idempotently installs the Xcode Command Line Tools, Homebrew, git, the configured Homebrew formulas and casks (node, pipx, uv, `gh`, `mo`, the agent CLIs — `claude`, `copilot`, `codex`, `agy`, `cursor`, `opencode`, `kilo`, `kiro` — and `rtk`, whose hooks it wires into the agents), the Android CLI (plus `android init` and the configured Android SDK packages), `gen-ai`, `ctx7`, `playwright-cli`, `markitdown`, Flutter (manual install), and SDKMAN. The trailing `sdk` step then installs and warms up the Kotlin toolchain via SDKMAN's `kotlintoolchain` candidate. Tools already present are skipped, so re-running `init` on a provisioned machine is safe. At the end it prints a reminder listing the tools that still need an interactive login (the installers don't sign you in).
 
+## Security notes
+
+`manul init` fetches and executes four remote installer scripts. These are accepted as deliberate trust decisions:
+
+| Installer | Domain | Notes |
+|-----------|--------|-------|
+| Homebrew | `raw.githubusercontent.com/Homebrew/install` | Left as the upstream-recommended `curl \| bash` one-liner (industry standard). |
+| Android CLI | `dl.google.com` | Downloaded to a temp file; `bash -n` syntax-checked before execution. |
+| gen-ai CLI | `picsart.com` | Downloaded to a temp file; `bash -n` syntax-checked before execution. |
+| SDKMAN | `get.sdkman.io` | Downloaded to a temp file; `bash -n` syntax-checked before execution. |
+
+None of these installers are pinned to a specific version or checksum. If you require reproducible installs, pin or mirror the scripts yourself before running `manul init`.
+
 ## Migrating from update-all
 
 `manul` replaces the old `update-all` script that used to live in [jablonkai/agent-tools](https://github.com/jablonkai/agent-tools); a thin deprecation shim remains there that forwards all arguments to `manul`.

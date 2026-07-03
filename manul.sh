@@ -243,6 +243,13 @@ SOURCE_REPO="jablonkai/agent-tools"
 AGENTS_PATH="agents"
 CLAUDE_MD_PATH="instructions/CLAUDE.md"
 
+# Where manul itself lives. The `self` step updates the installed copy at
+# MANUL_INSTALL_PATH from the default branch of MANUL_REPO (manul.sh is the
+# source of truth there — note this is manul's own repo, not $SOURCE_REPO).
+# MANUL_INSTALL_PATH matches the README install: cp manul.sh /usr/local/bin/manul.
+MANUL_REPO="jablonkai/manul"
+MANUL_INSTALL_PATH="/usr/local/bin/manul"
+
 # Packages `manul init` installs via Homebrew. Format: "CMD|PACKAGE" —
 # PACKAGE is installed when CMD is missing. `mo` is tw93's mole (shadows
 # core/mole); node ships npm (needed for the npm installs in init).
@@ -386,6 +393,7 @@ C_INIT=$'\033[38;5;48m'        # spring green (bootstrap)
 # The ID is what the user passes to --only/--skip (and as positional args).
 # Each ID maps to a function named do_<id> (hyphens → underscores).
 STEPS=(
+  "self|C_INIT|manul: self-update from ${MANUL_REPO}"
   "brew|C_HOMEBREW|Homebrew: update + upgrade + cleanup"
   "android|C_ANDROID|Android: CLI update + SDK packages update"
   "android-skills|C_ANDROID|Android skills: install/update via android skills add"
@@ -487,6 +495,69 @@ run_if_changed() {
 }
 
 # ---------- step implementations ----------
+
+# Updates the installed manul itself ($MANUL_INSTALL_PATH) from the default
+# branch of $MANUL_REPO, the same temp-file-then-move way do_agents /
+# do_claude_md sync from $SOURCE_REPO — plus a `bash -n` gate so a broken
+# download never replaces a working install. Runs first in STEPS so a fresh
+# copy lands before the other steps; the already-running process keeps
+# executing the old code, though — the update takes effect on the next run.
+do_self() {
+  local label="manul self-update" dest="$MANUL_INSTALL_PATH"
+
+  # Record a failure without run() (the fetch/validate phases run inline so
+  # an up-to-date install can be reported as a skip, not a change).
+  fail_self() {  # reason
+    printf '%s✗ %s — %s%s\n' "${RED}" "$label" "$1" "${RESET}"
+    RESULTS+=("${RED}✗${RESET} ${CURRENT_COLOR}${label}${RESET} ${DIM}($1)${RESET}")
+  }
+
+  if ! have gh; then
+    skip "$label" "gh (GitHub CLI) not installed"
+    return
+  fi
+  if [[ ! -f "$dest" ]]; then
+    skip "$label" "no installed copy at $dest"
+    return
+  fi
+  # Only the installed copy updates itself — a checkout run as ./manul.sh
+  # must never overwrite the installed binary with itself.
+  if [[ ! "$0" -ef "$dest" ]]; then
+    skip "$label" "running $0, not the installed $dest"
+    return
+  fi
+
+  local tmp
+  tmp=$(mktemp) || { fail_self "mktemp failed"; return; }
+
+  # Fetch to a temp file first (read-only, so it also runs under --dry-run;
+  # only the install below is guarded). Uses 'gh' for authenticated access,
+  # like the other sync steps.
+  if ! { gh api "repos/${MANUL_REPO}/contents/manul.sh" --jq '.content' \
+           | base64 -d > "$tmp" 2>/dev/null && [[ -s "$tmp" ]]; }; then
+    rm -f "$tmp"
+    fail_self "fetch from ${MANUL_REPO} failed"
+    return
+  fi
+
+  # Never move a script that does not even parse over the installed copy.
+  if ! bash -n "$tmp" 2>/dev/null; then
+    rm -f "$tmp"
+    fail_self "fetched manul.sh failed 'bash -n' validation — keeping installed copy"
+    return
+  fi
+
+  if cmp -s "$tmp" "$dest"; then
+    rm -f "$tmp"
+    skip "$label" "already up to date"
+    return
+  fi
+
+  install_self() { chmod +x "$tmp" && mv "$tmp" "$dest"; }
+  run "$label → $dest" install_self
+  ((DRY_RUN)) && rm -f "$tmp"  # run() skipped install_self, drop the download
+  return 0
+}
 
 do_brew() {
   if have brew; then

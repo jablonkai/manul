@@ -226,8 +226,10 @@ EXTRA_SKILLS=()
 
 # ---------- step parameters ----------
 # Step ids skipped by default. A step explicitly requested via --only or as a
-# positional argument still runs.
-SKIP_STEPS=()
+# positional argument still runs. The cleanup step is destructive (wipes
+# Maven/Gradle/CocoaPods/SwiftPM caches and ~/Library/Caches), so it is
+# opt-in: run it via `manul cleanup` or `manul --only cleanup`.
+SKIP_STEPS=(cleanup)
 
 # Android SDK packages `manul init` installs. Bump the API level here when a
 # newer stable platform is needed.
@@ -999,10 +1001,12 @@ do_cleanup() {
 
   # Gradle cache cleanup
   if [[ -d "$HOME/.gradle/caches" ]]; then
-    # Stop gradle daemon if running (prevents lock issues)
+    # Stop gradle daemons if running (prevents lock issues). pkill also
+    # catches wrapper-launched daemons that `gradle --stop` can't see.
     if have gradle; then
       gradle --stop 2>/dev/null || true
     fi
+    pkill -f GradleDaemon 2>/dev/null || true
     run "rm -rf ~/.gradle/caches" rm -rf "$HOME"/.gradle/caches
   else
     cleanup_skip "gradle cache cleanup" "gradle cache not found"
@@ -1043,11 +1047,12 @@ do_cleanup() {
     cleanup_skip "dotnet cache cleanup" "dotnet not installed"
   fi
 
-  # SwiftPM cache cleanup
-  if [[ -d "$HOME/.swiftpm" ]]; then
-    run "rm -rf ~/.swiftpm" rm -rf "$HOME"/.swiftpm
+  # SwiftPM cache cleanup (~/.swiftpm holds configuration/security state,
+  # not cache — the cache lives in ~/Library/Caches/org.swift.swiftpm)
+  if [[ -d "$HOME/Library/Caches/org.swift.swiftpm" ]]; then
+    run "rm -rf ~/Library/Caches/org.swift.swiftpm" rm -rf "$HOME"/Library/Caches/org.swift.swiftpm
   else
-    cleanup_skip "swiftpm cache cleanup" "swiftpm not found"
+    cleanup_skip "swiftpm cache cleanup" "swiftpm cache not found"
   fi
 
   # JetBrains IDE caches cleanup
@@ -1359,7 +1364,9 @@ usage() {
   cat <<EOF
 ${BOLD}Usage:${RESET} $(basename "$0") [options] [step-id ...]
 
-Runs dev-tool update steps in order. Without arguments every step runs.
+Runs dev-tool update steps in order. Without arguments every step runs
+except those in SKIP_STEPS (default: cleanup — it wipes dependency caches,
+run it explicitly with '$(basename "$0") cleanup' when you want it).
 Failures in one step do not abort the rest.
 
 ${BOLD}Options:${RESET}
@@ -1453,7 +1460,8 @@ write_user_config_template() {  # dest
 # Only install these skill groups globally (default: all groups):
 #ENABLED_GROUPS=(base kmp android flutter)
 
-# Skip steps by default (--only <step> still runs them explicitly):
+# Skip steps by default (--only <step> still runs them explicitly).
+# Built-in default is SKIP_STEPS=(cleanup); assigning here replaces it:
 #SKIP_STEPS=(macos cleanup)
 
 # Add one-off skills outside any group ("gh:REPO|PATH" or "android:NAME"):

@@ -14,9 +14,10 @@ chmod +x /usr/local/bin/manul
 Then run it from any directory:
 
 ```bash
-manul                 # run every step
+manul                 # run every step (except cleanup, skipped by default)
 manul --list          # list steps
 manul --only skills   # run selected steps
+manul cleanup         # run the destructive cache-cleanup step explicitly
 ```
 
 The `claude-md` and `agents` steps sync the global Claude instruction file (`~/.claude/CLAUDE.md`) and the custom subagents (`~/.claude/agents/`) from the source repository configured in `SOURCE_REPO` (default: `jablonkai/agent-tools`).

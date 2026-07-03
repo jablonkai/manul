@@ -1,0 +1,92 @@
+# manul
+
+`manul` (named after the Pallas's cat) is a single-file bash tool that updates the dev toolchain on this machine and keeps agent skills in sync — globally and per project. Each step is visually separated; failures in one step do not abort the rest.
+
+## Setup
+
+To make it available from anywhere in your terminal:
+
+```bash
+cp manul.sh /usr/local/bin/manul
+chmod +x /usr/local/bin/manul
+```
+
+Then run it from any directory:
+
+```bash
+manul                 # run every step
+manul --list          # list steps
+manul --only skills   # run selected steps
+```
+
+The `claude-md` and `agents` steps sync the global Claude instruction file (`~/.claude/CLAUDE.md`) and the custom subagents (`~/.claude/agents/`) from the source repository configured in `SOURCE_REPO` (default: `jablonkai/agent-tools`).
+
+## Configuration
+
+`manul` ships with embedded defaults and layers configuration on top of them (all plain bash, sourced in order):
+
+1. **Embedded defaults** in the script — the full skill catalog, step parameters, and init package lists.
+2. **User config** at `~/.config/manul/config.sh` — plain assignments override, `+=` extends. Create and open it with `manul config`.
+3. **Project config** `.manul.conf` in a project root — see per-project skills below.
+4. **CLI flags** (`--only`/`--skip`) — highest precedence; an explicitly requested step runs even if `SKIP_STEPS` disables it.
+
+The script must stay **bash 3.2 compatible** — `manul init` runs on a fresh Mac before Homebrew installs a newer bash.
+
+## Skill groups
+
+Skills are organized into named groups so machines and projects install only what they need. Entries are prefixed by installer type: `"gh:REPO|SKILL_PATH"` (via `gh skill`) or `"android:NAME"` (via `android skills add`).
+
+| Group | Contents |
+|-------|----------|
+| `base` | anthropics/skills, jablonkai/agent-tools, github/awesome-copilot, microsoft/playwright-cli, upstash/context7 |
+| `kmp` | chrisbanes/skills (Compose + Kotlin) |
+| `android` | the `android` CLI skill set (adaptive, navigation-3, r8-analyzer, …) |
+| `flutter` | flutter/skills + dart-lang/skills |
+| `firebase` | firebase/agent-skills |
+| `obsidian` | kepano/obsidian-skills |
+| `genai` | PicsArt/gen-ai-skills |
+| `video` | heygen-com/hyperframes |
+
+`ENABLED_GROUPS` in the user config picks which groups the global `skills`/`android-skills` steps install (default: all of them). Custom groups can be defined in the user config (`SKILL_GROUP_web=(…)` + `GROUP_IDS+=(web)`).
+
+## Per-project skills
+
+A project can declare the skill groups it needs in a `.manul.conf` at its root (safe to commit):
+
+```bash
+SKILL_GROUPS=(flutter firebase)
+#EXTRA_SKILLS=("gh:owner/repo|skills/my-skill" "android:adaptive")
+#TARGETS=(claude-code agents)   # .claude/skills and .agents/skills (default)
+```
+
+Manage the project registry with:
+
+```bash
+manul project init    # create .manul.conf template + register the project
+manul project add     # register an existing .manul.conf project
+manul project list
+manul project remove
+```
+
+The `projects` step of a normal `manul` run (or `manul --only projects`) refreshes the local skills of every registered project. Running `manul` inside a project containing a `.manul.conf` auto-registers it.
+
+## Bootstrapping a new machine
+
+On a fresh machine, run the `init` bootstrap subcommand to install the whole toolchain from scratch, then fall through to a normal update:
+
+```bash
+manul init
+```
+
+It idempotently installs the Xcode Command Line Tools, Homebrew, git, the configured Homebrew formulas and casks (node, pipx, uv, `gh`, `mo`, the agent CLIs — `claude`, `copilot`, `codex`, `agy`, `cursor`, `opencode`, `kilo`, `kiro` — and `rtk`, whose hooks it wires into the agents), the Android CLI (plus `android init` and the configured Android SDK packages), `gen-ai`, `ctx7`, `playwright-cli`, `markitdown`, Flutter (manual install), and SDKMAN. The trailing `sdk` step then installs and warms up the Kotlin toolchain via SDKMAN's `kotlintoolchain` candidate. Tools already present are skipped, so re-running `init` on a provisioned machine is safe. At the end it prints a reminder listing the tools that still need an interactive login (the installers don't sign you in).
+
+## Migrating from update-all
+
+`manul` replaces the old `update-all` script that used to live in [jablonkai/agent-tools](https://github.com/jablonkai/agent-tools); a thin deprecation shim remains there that forwards all arguments to `manul`.
+
+## Verification
+
+```bash
+bash -n manul.sh && /bin/bash -n manul.sh   # syntax on both interpreters (/bin/bash is the 3.2 gate)
+./manul.sh -l                               # list steps
+```

@@ -407,6 +407,7 @@ STEPS=(
 STEP_NUM=0
 CURRENT_COLOR="$DIM"
 declare -a RESULTS=()
+DRY_RUN=0
 
 hr() {
   local color="${1:-$DIM}"
@@ -427,6 +428,11 @@ step() {
 run() {
   local label="$1"; shift
   local start end dur status
+  if ((DRY_RUN)); then
+    printf '%s[dry-run]%s %s$ %s%s\n' "${YELLOW}" "${RESET}" "${DIM}" "$*" "${RESET}"
+    RESULTS+=("${YELLOW}➜${RESET} ${CURRENT_COLOR}${label}${RESET} ${DIM}(dry-run)${RESET}")
+    return 0
+  fi
   printf '%s$ %s%s\n' "${DIM}" "$*" "${RESET}"
   start=$(date +%s)
   "$@"
@@ -458,6 +464,11 @@ have() { command -v "$1" >/dev/null 2>&1; }
 run_if_changed() {
   local label="$1" watch_dir="$2"; shift 2
   local before after start end dur
+  if ((DRY_RUN)); then
+    printf '%s[dry-run]%s %s$ %s%s\n' "${YELLOW}" "${RESET}" "${DIM}" "$*" "${RESET}"
+    RESULTS+=("${YELLOW}➜${RESET} ${CURRENT_COLOR}${label}${RESET} ${DIM}(dry-run)${RESET}")
+    return 0
+  fi
   before=$(find "$watch_dir" -type f -print0 2>/dev/null | sort -z | xargs -0 shasum 2>/dev/null | shasum | cut -d' ' -f1)
   printf '%s$ %s%s\n' "${DIM}" "$*" "${RESET}"
   start=$(date +%s)
@@ -1005,10 +1016,12 @@ do_cleanup() {
   if [[ -d "$HOME/.gradle/caches" ]]; then
     # Stop gradle daemons if running (prevents lock issues). pkill also
     # catches wrapper-launched daemons that `gradle --stop` can't see.
-    if have gradle; then
-      gradle --stop 2>/dev/null || true
+    if ((! DRY_RUN)); then
+      if have gradle; then
+        gradle --stop 2>/dev/null || true
+      fi
+      pkill -f GradleDaemon 2>/dev/null || true
     fi
-    pkill -f GradleDaemon 2>/dev/null || true
     run "rm -rf ~/.gradle/caches" rm -rf "$HOME"/.gradle/caches
   else
     cleanup_skip "gradle cache cleanup" "gradle cache not found"
@@ -1393,6 +1406,7 @@ Failures in one step do not abort the rest.
 ${BOLD}Options:${RESET}
   -h, --help            Show this help and exit
   -V, --version         Print version and exit
+  -n, --dry-run         Print effectful commands instead of executing them
   -l, --list            List available step IDs and exit
   -o, --only IDS        Comma-separated list of step IDs to run
                         (may be passed multiple times; combines with positional IDs)
@@ -1630,6 +1644,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
     -V|--version) echo "manul $MANUL_VERSION"; exit 0 ;;
+    -n|--dry-run) DRY_RUN=1; shift ;;
     -l|--list) list_steps; exit 0 ;;
     -o|--only)
       [[ $# -ge 2 ]] || { echo "error: --only requires an argument" >&2; exit 2; }

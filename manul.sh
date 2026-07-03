@@ -913,11 +913,11 @@ do_cleanup() {
     cleanup_skip "yarn cache clean" "yarn not installed"
   fi
 
-  # Deno cache cleanup
-  if [[ -d "$HOME/.deno" ]]; then
-    run "rm -rf ~/.deno" rm -rf "$HOME"/.deno
+  # Deno cache cleanup (~/.deno is the install dir, the cache lives in ~/Library/Caches/deno)
+  if [[ -d "$HOME/Library/Caches/deno" ]]; then
+    run "rm -rf ~/Library/Caches/deno" rm -rf "$HOME"/Library/Caches/deno
   else
-    cleanup_skip "deno cache cleanup" "deno not found"
+    cleanup_skip "deno cache cleanup" "deno cache not found"
   fi
 
   # Bun cache cleanup

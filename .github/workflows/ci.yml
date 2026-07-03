@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint:
+    name: Syntax check + shellcheck (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: bash -n
+        run: bash -n manul.sh
+      - name: shellcheck
+        run: shellcheck manul.sh
+
+  test:
+    name: bash 3.2 syntax check + bats (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: /bin/bash -n (target interpreter, bash 3.2)
+        run: /bin/bash -n manul.sh
+      - name: Install bats-core
+        run: brew install bats-core
+      - name: Run bats tests
+        run: bats tests/

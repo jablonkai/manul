@@ -1,0 +1,7 @@
+# SC2034 (unused variable): SKILL_GROUP_* arrays are read via eval indirection
+# in group_entries(), C_* colors via ${!color_var} in the step loop — shellcheck
+# cannot see these dynamic references.
+disable=SC2034
+# SC2329 (function never invoked): do_* step functions are dispatched
+# dynamically as "do_${id//-/_}" from the STEPS registry.
+disable=SC2329

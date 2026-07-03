@@ -1,0 +1,98 @@
+#!/usr/bin/env bats
+# Tests for manul.sh's pure resolution/registry logic. The script is sourced
+# with MANUL_LIB_ONLY=1 so only function definitions load (no steps run), and
+# MANUL_CONFIG_DIR points at an isolated temp dir so no user state is touched.
+#
+# Note: manul.sh defines its own run() (the step runner), which shadows bats'
+# `run`, and it sets `set -u`. Tests therefore use the capture() helper below
+# instead of bats' `run`, and setup() restores `set +u` after sourcing.
+
+setup() {
+  MANUL_ROOT="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
+  export MANUL_CONFIG_DIR="$BATS_TEST_TMPDIR/manul-config"
+  mkdir -p "$MANUL_CONFIG_DIR"
+  export MANUL_LIB_ONLY=1
+  # shellcheck disable=SC1091
+  source "$MANUL_ROOT/manul.sh"
+  set +u
+}
+
+# Bats-`run` replacement (see note above): sets $status and $output.
+capture() {
+  status=0
+  output=$("$@" 2>&1) || status=$?
+}
+
+# ---------- validate_project_config ----------
+
+@test "validate_project_config accepts literal assignments" {
+  local conf="$BATS_TEST_TMPDIR/good.conf"
+  cat > "$conf" <<'EOF'
+# comment
+SKILL_GROUPS=(base kmp)
+EXTRA_SKILLS+=("gh:owner/repo|skills/foo" android:bar)
+TARGETS=(claude-code)  # trailing comment
+EOF
+  capture validate_project_config "$conf"
+  [ "$status" -eq 0 ]
+}
+
+@test "validate_project_config rejects command substitution" {
+  local conf="$BATS_TEST_TMPDIR/bad-subst.conf"
+  echo 'SKILL_GROUPS=($(rm -rf /))' > "$conf"
+  capture validate_project_config "$conf"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"REFUSING"* ]]
+}
+
+@test "validate_project_config rejects backticks and plain commands" {
+  local conf="$BATS_TEST_TMPDIR/bad-cmd.conf"
+  echo 'EXTRA_SKILLS=(`whoami`); touch /tmp/pwned' > "$conf"
+  capture validate_project_config "$conf"
+  [ "$status" -eq 1 ]
+}
+
+# ---------- registry helpers ----------
+
+@test "registry_add + registry_list roundtrip, add is idempotent" {
+  local proj="$BATS_TEST_TMPDIR/proj-a"
+  mkdir -p "$proj"
+  registry_add "$proj"
+  registry_add "$proj"   # duplicate must not create a second entry
+  capture registry_list
+  [ "$status" -eq 0 ]
+  [ "$output" = "$proj" ]
+}
+
+@test "registry_remove removes only the given path" {
+  local a="$BATS_TEST_TMPDIR/proj-a" b="$BATS_TEST_TMPDIR/proj-b"
+  mkdir -p "$a" "$b"
+  registry_add "$a"
+  registry_add "$b"
+  registry_remove "$a"
+  capture registry_list
+  [ "$status" -eq 0 ]
+  [ "$output" = "$b" ]
+}
+
+# ---------- resolve_skills ----------
+
+@test "resolve_skills expands a known group into prefixed arrays" {
+  resolve_skills base
+  [ "${#RESOLVED_GH_SKILLS[@]}" -gt 0 ]
+  [[ "${RESOLVED_GH_SKILLS[0]}" == *"|"* ]]        # "REPO|SKILL_PATH" shape
+  [[ "${RESOLVED_GH_SKILLS[0]}" != gh:* ]]         # prefix stripped
+}
+
+@test "resolve_skills fails on an unknown group" {
+  capture resolve_skills no_such_group
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"unknown skill group"* ]]
+}
+
+@test "resolve_skills dedupes extra entries after --" {
+  resolve_skills -- "android:foo" "android:foo" "gh:owner/repo|skills/x"
+  [ "${#RESOLVED_ANDROID_SKILLS[@]}" -eq 1 ]
+  [ "${RESOLVED_ANDROID_SKILLS[0]}" = "foo" ]
+  [ "${RESOLVED_GH_SKILLS[0]}" = "owner/repo|skills/x" ]
+}

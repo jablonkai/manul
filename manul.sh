@@ -1611,6 +1611,14 @@ cmd_project() {
   esac
 }
 
+# Test hook: MANUL_LIB_ONLY=1 lets the test suite source the function
+# definitions above without dispatching subcommands or running any steps.
+# Normal executions never set it, so behavior is unchanged.
+if [[ "${MANUL_LIB_ONLY:-0}" == "1" ]]; then
+  # shellcheck disable=SC2317  # exit is reached only when executed, not sourced
+  return 0 2>/dev/null || exit 0
+fi
+
 ONLY=()
 SKIP_LIST=()
 

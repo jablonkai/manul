@@ -90,3 +90,7 @@ It idempotently installs the Xcode Command Line Tools, Homebrew, git, the config
 bash -n manul.sh && /bin/bash -n manul.sh   # syntax on both interpreters (/bin/bash is the 3.2 gate)
 ./manul.sh -l                               # list steps
 ```
+
+## License
+
+MIT — see [LICENSE](LICENSE).

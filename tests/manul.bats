@@ -486,3 +486,65 @@ EOF
   capture _verify_sha gen-ai "$tmp"
   [ "$status" -eq 1 ]
 }
+
+# ---------- project refresh (issue #43) ----------
+# refresh_project is exercised through cmd_project with confs that resolve to
+# zero skills (or fail validation), so no gh/android installs are attempted.
+
+@test "project refresh errors on a nonexistent path" {
+  capture cmd_project refresh "$BATS_TEST_TMPDIR/no-such-dir"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"no such directory"* ]]
+}
+
+@test "project refresh fails when no .manul.conf is found" {
+  local dir="$BATS_TEST_TMPDIR/refresh-nowhere"
+  mkdir -p "$dir"
+  # Pin HOME to the directory itself so find_project_root cannot ascend into
+  # a real project above the test tmpdir.
+  status=0
+  output=$(HOME="$dir" cmd_project refresh "$dir" 2>&1) || status=$?
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"no $PROJECT_CONF_NAME found"* ]]
+}
+
+@test "project refresh defaults to the surrounding project from a nested dir" {
+  local proj="$BATS_TEST_TMPDIR/refresh-proj"
+  mkdir -p "$proj/a/b"
+  echo 'SKILL_GROUPS=()' > "$proj/$PROJECT_CONF_NAME"
+  status=0
+  output=$(cd "$proj/a/b" && cmd_project refresh 2>&1) || status=$?
+  [ "$status" -eq 0 ]
+}
+
+@test "project refresh reports an unknown skill group and fails" {
+  local proj="$BATS_TEST_TMPDIR/refresh-badgroup"
+  mkdir -p "$proj"
+  echo 'SKILL_GROUPS=(no_such_group)' > "$proj/$PROJECT_CONF_NAME"
+  capture cmd_project refresh "$proj"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"unknown skill group"* ]]
+}
+
+@test "project refresh fails on an invalid conf" {
+  local proj="$BATS_TEST_TMPDIR/refresh-badconf"
+  mkdir -p "$proj"
+  echo 'SKILL_GROUPS=($(whoami))' > "$proj/$PROJECT_CONF_NAME"
+  capture cmd_project refresh "$proj"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"failed to read $PROJECT_CONF_NAME"* ]]
+}
+
+@test "project refresh touches only the given project" {
+  local a="$BATS_TEST_TMPDIR/refresh-only-a" b="$BATS_TEST_TMPDIR/refresh-only-b"
+  mkdir -p "$a" "$b"
+  echo 'SKILL_GROUPS=()' > "$a/$PROJECT_CONF_NAME"
+  echo 'SKILL_GROUPS=(no_such_group)' > "$b/$PROJECT_CONF_NAME"
+  registry_add "$a"
+  registry_add "$b"
+  capture cmd_project refresh "$a"
+  [ "$status" -eq 0 ]
+  # Project b is registered but must not be processed (its bad group would
+  # print a skip line naming it).
+  [[ "$output" != *"refresh-only-b"* ]]
+}

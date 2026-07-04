@@ -927,6 +927,55 @@ load_project_config() {  # project_root
   return 0
 }
 
+# Refreshes one project's local skills from its .manul.conf: resolves the
+# configured skill groups/extras and installs the gh/android skills into the
+# project. Shared by do_projects (all registered projects) and
+# 'project refresh' (a single project). Returns 1 when the project config
+# cannot be read or references an unknown skill group.
+refresh_project() {  # project_root
+  local root="$1" proj_label target dir entry repo path name
+  proj_label=$(basename "$root")
+  if ! load_project_config "$root"; then
+    skip "project $proj_label" "failed to read $PROJECT_CONF_NAME"
+    return 1
+  fi
+  if ! resolve_skills ${PROJ_GROUPS[@]+"${PROJ_GROUPS[@]}"} -- \
+      ${PROJ_SKILLS[@]+"${PROJ_SKILLS[@]}"}; then
+    skip "project $proj_label" "unknown skill group in $PROJECT_CONF_NAME"
+    return 1
+  fi
+
+  if ((${#RESOLVED_GH_SKILLS[@]})); then
+    if have gh; then
+      for target in ${PROJ_TARGETS[@]+"${PROJ_TARGETS[@]}"}; do
+        dir=$(project_skills_dir "$target" "$root") || {
+          echo "warning: unknown project target '$target' in $root" >&2
+          continue
+        }
+        for entry in "${RESOLVED_GH_SKILLS[@]}"; do
+          IFS='|' read -r repo path <<< "$entry"
+          install_gh_skill_dir "$repo" "$path" "$dir" "$proj_label/$target"
+        done
+      done
+    else
+      skip "project $proj_label (gh skills)" "gh CLI not installed"
+    fi
+  fi
+
+  # Android skills — the android CLI manages its own per-project layout, so
+  # hand it the project root instead of a --dir.
+  if ((${#RESOLVED_ANDROID_SKILLS[@]})); then
+    if have android; then
+      for name in "${RESOLVED_ANDROID_SKILLS[@]}"; do
+        run "android skills add $name → $proj_label" \
+          android skills add "$name" --agent=claude-code --project="$root"
+      done
+    else
+      skip "project $proj_label (android skills)" "android not installed"
+    fi
+  fi
+}
+
 do_projects() {
   local projects=() root
   while IFS= read -r root; do projects+=("$root"); done < <(registry_list)
@@ -936,48 +985,10 @@ do_projects() {
     return
   fi
 
-  local proj_label target dir entry repo path name
   for root in "${projects[@]}"; do
-    proj_label=$(basename "$root")
-    if ! load_project_config "$root"; then
-      skip "project $proj_label" "failed to read $PROJECT_CONF_NAME"
-      continue
-    fi
-    if ! resolve_skills ${PROJ_GROUPS[@]+"${PROJ_GROUPS[@]}"} -- \
-        ${PROJ_SKILLS[@]+"${PROJ_SKILLS[@]}"}; then
-      skip "project $proj_label" "unknown skill group in $PROJECT_CONF_NAME"
-      continue
-    fi
-
-    if ((${#RESOLVED_GH_SKILLS[@]})); then
-      if have gh; then
-        for target in ${PROJ_TARGETS[@]+"${PROJ_TARGETS[@]}"}; do
-          dir=$(project_skills_dir "$target" "$root") || {
-            echo "warning: unknown project target '$target' in $root" >&2
-            continue
-          }
-          for entry in "${RESOLVED_GH_SKILLS[@]}"; do
-            IFS='|' read -r repo path <<< "$entry"
-            install_gh_skill_dir "$repo" "$path" "$dir" "$proj_label/$target"
-          done
-        done
-      else
-        skip "project $proj_label (gh skills)" "gh CLI not installed"
-      fi
-    fi
-
-    # Android skills — the android CLI manages its own per-project layout, so
-    # hand it the project root instead of a --dir.
-    if ((${#RESOLVED_ANDROID_SKILLS[@]})); then
-      if have android; then
-        for name in "${RESOLVED_ANDROID_SKILLS[@]}"; do
-          run "android skills add $name → $proj_label" \
-            android skills add "$name" --agent=claude-code --project="$root"
-        done
-      else
-        skip "project $proj_label (android skills)" "android not installed"
-      fi
-    fi
+    # A bad config skips that project (refresh_project prints why) but must
+    # not fail the whole step, matching the old inner-loop 'continue'.
+    refresh_project "$root" || true
   done
 }
 
@@ -1558,6 +1569,9 @@ ${BOLD}Subcommands:${RESET}
   project remove [PATH] Unregister a project
   project list          List registered projects
   project init [PATH]   Create a $PROJECT_CONF_NAME template and register the project
+  project refresh [PATH]
+                        Refresh one project's skills (defaults to the project
+                        containing the current directory)
   config                Create the user config from a template if missing, then
                         open it in \$EDITOR ('config --path' prints its location)
 
@@ -1749,8 +1763,21 @@ cmd_project() {
       registry_add "$root"
       echo "registered: $root"
       ;;
+    refresh)
+      # Resolve the start directory the same way 'project add' does (absolute
+      # physical path), then walk up to the surrounding project so 'project
+      # refresh' works from anywhere inside it — including with no PATH at all.
+      local start
+      start=$(cd "${1:-$PWD}" 2>/dev/null && pwd) || {
+        echo "error: no such directory: ${1:-$PWD}" >&2; return 1; }
+      root=$(find_project_root "$start") || {
+        echo "error: no $PROJECT_CONF_NAME found in or above $start" >&2
+        return 1
+      }
+      refresh_project "$root"
+      ;;
     *)
-      echo "usage: $(basename "$0") project add|remove|list|prune|init [PATH]" >&2
+      echo "usage: $(basename "$0") project add|remove|list|prune|init|refresh [PATH]" >&2
       return 2
       ;;
   esac

@@ -307,3 +307,28 @@ EOF
   add_csv CSV_OUT ""
   [ "${#CSV_OUT[@]}" -eq 2 ]
 }
+
+# ---------- color gating (#37) ----------
+# Colors must only be emitted when stdout is a tty and NO_COLOR is unset.
+# These run manul.sh as a child process (MANUL_LIB_ONLY=0 so the guard in
+# setup() doesn't short-circuit it); --list prints and exits without running
+# any steps. The tty cases use script(1) to allocate a pseudo-terminal.
+
+@test "piped --list output contains no ANSI escape sequences" {
+  status=0
+  output=$(env -u NO_COLOR MANUL_LIB_ONLY=0 bash "$MANUL_ROOT/manul.sh" --list 2>&1) || status=$?
+  [ "$status" -eq 0 ]
+  [[ "$output" != *$'\033'* ]]
+}
+
+@test "NO_COLOR=1 suppresses ANSI escape sequences even on a tty" {
+  [ "$(uname)" = "Darwin" ] || skip "uses BSD script(1) syntax"
+  output=$(NO_COLOR=1 MANUL_LIB_ONLY=0 script -q /dev/null bash "$MANUL_ROOT/manul.sh" --list 2>&1) || true
+  [[ "$output" != *$'\033'* ]]
+}
+
+@test "colors are emitted on a tty when NO_COLOR is unset" {
+  [ "$(uname)" = "Darwin" ] || skip "uses BSD script(1) syntax"
+  output=$(env -u NO_COLOR MANUL_LIB_ONLY=0 script -q /dev/null bash "$MANUL_ROOT/manul.sh" --list 2>&1) || true
+  [[ "$output" == *$'\033'* ]]
+}

@@ -109,6 +109,27 @@ EOF
   grep -qxF -- "$proj" "$REGISTRY_FILE"
 }
 
+# ---------- run() / run_if_changed() failure tracking ----------
+
+@test "run sets FAILED=1 when the command fails" {
+  FAILED=0
+  # `|| true` keeps bats' errexit from aborting inside run() at the failing command
+  run "failing step" false >/dev/null || true
+  [ "$FAILED" -eq 1 ]
+}
+
+@test "run keeps FAILED=0 when the command succeeds" {
+  FAILED=0
+  run "passing step" true >/dev/null
+  [ "$FAILED" -eq 0 ]
+}
+
+@test "run_if_changed sets FAILED=1 when the command fails" {
+  FAILED=0
+  run_if_changed "failing step" "$BATS_TEST_TMPDIR" false >/dev/null || true
+  [ "$FAILED" -eq 1 ]
+}
+
 # ---------- resolve_skills ----------
 
 @test "resolve_skills expands a known group into prefixed arrays" {

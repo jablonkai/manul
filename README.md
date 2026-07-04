@@ -60,6 +60,8 @@ SKILL_GROUPS=(flutter firebase)
 #TARGETS=(claude-code agents)   # .claude/skills and .agents/skills (default)
 ```
 
+`TARGETS` only governs `gh:` skills; `android:` skills always install via `android skills add --agent=claude-code`, regardless of `TARGETS`.
+
 Manage the project registry with:
 
 ```bash

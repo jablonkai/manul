@@ -1082,8 +1082,10 @@ do_cleanup() {
   # pip cache cleanup
   if have pip; then
     run "pip cache purge" pip cache purge
+  elif have pip3; then
+    run "pip3 cache purge" pip3 cache purge
   else
-    cleanup_skip "pip cache purge" "pip not installed"
+    cleanup_skip "pip cache purge" "pip/pip3 not installed"
   fi
 
   # Poetry cache cleanup

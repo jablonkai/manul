@@ -1864,6 +1864,25 @@ for entry in "${STEPS[@]}"; do
 done
 
 # ---------- summary ----------
+
+# Tally the RESULTS lines into a single "N ok · N failed · N skipped" line
+# (#44). Lines are matched by their leading symbol, not by color alone, so
+# the counts stay correct when colors are disabled (NO_COLOR/non-tty, #37).
+# Dry-run lines (➜) are intentionally left out of the tally.
+summary_tally() {
+  local ok=0 failed=0 skipped=0 line
+  for line in ${RESULTS[@]+"${RESULTS[@]}"}; do
+    case "$line" in
+      "${GREEN}✓"*)  ok=$((ok+1)) ;;
+      "${RED}✗"*)    failed=$((failed+1)) ;;
+      "${YELLOW}⊘"*) skipped=$((skipped+1)) ;;
+    esac
+  done
+  printf '  %s%d ok%s · %s%d failed%s · %s%d skipped%s\n' \
+    "${GREEN}" "$ok" "${RESET}" "${RED}" "$failed" "${RESET}" \
+    "${YELLOW}" "$skipped" "${RESET}"
+}
+
 echo
 hr
 printf '%sSummary%s\n' "${BOLD}" "${RESET}"
@@ -1874,6 +1893,8 @@ else
   for line in "${RESULTS[@]}"; do
     printf '  %s\n' "$line"
   done
+  hr
+  summary_tally
 fi
 hr
 

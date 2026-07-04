@@ -397,3 +397,29 @@ EOF
   [[ "$output" == *"not registered:"* ]]
   [[ "$output" != *"removed:"* ]]
 }
+
+# ---------- summary tally (issue #44) ----------
+# summary_tally is defined after the MANUL_LIB_ONLY guard (it belongs to the
+# summary phase), so extract and eval it the same way setup() does for add_csv.
+
+@test "summary_tally counts ok, failed and skipped results by symbol" {
+  eval "$(sed -n '/^summary_tally() {/,/^}/p' "$MANUL_ROOT/manul.sh")"
+  RESULTS=(
+    "✓ brew (12s)"
+    "✓ flutter (47s)"
+    "✗ sdk (3s)"
+    "⊘ rust (skipped: rustup not installed)"
+    "➜ pipx (dry-run)"
+  )
+  capture summary_tally
+  [ "$status" -eq 0 ]
+  [ "$output" = "  2 ok · 1 failed · 1 skipped" ]
+}
+
+@test "summary_tally handles an empty RESULTS array under set -u" {
+  eval "$(sed -n '/^summary_tally() {/,/^}/p' "$MANUL_ROOT/manul.sh")"
+  RESULTS=()
+  capture summary_tally
+  [ "$status" -eq 0 ]
+  [ "$output" = "  0 ok · 0 failed · 0 skipped" ]
+}

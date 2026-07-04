@@ -1618,7 +1618,8 @@ SKILL_GROUPS=()
 # Extra one-off skills ("gh:REPO|PATH" or "android:NAME"):
 #EXTRA_SKILLS=("gh:owner/repo|skills/my-skill")
 
-# Where to install inside the project (default: claude-code agents):
+# Where to install inside the project (applies to gh: skills only;
+# android: skills always install via --agent=claude-code --project=<root>):
 #   claude-code → .claude/skills    agents → .agents/skills
 #TARGETS=(claude-code agents)
 EOF

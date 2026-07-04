@@ -836,8 +836,8 @@ registry_add() {  # abs-path
   printf '%s\n' "$1" >> "$REGISTRY_FILE"
 }
 
-registry_remove() {  # abs-path
-  [[ -f "$REGISTRY_FILE" ]] || return 0
+registry_remove() {  # abs-path; returns 1 if the path was not registered
+  registry_has "$1" || return 1
   local tmp
   tmp=$(mktemp) || return 1
   grep -vxF -- "$1" "$REGISTRY_FILE" > "$tmp"
@@ -1663,9 +1663,26 @@ cmd_project() {
       echo "registered: $root"
       ;;
     remove)
-      root=$(cd "${1:-$PWD}" 2>/dev/null && pwd) || root="${1:-$PWD}"
-      registry_remove "$root"
-      echo "removed: $root"
+      if ! root=$(cd "${1:-$PWD}" 2>/dev/null && pwd); then
+        # Directory is gone (the common reason to remove it): resolve the
+        # argument to an absolute path textually so it can still match the
+        # absolute paths stored in the registry.
+        local arg parent
+        arg="${1:-$PWD}"
+        [[ "$arg" == /* ]] || arg="$PWD/$arg"
+        arg="${arg%/}"
+        if parent=$(cd -P "$(dirname "$arg")" 2>/dev/null && pwd); then
+          root="${parent%/}/$(basename "$arg")"
+        else
+          root="$arg"
+        fi
+      fi
+      if registry_remove "$root"; then
+        echo "removed: $root"
+      else
+        echo "not registered: $root" >&2
+        return 1
+      fi
       ;;
     list)
       if [[ -f "$REGISTRY_FILE" ]]; then

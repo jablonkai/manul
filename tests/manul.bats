@@ -332,3 +332,64 @@ EOF
   output=$(env -u NO_COLOR MANUL_LIB_ONLY=0 script -q /dev/null bash "$MANUL_ROOT/manul.sh" --list 2>&1) || true
   [[ "$output" == *$'\033'* ]]
 }
+
+# ---------- project remove (issue #39) ----------
+# Registry entries are stored as physical absolute paths, so the tests use a
+# symlink-free tmp root ($BATS_TEST_TMPDIR resolved with cd -P).
+
+@test "registry_remove returns 1 when the path is not registered" {
+  local proj="$BATS_TEST_TMPDIR/proj-known"
+  mkdir -p "$proj"
+  registry_add "$proj"
+  capture registry_remove "$BATS_TEST_TMPDIR/never-added"
+  [ "$status" -eq 1 ]
+  capture registry_list
+  [ "$output" = "$proj" ]   # existing entry untouched
+}
+
+@test "project remove works when the registered directory no longer exists" {
+  local tmp proj
+  tmp=$(cd -P "$BATS_TEST_TMPDIR" && pwd)
+  proj="$tmp/proj-gone"
+  mkdir -p "$proj"
+  registry_add "$proj"
+  rmdir "$proj"
+  capture cmd_project remove "$proj"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"removed: $proj"* ]]
+  ! grep -qsxF -- "$proj" "$REGISTRY_FILE"
+}
+
+@test "project remove resolves a relative path to a missing directory" {
+  local tmp proj
+  tmp=$(cd -P "$BATS_TEST_TMPDIR" && pwd)
+  proj="$tmp/proj-rel"
+  mkdir -p "$proj"
+  registry_add "$proj"
+  rmdir "$proj"
+  status=0
+  output=$(cd "$tmp" && cmd_project remove "proj-rel" 2>&1) || status=$?
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"removed: $proj"* ]]
+  ! grep -qsxF -- "$proj" "$REGISTRY_FILE"
+}
+
+@test "project remove resolves a relative path to an existing directory" {
+  local tmp proj
+  tmp=$(cd -P "$BATS_TEST_TMPDIR" && pwd)
+  proj="$tmp/proj-rel-live"
+  mkdir -p "$proj"
+  registry_add "$proj"
+  status=0
+  output=$(cd "$tmp" && cmd_project remove "proj-rel-live" 2>&1) || status=$?
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"removed: $proj"* ]]
+  ! grep -qsxF -- "$proj" "$REGISTRY_FILE"
+}
+
+@test "project remove reports unregistered paths on stderr and fails" {
+  capture cmd_project remove "$BATS_TEST_TMPDIR/never-added"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"not registered:"* ]]
+  [[ "$output" != *"removed:"* ]]
+}

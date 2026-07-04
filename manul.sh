@@ -1058,49 +1058,57 @@ do_cleanup() {
     skip "$1" "$2" "no_summary"
   }
 
-  # npm cache cleanup
-  if have npm; then
-    run "npm cache clean" npm cache clean --force
-  else
-    cleanup_skip "npm cache clean" "npm not installed"
-  fi
+  # Per-tool cache-clean commands. Format: "RUN_LABEL|SKIP_LABEL|REASON|CMD"
+  # — CMD is a space-separated command line, run (labelled RUN_LABEL) when
+  # its first word is installed; otherwise the step is skipped as SKIP_LABEL
+  # with REASON.
+  local -a cleanup_cmds=(
+    "npm cache clean|npm cache clean|npm not installed|npm cache clean --force"
+    "pnpm store prune|pnpm store prune|pnpm not installed|pnpm store prune"
+    "yarn cache clean|yarn cache clean|yarn not installed|yarn cache clean"
+    "poetry cache clear|poetry cache clear|poetry not installed|poetry cache clear --all"
+    "gem cleanup|gem cleanup|gem not installed|gem cleanup"
+    "dotnet nuget locals all --clear|dotnet cache cleanup|dotnet not installed|dotnet nuget locals all --clear"
+    "docker system prune -f|docker system prune|docker not installed|docker system prune -f"
+  )
 
-  # pnpm cache cleanup
-  if have pnpm; then
-    run "pnpm store prune" pnpm store prune
-  else
-    cleanup_skip "pnpm store prune" "pnpm not installed"
-  fi
+  # Cache directories, rm -rf'ed when present and skipped as SKIP_LABEL with
+  # REASON otherwise. Format: "SKIP_LABEL|REASON|PATH" — PATH may end in a
+  # glob and must live under $HOME (the run label is shown as ~/…).
+  local -a cleanup_dirs=(
+    # ~/.deno is the install dir, the cache lives in ~/Library/Caches/deno
+    "deno cache cleanup|deno cache not found|$HOME/Library/Caches/deno"
+    "bun cache cleanup|bun cache not found|$HOME/.bun/install/cache"
+    "playwright cache cleanup|playwright cache not found|$HOME/Library/Caches/ms-playwright"
+    "maven cache cleanup|maven cache not found|$HOME/.m2/repository"
+    "gradle cache cleanup|gradle cache not found|$HOME/.gradle/caches"
+    "cargo cache cleanup|cargo cache not found|$HOME/.cargo/registry/cache"
+    "go cache cleanup|go cache not found|$HOME/Library/Caches/go-build"
+    "cocoapods cache cleanup|cocoapods not found|$HOME/.cocoapods/repos"
+    "xcode derived data cleanup|xcode not found|$HOME/Library/Developer/Xcode/DerivedData"
+    # ~/.swiftpm holds configuration/security state, not cache — the cache
+    # lives in ~/Library/Caches/org.swift.swiftpm
+    "swiftpm cache cleanup|swiftpm cache not found|$HOME/Library/Caches/org.swift.swiftpm"
+    "jetbrains cache cleanup|jetbrains cache not found|$HOME/Library/Caches/JetBrains"
+    "android studio cache cleanup|android studio not found|$HOME/Library/Caches/Google/AndroidStudio*"
+    "bazel cache cleanup|bazel not found|$HOME/.bazel"
+    "pants cache cleanup|pants not found|$HOME/.cache/pants"
+  )
 
-  # Yarn cache cleanup
-  if have yarn; then
-    run "yarn cache clean" yarn cache clean
-  else
-    cleanup_skip "yarn cache clean" "yarn not installed"
-  fi
+  local entry run_label label reason cmd path
+  for entry in "${cleanup_cmds[@]}"; do
+    IFS='|' read -r run_label label reason cmd <<< "$entry"
+    if have "${cmd%% *}"; then
+      # $cmd is a space-separated command line; word-splitting is intended.
+      # shellcheck disable=SC2086
+      run "$run_label" $cmd
+    else
+      cleanup_skip "$label" "$reason"
+    fi
+  done
 
-  # Deno cache cleanup (~/.deno is the install dir, the cache lives in ~/Library/Caches/deno)
-  if [[ -d "$HOME/Library/Caches/deno" ]]; then
-    run "rm -rf ~/Library/Caches/deno" rm -rf "$HOME"/Library/Caches/deno
-  else
-    cleanup_skip "deno cache cleanup" "deno cache not found"
-  fi
-
-  # Bun cache cleanup
-  if [[ -d "$HOME/.bun/install/cache" ]]; then
-    run "rm -rf ~/.bun/install/cache" rm -rf "$HOME"/.bun/install/cache
-  else
-    cleanup_skip "bun cache cleanup" "bun cache not found"
-  fi
-
-  # Playwright cache cleanup
-  if [[ -d "$HOME/Library/Caches/ms-playwright" ]]; then
-    run "rm -rf ~/Library/Caches/ms-playwright" rm -rf "$HOME"/Library/Caches/ms-playwright
-  else
-    cleanup_skip "playwright cache cleanup" "playwright cache not found"
-  fi
-
-  # pip cache cleanup
+  # pip cache cleanup — pip with a pip3 fallback (macOS often ships only
+  # pip3), so it doesn't fit the single-command table above.
   if have pip; then
     run "pip cache purge" pip cache purge
   elif have pip3; then
@@ -1109,119 +1117,32 @@ do_cleanup() {
     cleanup_skip "pip cache purge" "pip/pip3 not installed"
   fi
 
-  # Poetry cache cleanup
-  if have poetry; then
-    run "poetry cache clear" poetry cache clear --all
-  else
-    cleanup_skip "poetry cache clear" "poetry not installed"
-  fi
-
-  # Gem cache cleanup
-  if have gem; then
-    run "gem cleanup" gem cleanup
-  else
-    cleanup_skip "gem cleanup" "gem not installed"
-  fi
-
-  # Maven cache cleanup
-  if [[ -d "$HOME/.m2/repository" ]]; then
-    run "rm -rf ~/.m2/repository" rm -rf "$HOME"/.m2/repository
-  else
-    cleanup_skip "maven cache cleanup" "maven cache not found"
-  fi
-
-  # Gradle cache cleanup
-  if [[ -d "$HOME/.gradle/caches" ]]; then
-    # Stop gradle daemons if running (prevents lock issues). pkill also
-    # catches wrapper-launched daemons that `gradle --stop` can't see.
-    if ((! DRY_RUN)); then
-      if have gradle; then
-        gradle --stop 2>/dev/null || true
-      fi
-      pkill -f GradleDaemon 2>/dev/null || true
+  # Stop gradle daemons before the sweep below removes ~/.gradle/caches
+  # (prevents lock issues). pkill also catches wrapper-launched daemons
+  # that `gradle --stop` can't see.
+  if [[ -d "$HOME/.gradle/caches" ]] && ((! DRY_RUN)); then
+    if have gradle; then
+      gradle --stop 2>/dev/null || true
     fi
-    run "rm -rf ~/.gradle/caches" rm -rf "$HOME"/.gradle/caches
-  else
-    cleanup_skip "gradle cache cleanup" "gradle cache not found"
+    pkill -f GradleDaemon 2>/dev/null || true
   fi
 
-  # Cargo cache cleanup
-  if [[ -d "$HOME/.cargo/registry/cache" ]]; then
-    run "rm -rf ~/.cargo/registry/cache" rm -rf "$HOME"/.cargo/registry/cache
-  else
-    cleanup_skip "cargo cache cleanup" "cargo cache not found"
-  fi
-
-  # Go cache cleanup
-  if [[ -d "$HOME/Library/Caches/go-build" ]]; then
-    run "rm -rf ~/Library/Caches/go-build" rm -rf "$HOME"/Library/Caches/go-build
-  else
-    cleanup_skip "go cache cleanup" "go cache not found"
-  fi
-
-  # CocoaPods cache cleanup
-  if [[ -d "$HOME/.cocoapods/repos" ]]; then
-    run "rm -rf ~/.cocoapods/repos" rm -rf "$HOME"/.cocoapods/repos
-  else
-    cleanup_skip "cocoapods cache cleanup" "cocoapods not found"
-  fi
-
-  # Xcode Derived Data cleanup
-  if [[ -d "$HOME/Library/Developer/Xcode/DerivedData" ]]; then
-    run "rm -rf ~/Library/Developer/Xcode/DerivedData" rm -rf "$HOME"/Library/Developer/Xcode/DerivedData
-  else
-    cleanup_skip "xcode derived data cleanup" "xcode not found"
-  fi
-
-  # .NET cache cleanup
-  if have dotnet; then
-    run "dotnet nuget locals all --clear" dotnet nuget locals all --clear
-  else
-    cleanup_skip "dotnet cache cleanup" "dotnet not installed"
-  fi
-
-  # SwiftPM cache cleanup (~/.swiftpm holds configuration/security state,
-  # not cache — the cache lives in ~/Library/Caches/org.swift.swiftpm)
-  if [[ -d "$HOME/Library/Caches/org.swift.swiftpm" ]]; then
-    run "rm -rf ~/Library/Caches/org.swift.swiftpm" rm -rf "$HOME"/Library/Caches/org.swift.swiftpm
-  else
-    cleanup_skip "swiftpm cache cleanup" "swiftpm cache not found"
-  fi
-
-  # JetBrains IDE caches cleanup
-  if [[ -d "$HOME/Library/Caches/JetBrains" ]]; then
-    run "rm -rf ~/Library/Caches/JetBrains" rm -rf "$HOME"/Library/Caches/JetBrains
-  else
-    cleanup_skip "jetbrains cache cleanup" "jetbrains cache not found"
-  fi
-
-  # Android Studio cache cleanup
-  if compgen -G "$HOME/Library/Caches/Google/AndroidStudio*" > /dev/null 2>&1; then
-    run "rm -rf ~/Library/Caches/Google/AndroidStudio*" rm -rf "$HOME"/Library/Caches/Google/AndroidStudio*
-  else
-    cleanup_skip "android studio cache cleanup" "android studio not found"
-  fi
-
-  # Bazel cache cleanup
-  if [[ -d "$HOME/.bazel" ]]; then
-    run "rm -rf ~/.bazel" rm -rf "$HOME"/.bazel
-  else
-    cleanup_skip "bazel cache cleanup" "bazel not found"
-  fi
-
-  # Pants cache cleanup
-  if [[ -d "$HOME/.cache/pants" ]]; then
-    run "rm -rf ~/.cache/pants" rm -rf "$HOME"/.cache/pants
-  else
-    cleanup_skip "pants cache cleanup" "pants not found"
-  fi
-
-  # Docker cache cleanup
-  if have docker; then
-    run "docker system prune -f" docker system prune -f
-  else
-    cleanup_skip "docker system prune" "docker not installed"
-  fi
+  for entry in "${cleanup_dirs[@]}"; do
+    IFS='|' read -r label reason path <<< "$entry"
+    if [[ "$path" == *'*'* ]]; then
+      if compgen -G "$path" > /dev/null 2>&1; then
+        # Glob path; expansion is intended.
+        # shellcheck disable=SC2086
+        run "rm -rf ~${path#"$HOME"}" rm -rf $path
+      else
+        cleanup_skip "$label" "$reason"
+      fi
+    elif [[ -d "$path" ]]; then
+      run "rm -rf ~${path#"$HOME"}" rm -rf "$path"
+    else
+      cleanup_skip "$label" "$reason"
+    fi
+  done
 
   # Library/Caches cleanup
   run "rm -rf ~/Library/Caches/*" rm -rf "$HOME"/Library/Caches/*

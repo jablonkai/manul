@@ -531,6 +531,7 @@ do_self() {
   # Record a failure without run() (the fetch/validate phases run inline so
   # an up-to-date install can be reported as a skip, not a change).
   fail_self() {  # reason
+    FAILED=1
     printf '%s✗ %s — %s%s\n' "${RED}" "$label" "$1" "${RESET}"
     RESULTS+=("${RED}✗${RESET} ${CURRENT_COLOR}${label}${RESET} ${DIM}($1)${RESET}")
   }

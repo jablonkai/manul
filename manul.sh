@@ -436,6 +436,7 @@ STEP_NUM=0
 CURRENT_COLOR="$DIM"
 declare -a RESULTS=()
 DRY_RUN=0
+FAILED=0
 
 hr() {
   local color="${1:-$DIM}"
@@ -472,6 +473,7 @@ run() {
     printf '%s✓ %s%s %s(%ds)%s\n' "${GREEN}" "$label" "${RESET}" "${DIM}" "$dur" "${RESET}"
     RESULTS+=("${GREEN}✓${RESET} ${CURRENT_COLOR}${label}${RESET} ${DIM}(${dur}s)${RESET}")
   else
+    FAILED=1
     printf '%s✗ %s%s %s(%ds)%s\n' "${RED}" "$label" "${RESET}" "${DIM}" "$dur" "${RESET}"
     RESULTS+=("${RED}✗${RESET} ${CURRENT_COLOR}${label}${RESET} ${DIM}(${dur}s)${RESET}")
   fi
@@ -509,6 +511,7 @@ run_if_changed() {
     printf '%s✓ %s%s %s(%ds)%s\n' "${GREEN}" "$label" "${RESET}" "${DIM}" "$dur" "${RESET}"
     [[ "$before" != "$after" ]] && RESULTS+=("${GREEN}✓${RESET} ${CURRENT_COLOR}${label}${RESET} ${DIM}(${dur}s)${RESET}")
   else
+    FAILED=1
     printf '%s✗ %s%s %s(%ds)%s\n' "${RED}" "$label" "${RESET}" "${DIM}" "$dur" "${RESET}"
     RESULTS+=("${RED}✗${RESET} ${CURRENT_COLOR}${label}${RESET} ${DIM}(${dur}s)${RESET}")
   fi
@@ -528,6 +531,7 @@ do_self() {
   # Record a failure without run() (the fetch/validate phases run inline so
   # an up-to-date install can be reported as a skip, not a change).
   fail_self() {  # reason
+    FAILED=1
     printf '%s✗ %s — %s%s\n' "${RED}" "$label" "$1" "${RESET}"
     RESULTS+=("${RED}✗${RESET} ${CURRENT_COLOR}${label}${RESET} ${DIM}($1)${RESET}")
   }
@@ -1847,3 +1851,6 @@ hr
 if ((RUN_INIT)); then
   print_auth_reminder
 fi
+
+# Exit nonzero when any step failed so scripted use can detect it (#32).
+exit "$FAILED"

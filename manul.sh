@@ -337,7 +337,7 @@ RESOLVED_ANDROID_SKILLS=()
 resolve_skills() {
   RESOLVED_GH_SKILLS=()
   RESOLVED_ANDROID_SKILLS=()
-  local entries=() seen=() e s dup
+  local entries=() seen=() e s dup spec repo path name
   while [[ $# -gt 0 && "$1" != "--" ]]; do
     if ! group_entries "$1"; then
       echo "error: unknown skill group: $1" >&2
@@ -353,10 +353,30 @@ resolve_skills() {
     for s in ${seen[@]+"${seen[@]}"}; do [[ "$s" == "$e" ]] && { dup=1; break; }; done
     ((dup)) && continue
     seen+=("$e")
+    # Enforce entry shape before use: entries may come from an untrusted
+    # .manul.conf, and flag-shaped values ("gh:-x|--dir", "android:-rf")
+    # would otherwise be injected as options into the gh/android CLIs.
     case "$e" in
-      gh:*)      RESOLVED_GH_SKILLS+=("${e#gh:}") ;;
-      android:*) RESOLVED_ANDROID_SKILLS+=("${e#android:}") ;;
-      *)         echo "warning: skipping skill entry with unknown prefix: $e" >&2 ;;
+      gh:*)
+        spec="${e#gh:}"
+        repo="${spec%%|*}"
+        path="${spec#*|}"
+        if [[ "$spec" != *"|"* || ! "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ \
+            || -z "$path" || "$path" == -* ]]; then
+          echo "warning: skipping malformed gh: skill entry: $e" >&2
+          continue
+        fi
+        RESOLVED_GH_SKILLS+=("$spec")
+        ;;
+      android:*)
+        name="${e#android:}"
+        if [[ -z "$name" || "$name" == -* ]]; then
+          echo "warning: skipping malformed android: skill entry: $e" >&2
+          continue
+        fi
+        RESOLVED_ANDROID_SKILLS+=("$name")
+        ;;
+      *) echo "warning: skipping skill entry with unknown prefix: $e" >&2 ;;
     esac
   done
   return 0

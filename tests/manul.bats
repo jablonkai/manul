@@ -96,3 +96,34 @@ EOF
   [ "${RESOLVED_ANDROID_SKILLS[0]}" = "foo" ]
   [ "${RESOLVED_GH_SKILLS[0]}" = "owner/repo|skills/x" ]
 }
+
+@test "resolve_skills skips flag-shaped gh: entries (argument injection)" {
+  resolve_skills -- "gh:-x|--dir" "gh:owner/repo|-rf" 2>/dev/null
+  [ "${#RESOLVED_GH_SKILLS[@]}" -eq 0 ]
+  capture resolve_skills -- "gh:-x|--dir"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"malformed gh: skill entry"* ]]
+}
+
+@test "resolve_skills skips gh: entries whose repo is not owner/repo" {
+  resolve_skills -- "gh:not-a-repo|skills/x" "gh:owner/repo/extra|skills/x" \
+    "gh:owner/repo" 2>/dev/null
+  [ "${#RESOLVED_GH_SKILLS[@]}" -eq 0 ]
+}
+
+@test "resolve_skills skips flag-shaped android: entries (argument injection)" {
+  resolve_skills -- "android:-rf" 2>/dev/null
+  [ "${#RESOLVED_ANDROID_SKILLS[@]}" -eq 0 ]
+  capture resolve_skills -- "android:-rf"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"malformed android: skill entry"* ]]
+}
+
+@test "resolve_skills keeps valid entries while skipping malformed ones" {
+  resolve_skills -- "gh:-x|--dir" "gh:owner/repo|skills/x" \
+    "android:-rf" "android:foo" 2>/dev/null
+  [ "${#RESOLVED_GH_SKILLS[@]}" -eq 1 ]
+  [ "${RESOLVED_GH_SKILLS[0]}" = "owner/repo|skills/x" ]
+  [ "${#RESOLVED_ANDROID_SKILLS[@]}" -eq 1 ]
+  [ "${RESOLVED_ANDROID_SKILLS[0]}" = "foo" ]
+}

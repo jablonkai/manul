@@ -388,25 +388,33 @@ export HOMEBREW_COLOR=1
 export HOMEBREW_NO_ENV_HINTS=1
 
 # ---------- pretty printing ----------
-BOLD=$'\033[1m'
-GREEN=$'\033[32m'
-RED=$'\033[31m'
-YELLOW=$'\033[33m'
-DIM=$'\033[2m'
-RESET=$'\033[0m'
+# Colors only when stdout is a terminal and NO_COLOR is unset/empty
+# (https://no-color.org). Piped/redirected output stays free of escapes.
+if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
+  BOLD=$'\033[1m'
+  GREEN=$'\033[32m'
+  RED=$'\033[31m'
+  YELLOW=$'\033[33m'
+  DIM=$'\033[2m'
+  RESET=$'\033[0m'
 
-# Brand colors (256-color ANSI, approximating official palettes)
-C_HOMEBREW=$'\033[38;5;215m'   # amber/orange
-C_ANDROID=$'\033[38;5;41m'     # green (#3DDC84)
-C_FLUTTER=$'\033[38;5;39m'     # blue (#13B9FD)
-C_SDKMAN=$'\033[38;5;99m'      # violet (Kotlin #7F52FF)
-C_RUST=$'\033[38;5;166m'       # rust orange (#CE422B)
-C_PYTHON=$'\033[38;5;220m'     # python yellow
-C_GITHUB=$'\033[38;5;141m'     # purple/violet
-C_SKILLS=$'\033[38;5;51m'      # cyan (agent-tools)
-C_MO=$'\033[38;5;201m'         # magenta
-C_APPLE=$'\033[38;5;250m'      # silver/gray
-C_INIT=$'\033[38;5;48m'        # spring green (bootstrap)
+  # Brand colors (256-color ANSI, approximating official palettes)
+  C_HOMEBREW=$'\033[38;5;215m'   # amber/orange
+  C_ANDROID=$'\033[38;5;41m'     # green (#3DDC84)
+  C_FLUTTER=$'\033[38;5;39m'     # blue (#13B9FD)
+  C_SDKMAN=$'\033[38;5;99m'      # violet (Kotlin #7F52FF)
+  C_RUST=$'\033[38;5;166m'       # rust orange (#CE422B)
+  C_PYTHON=$'\033[38;5;220m'     # python yellow
+  C_GITHUB=$'\033[38;5;141m'     # purple/violet
+  C_SKILLS=$'\033[38;5;51m'      # cyan (agent-tools)
+  C_MO=$'\033[38;5;201m'         # magenta
+  C_APPLE=$'\033[38;5;250m'      # silver/gray
+  C_INIT=$'\033[38;5;48m'        # spring green (bootstrap)
+else
+  BOLD="" GREEN="" RED="" YELLOW="" DIM="" RESET=""
+  C_HOMEBREW="" C_ANDROID="" C_FLUTTER="" C_SDKMAN="" C_RUST=""
+  C_PYTHON="" C_GITHUB="" C_SKILLS="" C_MO="" C_APPLE="" C_INIT=""
+fi
 
 # ---------- step registry ----------
 # Ordered list of steps. Format: "ID|COLOR_VAR|TITLE"

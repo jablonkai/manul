@@ -15,6 +15,11 @@ setup() {
   # shellcheck disable=SC1091
   source "$MANUL_ROOT/manul.sh"
   set +u
+  # add_csv and should_run are defined after the MANUL_LIB_ONLY guard (they
+  # belong to arg parsing / the run phase), so sourcing doesn't load them.
+  # Extract just those top-level definitions and eval them here.
+  eval "$(sed -n '/^add_csv() {/,/^}/p' "$MANUL_ROOT/manul.sh")"
+  eval "$(sed -n '/^should_run() {/,/^}/p' "$MANUL_ROOT/manul.sh")"
 }
 
 # Bats-`run` replacement (see note above): sets $status and $output.
@@ -155,4 +160,129 @@ EOF
   [ "${RESOLVED_GH_SKILLS[0]}" = "owner/repo|skills/x" ]
   [ "${#RESOLVED_ANDROID_SKILLS[@]}" -eq 1 ]
   [ "${RESOLVED_ANDROID_SKILLS[0]}" = "foo" ]
+}
+
+# ---------- should_run ----------
+# Precedence: --only restricts to the listed steps; --skip removes steps;
+# SKIP_STEPS (config) removes steps only when nothing was explicitly
+# requested — an --only match beats a config-level skip.
+
+@test "should_run with --only alone runs only the listed steps" {
+  ONLY=(brew) SKIP_LIST=() SKIP_STEPS=()
+  should_run brew
+  ! should_run gh
+}
+
+@test "should_run with --skip alone runs everything except the skipped step" {
+  ONLY=() SKIP_LIST=(brew) SKIP_STEPS=()
+  ! should_run brew
+  should_run gh
+}
+
+@test "should_run honors SKIP_STEPS from config when nothing is requested" {
+  ONLY=() SKIP_LIST=() SKIP_STEPS=(cleanup)
+  ! should_run cleanup
+  should_run brew
+}
+
+@test "should_run: explicit --only request beats config SKIP_STEPS" {
+  ONLY=(cleanup) SKIP_LIST=() SKIP_STEPS=(cleanup)
+  should_run cleanup
+}
+
+@test "should_run: --skip still wins over --only for the same step" {
+  ONLY=(brew) SKIP_LIST=(brew) SKIP_STEPS=()
+  ! should_run brew
+}
+
+# ---------- load_project_config ----------
+
+@test "load_project_config: TARGETS in conf replaces the default" {
+  local proj="$BATS_TEST_TMPDIR/proj-targets"
+  mkdir -p "$proj"
+  printf 'TARGETS=(agents)\n' > "$proj/$PROJECT_CONF_NAME"
+  load_project_config "$proj"
+  [ "${#PROJ_TARGETS[@]}" -eq 1 ]
+  [ "${PROJ_TARGETS[0]}" = "agents" ]
+}
+
+@test "load_project_config: without TARGETS the default is kept" {
+  local proj="$BATS_TEST_TMPDIR/proj-default"
+  mkdir -p "$proj"
+  printf 'SKILL_GROUPS=(base)\nEXTRA_SKILLS=(android:foo)\n' > "$proj/$PROJECT_CONF_NAME"
+  load_project_config "$proj"
+  [ "${PROJ_GROUPS[*]}" = "base" ]
+  [ "${PROJ_SKILLS[*]}" = "android:foo" ]
+  [ "${PROJ_TARGETS[*]}" = "${DEFAULT_PROJECT_TARGETS[*]}" ]
+}
+
+@test "load_project_config: invalid conf is refused with status 1" {
+  local proj="$BATS_TEST_TMPDIR/proj-bad"
+  mkdir -p "$proj"
+  echo 'TARGETS=($(rm -rf /))' > "$proj/$PROJECT_CONF_NAME"
+  capture load_project_config "$proj"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"REFUSING"* ]]
+}
+
+@test "load_project_config: missing conf returns 1" {
+  local proj="$BATS_TEST_TMPDIR/proj-none"
+  mkdir -p "$proj"
+  capture load_project_config "$proj"
+  [ "$status" -eq 1 ]
+}
+
+# ---------- find_project_root ----------
+
+@test "find_project_root finds the root from a nested directory" {
+  local proj="$BATS_TEST_TMPDIR/fpr-proj"
+  mkdir -p "$proj/a/b"
+  touch "$proj/$PROJECT_CONF_NAME"
+  capture find_project_root "$proj/a/b"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$proj" ]
+}
+
+@test "find_project_root stops at \$HOME and does not ascend past it" {
+  local root="$BATS_TEST_TMPDIR/fpr-home"
+  mkdir -p "$root/home/sub"
+  touch "$root/$PROJECT_CONF_NAME"   # conf above the fake HOME: must NOT be found
+  status=0
+  output=$(HOME="$root/home" find_project_root "$root/home/sub" 2>&1) || status=$?
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+  # Control: without the HOME boundary the same walk finds the conf.
+  capture find_project_root "$root/home/sub"
+  [ "$status" -eq 0 ]
+  [ "$output" = "$root" ]
+}
+
+@test "find_project_root stops at / instead of looping" {
+  capture find_project_root "/"
+  [ "$status" -eq 1 ]
+}
+
+# ---------- add_csv ----------
+
+@test "add_csv splits a multi-value csv into array items" {
+  CSV_OUT=()
+  add_csv CSV_OUT "brew,gh,cleanup"
+  [ "${#CSV_OUT[@]}" -eq 3 ]
+  [ "${CSV_OUT[0]}" = "brew" ]
+  [ "${CSV_OUT[1]}" = "gh" ]
+  [ "${CSV_OUT[2]}" = "cleanup" ]
+}
+
+@test "add_csv appends a single value and preserves existing items" {
+  CSV_OUT=(existing)
+  add_csv CSV_OUT "brew"
+  [ "${CSV_OUT[*]}" = "existing brew" ]
+}
+
+@test "add_csv drops empty segments" {
+  CSV_OUT=()
+  add_csv CSV_OUT "a,,b,"
+  [ "${CSV_OUT[*]}" = "a b" ]
+  add_csv CSV_OUT ""
+  [ "${#CSV_OUT[@]}" -eq 2 ]
 }

@@ -548,3 +548,158 @@ EOF
   # print a skip line naming it).
   [[ "$output" != *"refresh-only-b"* ]]
 }
+
+# ---------- load_user_config_toml ----------
+
+@test "load_user_config_toml overrides scalars and expands leading ~" {
+  local conf="$BATS_TEST_TMPDIR/config.toml"
+  cat > "$conf" <<'EOF'
+# full-line comment
+source_repo = "me/tools"  # trailing comment
+flutter_dir = "~/sdk/flutter"
+EOF
+  load_user_config_toml "$conf"
+  [ "$SOURCE_REPO" = "me/tools" ]
+  [ "$FLUTTER_DIR" = "$HOME/sdk/flutter" ]
+}
+
+@test "load_user_config_toml keeps # inside quoted strings" {
+  local conf="$BATS_TEST_TMPDIR/config.toml"
+  echo 'agents_path = "a#b" # comment' > "$conf"
+  load_user_config_toml "$conf"
+  [ "$AGENTS_PATH" = "a#b" ]
+}
+
+@test "load_user_config_toml replaces arrays" {
+  local conf="$BATS_TEST_TMPDIR/config.toml"
+  echo 'skip_steps = ["macos", "cleanup"]' > "$conf"
+  load_user_config_toml "$conf"
+  [ "${#SKIP_STEPS[@]}" -eq 2 ]
+  [ "${SKIP_STEPS[0]}" = "macos" ]
+  [ "${SKIP_STEPS[1]}" = "cleanup" ]
+}
+
+@test "load_user_config_toml parses multi-line arrays with comments" {
+  local conf="$BATS_TEST_TMPDIR/config.toml"
+  cat > "$conf" <<'EOF'
+enabled_groups = [
+  "base",   # keep the core set
+  "kmp",
+]
+EOF
+  load_user_config_toml "$conf"
+  [ "${#ENABLED_GROUPS[@]}" -eq 2 ]
+  [ "${ENABLED_GROUPS[0]}" = "base" ]
+  [ "${ENABLED_GROUPS[1]}" = "kmp" ]
+}
+
+@test "load_user_config_toml accepts empty arrays" {
+  local conf="$BATS_TEST_TMPDIR/config.toml"
+  echo 'extra_skills = []' > "$conf"
+  load_user_config_toml "$conf"
+  [ "${#EXTRA_SKILLS[@]}" -eq 0 ]
+}
+
+@test "load_user_config_toml defines and registers a new skill group" {
+  local conf="$BATS_TEST_TMPDIR/config.toml"
+  cat > "$conf" <<'EOF'
+[skill_groups]
+web = ["gh:owner/repo|skills/react-skill"]
+EOF
+  load_user_config_toml "$conf"
+  [ "${SKILL_GROUP_web[0]}" = "gh:owner/repo|skills/react-skill" ]
+  local gid found=0
+  for gid in "${GROUP_IDS[@]}"; do
+    [ "$gid" = "web" ] && found=$((found + 1))
+  done
+  [ "$found" -eq 1 ]
+}
+
+@test "load_user_config_toml overrides a built-in group without duplicating its id" {
+  local conf="$BATS_TEST_TMPDIR/config.toml"
+  cat > "$conf" <<'EOF'
+[skill_groups]
+base = ["gh:owner/repo|skills/only-this"]
+EOF
+  local before="${#GROUP_IDS[@]}"
+  load_user_config_toml "$conf"
+  [ "${#GROUP_IDS[@]}" -eq "$before" ]
+  [ "${#SKILL_GROUP_base[@]}" -eq 1 ]
+  [ "${SKILL_GROUP_base[0]}" = "gh:owner/repo|skills/only-this" ]
+}
+
+@test "load_user_config_toml skill_groups_extra appends to a group" {
+  local conf="$BATS_TEST_TMPDIR/config.toml"
+  cat > "$conf" <<'EOF'
+[skill_groups_extra]
+base = ["gh:owner/repo|skills/added"]
+EOF
+  local before="${#SKILL_GROUP_base[@]}"
+  load_user_config_toml "$conf"
+  [ "${#SKILL_GROUP_base[@]}" -eq $((before + 1)) ]
+  [ "${SKILL_GROUP_base[$before]}" = "gh:owner/repo|skills/added" ]
+}
+
+@test "load_user_config_toml rejects unknown keys" {
+  local conf="$BATS_TEST_TMPDIR/config.toml"
+  echo 'skip_stepz = ["macos"]' > "$conf"
+  capture load_user_config_toml "$conf"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"unknown key 'skip_stepz'"* ]]
+}
+
+@test "load_user_config_toml rejects unknown sections" {
+  local conf="$BATS_TEST_TMPDIR/config.toml"
+  printf '[steps]\n' > "$conf"
+  capture load_user_config_toml "$conf"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"unknown section [steps]"* ]]
+}
+
+@test "load_user_config_toml rejects unquoted values" {
+  local conf="$BATS_TEST_TMPDIR/config.toml"
+  echo 'source_repo = me/tools' > "$conf"
+  capture load_user_config_toml "$conf"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"cannot parse value of 'source_repo'"* ]]
+}
+
+@test "load_user_config_toml rejects a scalar for an array key" {
+  local conf="$BATS_TEST_TMPDIR/config.toml"
+  echo 'skip_steps = "macos"' > "$conf"
+  capture load_user_config_toml "$conf"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"expects an array"* ]]
+}
+
+@test "load_user_config_toml rejects an unterminated array" {
+  local conf="$BATS_TEST_TMPDIR/config.toml"
+  printf 'skip_steps = [\n  "macos",\n' > "$conf"
+  capture load_user_config_toml "$conf"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"unterminated array 'skip_steps'"* ]]
+}
+
+@test "sourcing manul.sh loads config.toml from MANUL_CONFIG_DIR" {
+  echo 'source_repo = "from/toml"' > "$MANUL_CONFIG_DIR/config.toml"
+  capture /bin/bash -c "MANUL_LIB_ONLY=1 MANUL_CONFIG_DIR='$MANUL_CONFIG_DIR' source '$MANUL_ROOT/manul.sh'; printf %s \"\$SOURCE_REPO\""
+  [ "$status" -eq 0 ]
+  [ "$output" = "from/toml" ]
+}
+
+@test "sourcing manul.sh fails on an invalid config.toml" {
+  echo 'nonsense line' > "$MANUL_CONFIG_DIR/config.toml"
+  capture /bin/bash -c "MANUL_LIB_ONLY=1 MANUL_CONFIG_DIR='$MANUL_CONFIG_DIR' source '$MANUL_ROOT/manul.sh'"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"cannot parse line"* ]]
+}
+
+@test "a legacy config.sh warns and is not sourced" {
+  echo 'SOURCE_REPO="from/legacy"' > "$MANUL_CONFIG_DIR/config.sh"
+  capture /bin/bash -c "MANUL_LIB_ONLY=1 MANUL_CONFIG_DIR='$MANUL_CONFIG_DIR' source '$MANUL_ROOT/manul.sh'; printf %s \"\$SOURCE_REPO\""
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"no longer loaded"* ]]
+  # the legacy value must not take effect; the built-in default stays
+  [[ "$output" != *"from/legacy"* ]]
+  [[ "$output" == *"jablonkai/agent-tools" ]]
+}

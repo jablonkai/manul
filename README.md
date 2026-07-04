@@ -1,6 +1,6 @@
 # manul
 
-`manul` (named after the Pallas's cat) is a single-file bash tool that updates the dev toolchain on this machine and keeps agent skills in sync — globally and per project. Each step is visually separated; failures in one step do not abort the rest.
+`manul` (named after the Pallas's cat) is a bash tool that updates the dev toolchain on this machine and keeps agent skills in sync — globally and per project. Each step is visually separated; failures in one step do not abort the rest. It ships and installs as a single file: the source modules in `src/` are assembled into `manul.sh` by `./build.sh`.
 
 ## Setup
 
@@ -24,14 +24,31 @@ The `claude-md` and `agents` steps sync the global Claude instruction file (`~/.
 
 ## Configuration
 
-`manul` ships with embedded defaults and layers configuration on top of them (all plain bash, sourced in order):
+`manul` ships with embedded defaults and layers configuration on top of them (in order of increasing precedence):
 
 1. **Embedded defaults** in the script — the full skill catalog, step parameters, and init package lists.
-2. **User config** at `~/.config/manul/config.sh` — plain assignments override, `+=` extends. Create and open it with `manul config`.
+2. **User config** at `~/.config/manul/config.toml` — TOML keys override the defaults (`skill_targets`, `enabled_groups`, `skip_steps`, …; `[skill_groups]` replaces or defines a group, `[skill_groups_extra]` extends one). Parsed by a built-in bash 3.2 parser supporting strings, string arrays, and comments. Create and open it with `manul config`; a legacy `config.sh` is no longer loaded (manul warns until it is migrated).
 3. **Project config** `.manul.conf` in a project root — see per-project skills below.
 4. **CLI flags** (`--only`/`--skip`) — highest precedence; an explicitly requested step runs even if `SKIP_STEPS` disables it.
 
 The script must stay **bash 3.2 compatible** — `manul init` runs on a fresh Mac before Homebrew installs a newer bash.
+
+## Development
+
+`manul.sh` is a **generated file** — don't edit it directly. The source lives in `src/`, split into modules that `./build.sh` concatenates (in filename order) into `manul.sh`, which stays committed so the single-file install and the `self` step keep working. CI fails when the committed `manul.sh` is stale.
+
+| Module | Contents |
+|---|---|
+| `src/00-config.sh` | `MANUL_VERSION`, embedded defaults (skill groups, step parameters), user-config loading |
+| `src/10-resolve.sh` | skill-group resolution (`resolve_skills`) |
+| `src/20-ui.sh` | colors, step registry, the `run`/`skip` step runner |
+| `src/30-steps.sh` | tool-update steps (`self`, `brew`, `android`, … `skills`) |
+| `src/40-projects.sh` | project registry, `.manul.conf` validation/loading, `projects` step |
+| `src/50-sync.sh` | `agents` and `claude-md` sync steps |
+| `src/60-maintenance.sh` | `cleanup`, `mo-clean`, `mo-optimize`, `macos` steps |
+| `src/70-init.sh` | `init` bootstrap and its installers |
+| `src/80-cli.sh` | `--help`/`--list`, `config` and `project` subcommands |
+| `src/90-main.sh` | argument parsing, step dispatch, summary |
 
 ## Skill groups
 
@@ -94,14 +111,14 @@ It idempotently installs the Xcode Command Line Tools, Homebrew, git, the config
 | gen-ai CLI | `picsart.com` | Downloaded to a temp file; `bash -n` syntax-checked before execution. Pinnable as `gen-ai`. |
 | SDKMAN | `get.sdkman.io` | Downloaded to a temp file; `bash -n` syntax-checked before execution. Pinnable as `sdkman`. |
 
-By default none of these installers are pinned to a specific version or checksum. The three staged installers can optionally be pinned to an expected SHA-256 via `MANUL_PIN_SHA256` in `~/.config/manul/config.sh` (empty by default — no pin configured means no behavior change):
+By default none of these installers are pinned to a specific version or checksum. The three staged installers can optionally be pinned to an expected SHA-256 via `pin_sha256` in `~/.config/manul/config.toml` (empty by default — no pin configured means no behavior change):
 
-```bash
-MANUL_PIN_SHA256=(
-  "android|<sha256>"
-  "gen-ai|<sha256>"
-  "sdkman|<sha256>"
-)
+```toml
+pin_sha256 = [
+  "android|<sha256>",
+  "gen-ai|<sha256>",
+  "sdkman|<sha256>",
+]
 ```
 
 If a downloaded script's checksum doesn't match its pin, the installer aborts before executing anything. To capture the current SHA of an installer (e.g. SDKMAN — the Android CLI script differs per OS/arch, so hash the one for your platform):
@@ -124,7 +141,7 @@ None of these are pinned to a specific version or checksum either. Skip them per
 
 ## Versioning and releases
 
-`manul` follows [semver](https://semver.org). The single source of truth is `MANUL_VERSION` in `manul.sh` (shown by `manul --version`); bump it in any PR that changes user-facing behavior. Each release is marked by an annotated git tag `vX.Y.Z` matching `MANUL_VERSION`, created by a maintainer when the corresponding commit lands on `main`. Tags let you pin `MANUL_REPO` in the `self` step to a specific version instead of tracking `main`.
+`manul` follows [semver](https://semver.org). The single source of truth is `MANUL_VERSION` in `src/00-config.sh` (shown by `manul --version`); bump it in any PR that changes user-facing behavior. Each release is marked by an annotated git tag `vX.Y.Z` matching `MANUL_VERSION`, created by a maintainer when the corresponding commit lands on `main`. Tags let you pin `MANUL_REPO` in the `self` step to a specific version instead of tracking `main`.
 
 ## Migrating from update-all
 
@@ -133,7 +150,10 @@ None of these are pinned to a specific version or checksum either. Skip them per
 ## Verification
 
 ```bash
-bash -n manul.sh && /bin/bash -n manul.sh   # syntax on both interpreters (/bin/bash is the 3.2 gate)
+./build.sh                                  # assemble manul.sh from src/ (runs both syntax gates)
+git diff --exit-code manul.sh               # committed manul.sh matches src/ (CI enforces this)
+shellcheck manul.sh build.sh                # lint
+bats tests/                                 # test suite
 ./manul.sh -l                               # list steps
 ```
 

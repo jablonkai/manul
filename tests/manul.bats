@@ -75,6 +75,35 @@ EOF
   [ "$output" = "$b" ]
 }
 
+# ---------- dry-run auto-registration (issue #31) ----------
+# These run the real script (MANUL_LIB_ONLY=0) from inside a project dir.
+# `--only macos --skip macos` filters out every step, so the run exercises
+# only the top-level auto-registration block.
+
+@test "--dry-run does not auto-register the surrounding project" {
+  local proj="$BATS_TEST_TMPDIR/proj-dry"
+  mkdir -p "$proj"
+  touch "$proj/$PROJECT_CONF_NAME"
+  status=0
+  output=$(cd "$proj" && MANUL_LIB_ONLY=0 bash "$MANUL_ROOT/manul.sh" \
+    --dry-run --only macos --skip macos 2>&1) || status=$?
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"would register project: $proj"* ]]
+  [ ! -e "$REGISTRY_FILE" ]
+}
+
+@test "real run auto-registers the surrounding project" {
+  local proj="$BATS_TEST_TMPDIR/proj-real"
+  mkdir -p "$proj"
+  touch "$proj/$PROJECT_CONF_NAME"
+  status=0
+  output=$(cd "$proj" && MANUL_LIB_ONLY=0 bash "$MANUL_ROOT/manul.sh" \
+    --only macos --skip macos 2>&1) || status=$?
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"registered project for skill updates: $proj"* ]]
+  grep -qxF -- "$proj" "$REGISTRY_FILE"
+}
+
 # ---------- resolve_skills ----------
 
 @test "resolve_skills expands a known group into prefixed arrays" {

@@ -94,6 +94,16 @@ It idempotently installs the Xcode Command Line Tools, Homebrew, git, the config
 
 None of these installers are pinned to a specific version or checksum. If you require reproducible installs, pin or mirror the scripts yourself before running `manul init`.
 
+Beyond `init`, three steps fetch and install remote content on every default invocation of `manul` (not just once, like the `init` installers above):
+
+| Step | Domain | Notes |
+|------|--------|-------|
+| `self` | `api.github.com` (`jablonkai/manul`) | Fetches `manul.sh` and overwrites the installed `/usr/local/bin/manul`; `bash -n` syntax-checked, not pinned to a version/checksum. The highest-frequency unpinned remote-code-replacement in the tool. |
+| `agents` | `api.github.com` (`SOURCE_REPO`) | Overwrites `~/.claude/agents/*.md` with custom subagent definitions. |
+| `claude-md` | `api.github.com` (`SOURCE_REPO`) | Overwrites `~/.claude/CLAUDE.md`, the global instruction file. Content goes directly into Claude Code's instruction context. |
+
+None of these are pinned to a specific version or checksum either. Skip them per-run with `manul --skip self,agents,claude-md` (or add them to `SKIP_STEPS` in `.manul.conf`) if you don't want remote content installed automatically.
+
 ## Migrating from update-all
 
 `manul` replaces the old `update-all` script that used to live in [jablonkai/agent-tools](https://github.com/jablonkai/agent-tools); a thin deprecation shim remains there that forwards all arguments to `manul`.

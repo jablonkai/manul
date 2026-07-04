@@ -1245,6 +1245,26 @@ do_macos() {
 # installer is idempotent: tools already present are skipped, so re-running
 # `init` on a provisioned machine is safe.
 
+# Optional checksum pinning for the staged remote installers (issue #45).
+# Users can pin an installer to an expected SHA-256 via MANUL_PIN_SHA256 in
+# ~/.config/manul/config.sh — entries are "label|sha256", e.g.:
+#   MANUL_PIN_SHA256=("android|<sha>" "gen-ai|<sha>" "sdkman|<sha>")
+# Empty/unset by default: no pin configured means no behavior change.
+# Homebrew's upstream curl|bash one-liner is deliberately left out (it is not
+# staged via a temp file, so there is nothing to hash without restructuring).
+_verify_sha() {  # label tmp — 0 if unpinned or matching, 1 on mismatch
+  local label="$1" tmp="$2" entry expected actual
+  for entry in ${MANUL_PIN_SHA256[@]+"${MANUL_PIN_SHA256[@]}"}; do
+    [[ "${entry%%|*}" == "$label" ]] || continue
+    expected="${entry#*|}"
+    actual=$(shasum -a 256 "$tmp" | cut -d' ' -f1)
+    [[ "$actual" == "$expected" ]] && return 0
+    echo "error: $label installer checksum mismatch (expected $expected, got $actual)" >&2
+    return 1
+  done
+  return 0  # no pin configured for this label — allow
+}
+
 # Raw installer commands. Each is wrapped in a function because run() executes
 # a command via "$@" (not a shell pipeline), so the curl|bash one-liners and
 # env-prefixed invocations need to live inside a function body.
@@ -1262,7 +1282,7 @@ install_android_cli() {
   _tmp=$(mktemp)
   local rc=0
   curl -fsSL "https://dl.google.com/android/cli/latest/${os}_${arch}/install.sh" -o "$_tmp" \
-    && bash -n "$_tmp" && bash "$_tmp" || rc=$?
+    && _verify_sha android "$_tmp" && bash -n "$_tmp" && bash "$_tmp" || rc=$?
   rm -f "$_tmp"
   return $rc
 }
@@ -1270,7 +1290,7 @@ install_gen_ai() {
   local _tmp rc=0
   _tmp=$(mktemp)
   curl -fsSL https://picsart.com/gen-ai-cli/install.sh -o "$_tmp" \
-    && bash -n "$_tmp" && bash "$_tmp" || rc=$?
+    && _verify_sha gen-ai "$_tmp" && bash -n "$_tmp" && bash "$_tmp" || rc=$?
   rm -f "$_tmp"
   return $rc
 }
@@ -1278,7 +1298,7 @@ install_sdkman() {
   local _tmp rc=0
   _tmp=$(mktemp)
   curl -fsSL https://get.sdkman.io -o "$_tmp" \
-    && bash -n "$_tmp" && bash "$_tmp" || rc=$?
+    && _verify_sha sdkman "$_tmp" && bash -n "$_tmp" && bash "$_tmp" || rc=$?
   rm -f "$_tmp"
   return $rc
 }

@@ -89,12 +89,28 @@ It idempotently installs the Xcode Command Line Tools, Homebrew, git, the config
 
 | Installer | Domain | Notes |
 |-----------|--------|-------|
-| Homebrew | `raw.githubusercontent.com/Homebrew/install` | Left as the upstream-recommended `curl \| bash` one-liner (industry standard). |
-| Android CLI | `dl.google.com` | Downloaded to a temp file; `bash -n` syntax-checked before execution. |
-| gen-ai CLI | `picsart.com` | Downloaded to a temp file; `bash -n` syntax-checked before execution. |
-| SDKMAN | `get.sdkman.io` | Downloaded to a temp file; `bash -n` syntax-checked before execution. |
+| Homebrew | `raw.githubusercontent.com/Homebrew/install` | Left as the upstream-recommended `curl \| bash` one-liner (industry standard). Not pinnable. |
+| Android CLI | `dl.google.com` | Downloaded to a temp file; `bash -n` syntax-checked before execution. Pinnable as `android`. |
+| gen-ai CLI | `picsart.com` | Downloaded to a temp file; `bash -n` syntax-checked before execution. Pinnable as `gen-ai`. |
+| SDKMAN | `get.sdkman.io` | Downloaded to a temp file; `bash -n` syntax-checked before execution. Pinnable as `sdkman`. |
 
-None of these installers are pinned to a specific version or checksum. If you require reproducible installs, pin or mirror the scripts yourself before running `manul init`.
+By default none of these installers are pinned to a specific version or checksum. The three staged installers can optionally be pinned to an expected SHA-256 via `MANUL_PIN_SHA256` in `~/.config/manul/config.sh` (empty by default — no pin configured means no behavior change):
+
+```bash
+MANUL_PIN_SHA256=(
+  "android|<sha256>"
+  "gen-ai|<sha256>"
+  "sdkman|<sha256>"
+)
+```
+
+If a downloaded script's checksum doesn't match its pin, the installer aborts before executing anything. To capture the current SHA of an installer (e.g. SDKMAN — the Android CLI script differs per OS/arch, so hash the one for your platform):
+
+```bash
+curl -fsSL https://get.sdkman.io | shasum -a 256
+```
+
+Upstreams update these scripts regularly, so a pin trades freshness for reproducibility: refresh the SHA when an installer legitimately changes. The Homebrew one-liner is not staged via a temp file, so it can't be pinned this way.
 
 Beyond `init`, three steps fetch and install remote content on every default invocation of `manul` (not just once, like the `init` installers above):
 

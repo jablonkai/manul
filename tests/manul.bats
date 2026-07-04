@@ -423,3 +423,66 @@ EOF
   [ "$status" -eq 0 ]
   [ "$output" = "  0 ok · 0 failed · 0 skipped" ]
 }
+
+# ---------- installer checksum pinning (issue #45) ----------
+# _verify_sha is exercised directly: it takes a label and a staged temp file
+# and consults MANUL_PIN_SHA256 ("label|sha256" entries). Unset/empty config
+# must allow everything (opt-in, no behavior change by default).
+
+@test "_verify_sha allows when MANUL_PIN_SHA256 is unset (set -u safe)" {
+  unset MANUL_PIN_SHA256 || true
+  local tmp="$BATS_TEST_TMPDIR/installer.sh"
+  echo 'echo hi' > "$tmp"
+  capture _verify_sha sdkman "$tmp"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+@test "_verify_sha allows when MANUL_PIN_SHA256 is empty" {
+  MANUL_PIN_SHA256=()
+  local tmp="$BATS_TEST_TMPDIR/installer.sh"
+  echo 'echo hi' > "$tmp"
+  capture _verify_sha android "$tmp"
+  [ "$status" -eq 0 ]
+}
+
+@test "_verify_sha allows when no pin matches the label" {
+  MANUL_PIN_SHA256=("android|0000000000000000000000000000000000000000000000000000000000000000")
+  local tmp="$BATS_TEST_TMPDIR/installer.sh"
+  echo 'echo hi' > "$tmp"
+  capture _verify_sha sdkman "$tmp"
+  [ "$status" -eq 0 ]
+}
+
+@test "_verify_sha accepts a matching pinned checksum" {
+  local tmp="$BATS_TEST_TMPDIR/installer.sh"
+  echo 'echo hi' > "$tmp"
+  local sha
+  sha=$(shasum -a 256 "$tmp" | cut -d' ' -f1)
+  MANUL_PIN_SHA256=("gen-ai|$sha")
+  capture _verify_sha gen-ai "$tmp"
+  [ "$status" -eq 0 ]
+}
+
+@test "_verify_sha rejects a mismatching pinned checksum" {
+  local tmp="$BATS_TEST_TMPDIR/installer.sh"
+  echo 'echo hi' > "$tmp"
+  MANUL_PIN_SHA256=("sdkman|deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef")
+  capture _verify_sha sdkman "$tmp"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"sdkman installer checksum mismatch"* ]]
+  [[ "$output" == *"expected deadbeef"* ]]
+}
+
+@test "_verify_sha uses the first matching pin among multiple entries" {
+  local tmp="$BATS_TEST_TMPDIR/installer.sh"
+  echo 'echo hi' > "$tmp"
+  local sha
+  sha=$(shasum -a 256 "$tmp" | cut -d' ' -f1)
+  MANUL_PIN_SHA256=("android|1111111111111111111111111111111111111111111111111111111111111111" "gen-ai|$sha")
+  capture _verify_sha gen-ai "$tmp"
+  [ "$status" -eq 0 ]
+  MANUL_PIN_SHA256=("gen-ai|1111111111111111111111111111111111111111111111111111111111111111" "gen-ai|$sha")
+  capture _verify_sha gen-ai "$tmp"
+  [ "$status" -eq 1 ]
+}

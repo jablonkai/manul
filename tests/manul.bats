@@ -4,8 +4,9 @@
 # MANUL_CONFIG_DIR points at an isolated temp dir so no user state is touched.
 #
 # Note: manul.sh defines its own run() (the step runner), which shadows bats'
-# `run`, and it sets `set -u`. Tests therefore use the capture() helper below
-# instead of bats' `run`, and setup() restores `set +u` after sourcing.
+# `run`, so tests use the capture() helper below instead of bats' `run`.
+# Sourcing manul.sh also enables `set -u`; the suite keeps it active so tests
+# run under the same nounset discipline as production (issue #42).
 
 setup() {
   MANUL_ROOT="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
@@ -14,7 +15,10 @@ setup() {
   export MANUL_LIB_ONLY=1
   # shellcheck disable=SC1091
   source "$MANUL_ROOT/manul.sh"
-  set +u
+  # manul.sh enables `set -u`; keep it active so tests run under the same
+  # nounset discipline as production (issue #42). Re-assert it explicitly in
+  # case sourcing details change.
+  set -u
   # add_csv and should_run are defined after the MANUL_LIB_ONLY guard (they
   # belong to arg parsing / the run phase), so sourcing doesn't load them.
   # Extract just those top-level definitions and eval them here.

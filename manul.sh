@@ -1807,8 +1807,12 @@ should_run() {
 # Auto-register the surrounding project (if any) so the projects step covers it.
 if proj_root=$(find_project_root); then
   if ! registry_has "$proj_root"; then
-    registry_add "$proj_root"
-    printf '%sregistered project for skill updates: %s%s\n' "${DIM}" "$proj_root" "${RESET}"
+    if ((DRY_RUN)); then
+      printf '%s[dry-run]%s would register project: %s\n' "${YELLOW}" "${RESET}" "$proj_root"
+    else
+      registry_add "$proj_root"
+      printf '%sregistered project for skill updates: %s%s\n' "${DIM}" "$proj_root" "${RESET}"
+    fi
   fi
 fi
 

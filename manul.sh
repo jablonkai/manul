@@ -5,7 +5,9 @@
 
 set -u
 
-MANUL_VERSION="0.1.0"
+# Semver; bump in any PR that changes user-facing behavior. Releases are
+# tagged vX.Y.Z on main to match (see README "Versioning and releases").
+MANUL_VERSION="0.2.0"
 readonly MANUL_VERSION
 
 # =========================================================================

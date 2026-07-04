@@ -106,6 +106,10 @@ Beyond `init`, three steps fetch and install remote content on every default inv
 
 None of these are pinned to a specific version or checksum either. Skip them per-run with `manul --skip self,agents,claude-md` (or add them to `SKIP_STEPS` in `.manul.conf`) if you don't want remote content installed automatically.
 
+## Versioning and releases
+
+`manul` follows [semver](https://semver.org). The single source of truth is `MANUL_VERSION` in `manul.sh` (shown by `manul --version`); bump it in any PR that changes user-facing behavior. Each release is marked by an annotated git tag `vX.Y.Z` matching `MANUL_VERSION`, created by a maintainer when the corresponding commit lands on `main`. Tags let you pin `MANUL_REPO` in the `self` step to a specific version instead of tracking `main`.
+
 ## Migrating from update-all
 
 `manul` replaces the old `update-all` script that used to live in [jablonkai/agent-tools](https://github.com/jablonkai/agent-tools); a thin deprecation shim remains there that forwards all arguments to `manul`.

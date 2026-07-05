@@ -10,7 +10,7 @@ set -u
 
 # Semver; bump in any PR that changes user-facing behavior. Releases are
 # tagged vX.Y.Z on main to match (see README "Versioning and releases").
-MANUL_VERSION="0.2.2"
+MANUL_VERSION="0.2.3"
 readonly MANUL_VERSION
 
 # =========================================================================
@@ -1374,7 +1374,7 @@ do_macos() {
 # Optional checksum pinning for the staged remote installers (issue #45).
 # Users can pin an installer to an expected SHA-256 via pin_sha256 in
 # ~/.config/manul/config.toml — entries are "label|sha256", e.g.:
-#   pin_sha256 = ["android|<sha>", "gen-ai|<sha>", "sdkman|<sha>"]
+#   pin_sha256 = ["android|<sha>", "gen-ai|<sha>", "sdkman|<sha>", "flutter|<sha>"]
 # Empty/unset by default: no pin configured means no behavior change.
 # Homebrew's upstream curl|bash one-liner is deliberately left out (it is not
 # staged via a temp file, so there is nothing to hash without restructuring).
@@ -1463,6 +1463,9 @@ install_flutter() {
     rm -rf "$tmp"
     return 1
   fi
+  # Honor an optional user pin ("flutter|<sha256>" in pin_sha256) on top of the
+  # unconditional manifest check above (issue #63).
+  if ! _verify_sha flutter "$tmp/flutter.zip"; then rm -rf "$tmp"; return 1; fi
   mkdir -p "$(dirname "$FLUTTER_DIR")"
   # The zip already contains a top-level flutter/ dir.
   if ! unzip -q "$tmp/flutter.zip" -d "$(dirname "$FLUTTER_DIR")"; then rm -rf "$tmp"; return 1; fi
@@ -1775,8 +1778,9 @@ write_user_config_template() {  # dest
 # Add one-off skills outside any group ("gh:REPO|PATH" or "android:NAME"):
 #extra_skills = ["gh:owner/repo|skills/my-skill"]
 
-# Pin init installers to an expected SHA-256 ("label|sha256"):
-#pin_sha256 = ["sdkman|<sha256>"]
+# Pin init installers to an expected SHA-256 ("label|sha256");
+# labels: android, gen-ai, sdkman, flutter:
+#pin_sha256 = ["sdkman|<sha256>", "flutter|<sha256>"]
 
 # Override a built-in group, or define a custom one (new group names are
 # registered automatically, so --help lists them):

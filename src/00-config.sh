@@ -3,7 +3,7 @@ set -u
 
 # Semver; bump in any PR that changes user-facing behavior. Releases are
 # tagged vX.Y.Z on main to match (see README "Versioning and releases").
-MANUL_VERSION="0.2.2"
+MANUL_VERSION="0.2.3"
 readonly MANUL_VERSION
 
 # =========================================================================

@@ -8,7 +8,7 @@
 # Optional checksum pinning for the staged remote installers (issue #45).
 # Users can pin an installer to an expected SHA-256 via pin_sha256 in
 # ~/.config/manul/config.toml — entries are "label|sha256", e.g.:
-#   pin_sha256 = ["android|<sha>", "gen-ai|<sha>", "sdkman|<sha>"]
+#   pin_sha256 = ["android|<sha>", "gen-ai|<sha>", "sdkman|<sha>", "flutter|<sha>"]
 # Empty/unset by default: no pin configured means no behavior change.
 # Homebrew's upstream curl|bash one-liner is deliberately left out (it is not
 # staged via a temp file, so there is nothing to hash without restructuring).
@@ -97,6 +97,9 @@ install_flutter() {
     rm -rf "$tmp"
     return 1
   fi
+  # Honor an optional user pin ("flutter|<sha256>" in pin_sha256) on top of the
+  # unconditional manifest check above (issue #63).
+  if ! _verify_sha flutter "$tmp/flutter.zip"; then rm -rf "$tmp"; return 1; fi
   mkdir -p "$(dirname "$FLUTTER_DIR")"
   # The zip already contains a top-level flutter/ dir.
   if ! unzip -q "$tmp/flutter.zip" -d "$(dirname "$FLUTTER_DIR")"; then rm -rf "$tmp"; return 1; fi

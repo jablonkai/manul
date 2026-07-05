@@ -114,8 +114,9 @@ write_user_config_template() {  # dest
 # Add one-off skills outside any group ("gh:REPO|PATH" or "android:NAME"):
 #extra_skills = ["gh:owner/repo|skills/my-skill"]
 
-# Pin init installers to an expected SHA-256 ("label|sha256"):
-#pin_sha256 = ["sdkman|<sha256>"]
+# Pin init installers to an expected SHA-256 ("label|sha256");
+# labels: android, gen-ai, sdkman, flutter:
+#pin_sha256 = ["sdkman|<sha256>", "flutter|<sha256>"]
 
 # Override a built-in group, or define a custom one (new group names are
 # registered automatically, so --help lists them):

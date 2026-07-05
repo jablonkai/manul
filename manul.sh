@@ -10,7 +10,7 @@ set -u
 
 # Semver; bump in any PR that changes user-facing behavior. Releases are
 # tagged vX.Y.Z on main to match (see README "Versioning and releases").
-MANUL_VERSION="0.2.1"
+MANUL_VERSION="0.2.2"
 readonly MANUL_VERSION
 
 # =========================================================================
@@ -1431,10 +1431,12 @@ install_sdkman() {
 
 # Manual Flutter install per https://docs.flutter.dev/install/manual — download
 # the official stable zip and extract it (no Homebrew). Picks the right archive
-# for the host arch from Flutter's release manifest. jq is pulled via brew if
-# missing; brew is already present by the time this runs.
+# for the host arch from Flutter's release manifest, and verifies the zip
+# against the manifest's sha256 before extracting (the manifest is
+# authoritative, so this check is unconditional — issue #62). jq is pulled via
+# brew if missing; brew is already present by the time this runs.
 install_flutter() {
-  local arch json base archive url tmp
+  local arch json base archive expected actual url tmp
   case "$(uname -m)" in
     arm64|aarch64) arch=arm64 ;;
     *)             arch=x64 ;;
@@ -1444,10 +1446,23 @@ install_flutter() {
   base=$(printf '%s' "$json" | jq -r '.base_url')
   archive=$(printf '%s' "$json" | jq -r --arg a "$arch" \
     '.current_release.stable as $h | .releases[] | select(.hash==$h and .dart_sdk_arch==$a) | .archive' | head -1)
+  expected=$(printf '%s' "$json" | jq -r --arg a "$arch" \
+    '.current_release.stable as $h | .releases[] | select(.hash==$h and .dart_sdk_arch==$a) | .sha256' | head -1)
   [[ -n "$base" && -n "$archive" && "$archive" != "null" ]] || return 1
+  # Fail closed: a manifest entry without a sha256 means we can't verify.
+  if [[ -z "$expected" || "$expected" == "null" ]]; then
+    echo "error: Flutter release manifest has no sha256 for $archive" >&2
+    return 1
+  fi
   url="$base/$archive"
   tmp=$(mktemp -d) || return 1
   if ! curl -fsSL "$url" -o "$tmp/flutter.zip"; then rm -rf "$tmp"; return 1; fi
+  actual=$(shasum -a 256 "$tmp/flutter.zip" | cut -d' ' -f1)
+  if [[ "$actual" != "$expected" ]]; then
+    echo "error: Flutter SDK checksum mismatch (expected $expected, got $actual)" >&2
+    rm -rf "$tmp"
+    return 1
+  fi
   mkdir -p "$(dirname "$FLUTTER_DIR")"
   # The zip already contains a top-level flutter/ dir.
   if ! unzip -q "$tmp/flutter.zip" -d "$(dirname "$FLUTTER_DIR")"; then rm -rf "$tmp"; return 1; fi

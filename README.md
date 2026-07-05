@@ -110,15 +110,16 @@ It idempotently installs the Xcode Command Line Tools, Homebrew, git, the config
 | Android CLI | `dl.google.com` | Downloaded to a temp file; `bash -n` syntax-checked before execution. Pinnable as `android`. |
 | gen-ai CLI | `picsart.com` | Downloaded to a temp file; `bash -n` syntax-checked before execution. Pinnable as `gen-ai`. |
 | SDKMAN | `get.sdkman.io` | Downloaded to a temp file; `bash -n` syntax-checked before execution. Pinnable as `sdkman`. |
-| Flutter SDK | `storage.googleapis.com/flutter_infra_release` | Zip (not a script) downloaded to a temp dir; SHA-256 always verified against the release manifest's `sha256` before extraction. |
+| Flutter SDK | `storage.googleapis.com/flutter_infra_release` | Zip (not a script) downloaded to a temp dir; SHA-256 always verified against the release manifest's `sha256` before extraction. Additionally pinnable as `flutter`. |
 
-By default none of these installers are pinned to a specific version or checksum. The three staged installers can optionally be pinned to an expected SHA-256 via `pin_sha256` in `~/.config/manul/config.toml` (empty by default — no pin configured means no behavior change):
+By default none of these installers are pinned to a specific version or checksum. The three staged installers and the Flutter SDK zip can optionally be pinned to an expected SHA-256 via `pin_sha256` in `~/.config/manul/config.toml` (empty by default — no pin configured means no behavior change):
 
 ```toml
 pin_sha256 = [
   "android|<sha256>",
   "gen-ai|<sha256>",
   "sdkman|<sha256>",
+  "flutter|<sha256>",
 ]
 ```
 

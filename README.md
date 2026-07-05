@@ -102,7 +102,7 @@ It idempotently installs the Xcode Command Line Tools, Homebrew, git, the config
 
 ## Security notes
 
-`manul init` fetches and executes four remote installer scripts. These are accepted as deliberate trust decisions:
+`manul init` fetches and executes four remote installer scripts, and downloads the Flutter SDK archive. These are accepted as deliberate trust decisions:
 
 | Installer | Domain | Notes |
 |-----------|--------|-------|
@@ -110,6 +110,7 @@ It idempotently installs the Xcode Command Line Tools, Homebrew, git, the config
 | Android CLI | `dl.google.com` | Downloaded to a temp file; `bash -n` syntax-checked before execution. Pinnable as `android`. |
 | gen-ai CLI | `picsart.com` | Downloaded to a temp file; `bash -n` syntax-checked before execution. Pinnable as `gen-ai`. |
 | SDKMAN | `get.sdkman.io` | Downloaded to a temp file; `bash -n` syntax-checked before execution. Pinnable as `sdkman`. |
+| Flutter SDK | `storage.googleapis.com/flutter_infra_release` | Zip (not a script) downloaded to a temp dir; SHA-256 always verified against the release manifest's `sha256` before extraction. |
 
 By default none of these installers are pinned to a specific version or checksum. The three staged installers can optionally be pinned to an expected SHA-256 via `pin_sha256` in `~/.config/manul/config.toml` (empty by default — no pin configured means no behavior change):
 

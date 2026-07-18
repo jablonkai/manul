@@ -187,6 +187,38 @@ EOF
   [ "${RESOLVED_ANDROID_SKILLS[0]}" = "foo" ]
 }
 
+# ---------- skills.sh grouping/agent helpers ----------
+
+@test "gh_skill_repos lists unique repos in first-seen order" {
+  RESOLVED_GH_SKILLS=("a/b|skills/x" "c/d|skills/y" "a/b|skills/z")
+  gh_skill_repos
+  [ "${#SKILL_REPOS[@]}" -eq 2 ]
+  [ "${SKILL_REPOS[0]}" = "a/b" ]
+  [ "${SKILL_REPOS[1]}" = "c/d" ]
+}
+
+@test "gh_skill_names returns path basenames for one repo" {
+  RESOLVED_GH_SKILLS=("a/b|skills/x" "c/d|skills/y" "a/b|nested/path/z")
+  gh_skill_names "a/b"
+  [ "${#SKILL_NAMES[@]}" -eq 2 ]
+  [ "${SKILL_NAMES[0]}" = "x" ]
+  [ "${SKILL_NAMES[1]}" = "z" ]
+}
+
+@test "gh_skill_repos handles an empty resolved list" {
+  RESOLVED_GH_SKILLS=()
+  gh_skill_repos
+  [ "${#SKILL_REPOS[@]}" -eq 0 ]
+}
+
+@test "skills_agents maps common/agents to universal and dedupes" {
+  skills_agents claude-code antigravity common agents
+  [ "${#SKILLS_AGENTS[@]}" -eq 3 ]
+  [ "${SKILLS_AGENTS[0]}" = "claude-code" ]
+  [ "${SKILLS_AGENTS[1]}" = "antigravity" ]
+  [ "${SKILLS_AGENTS[2]}" = "universal" ]
+}
+
 # ---------- should_run ----------
 # Precedence: --only restricts to the listed steps; --skip removes steps;
 # SKIP_STEPS (config) removes steps only when nothing was explicitly

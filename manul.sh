@@ -10,7 +10,7 @@ set -u
 
 # Semver; bump in any PR that changes user-facing behavior. Releases are
 # tagged vX.Y.Z on main to match (see README "Versioning and releases").
-MANUL_VERSION="0.2.3"
+MANUL_VERSION="0.2.4"
 readonly MANUL_VERSION
 
 # =========================================================================
@@ -23,10 +23,11 @@ readonly MANUL_VERSION
 # bash 3.2 compatible (init runs pre-Homebrew).
 # =========================================================================
 
-# Target agents every skill gets installed into globally.
-# Names follow the `android skills add --agent` convention. The `gh skill`
-# step remaps `common` → `universal` since gh uses that name for the same
-# shared `~/.agents/skills` location.
+# Target agents every skill gets installed into globally. Values are passed to
+# the skills.sh CLI's `--agent` flag (which owns the on-disk placement:
+# a canonical copy in ~/.agents/skills, symlinked into each agent's dir).
+# manul maps `common` → `universal` (skills.sh's name for ~/.agents/skills);
+# any other name passes through, so any skills.sh-supported agent works here.
 SKILL_TARGETS=(
   "claude-code"
   "antigravity"
@@ -45,188 +46,14 @@ AGENTS=(
 )
 
 # ---------- skill groups ----------
-# Skills are organized into named groups so machines (ENABLED_GROUPS) and
-# projects (.manul.conf → SKILL_GROUPS) can pick only what they need.
-# Entry format — the type prefix decides the installer:
-#   "gh:REPO|SKILL_PATH"  installed via `gh skill`
-#       REPO        OWNER/REPO on GitHub
-#       SKILL_PATH  directory of the skill inside the repo (contains SKILL.md)
-#   "android:NAME"        installed via `android skills add`
-# Group names must be valid bash identifiers (lowercase + digits + _).
-
-SKILL_GROUP_base=(
-  # anthropics/skills
-  "gh:anthropics/skills|skills/algorithmic-art"
-  "gh:anthropics/skills|skills/canvas-design"
-  "gh:anthropics/skills|skills/doc-coauthoring"
-  "gh:anthropics/skills|skills/docx"
-  "gh:anthropics/skills|skills/frontend-design"
-  "gh:anthropics/skills|skills/pdf"
-  "gh:anthropics/skills|skills/pptx"
-  "gh:anthropics/skills|skills/skill-creator"
-  "gh:anthropics/skills|skills/theme-factory"
-  "gh:anthropics/skills|skills/web-artifacts-builder"
-  "gh:anthropics/skills|skills/webapp-testing"
-  "gh:anthropics/skills|skills/xlsx"
-
-  # github/awesome-copilot
-  "gh:github/awesome-copilot|skills/draw-io-diagram-generator"
-  "gh:github/awesome-copilot|skills/gdpr-compliant"
-  "gh:github/awesome-copilot|skills/gh-cli"
-
-  # jablonkai/agent-tools
-  "gh:jablonkai/agent-tools|skills/code-analyzer"
-  "gh:jablonkai/agent-tools|skills/duv"
-  "gh:jablonkai/agent-tools|skills/emu-branding"
-  "gh:jablonkai/agent-tools|skills/github-commit-pr"
-  "gh:jablonkai/agent-tools|skills/github-do-issue"
-  "gh:jablonkai/agent-tools|skills/github-fix-action-error"
-  "gh:jablonkai/agent-tools|skills/github-issues"
-  "gh:jablonkai/agent-tools|skills/markitdown"
-
-  # microsoft/playwright-cli
-  "gh:microsoft/playwright-cli|skills/playwright-cli"
-
-  # upstash/context7
-  "gh:upstash/context7|skills/context7-cli"
-  "gh:upstash/context7|skills/find-docs"
-)
-
-SKILL_GROUP_kmp=(
-  # chrisbanes/skills
-  "gh:chrisbanes/skills|skills/compose-animations"
-  "gh:chrisbanes/skills|skills/compose-focus-navigation"
-  "gh:chrisbanes/skills|skills/compose-modifier-and-layout-style"
-  "gh:chrisbanes/skills|skills/compose-recomposition-performance"
-  "gh:chrisbanes/skills|skills/compose-side-effects"
-  "gh:chrisbanes/skills|skills/compose-slot-api-pattern"
-  "gh:chrisbanes/skills|skills/compose-stability-diagnostics"
-  "gh:chrisbanes/skills|skills/compose-state-authoring"
-  "gh:chrisbanes/skills|skills/compose-state-deferred-reads"
-  "gh:chrisbanes/skills|skills/compose-state-holder-ui-split"
-  "gh:chrisbanes/skills|skills/compose-state-hoisting"
-  "gh:chrisbanes/skills|skills/compose-ui-testing-patterns"
-  "gh:chrisbanes/skills|skills/kotlin-coroutines-structured-concurrency"
-  "gh:chrisbanes/skills|skills/kotlin-flow-state-event-modeling"
-  "gh:chrisbanes/skills|skills/kotlin-multiplatform-expect-actual"
-  "gh:chrisbanes/skills|skills/kotlin-types-value-class"
-  "gh:chrisbanes/skills|skills/shepherd"
-)
-
-SKILL_GROUP_android=(
-  # android/skills gh entries are covered by the android CLI equivalents below
-  "android:adaptive"
-  "android:android-cli"
-  "android:appfunctions"
-  "android:edge-to-edge"
-  "android:navigation-3"
-  "android:perfetto-sql"
-  "android:perfetto-trace-analysis"
-  "android:r8-analyzer"
-  "android:styles"
-  "android:testing-setup"
-  "android:verified-email"
-)
-
-SKILL_GROUP_flutter=(
-  # dart-lang/skills
-  "gh:dart-lang/skills|skills/dart-add-unit-test"
-  "gh:dart-lang/skills|skills/dart-build-cli-app"
-  "gh:dart-lang/skills|skills/dart-collect-coverage"
-  "gh:dart-lang/skills|skills/dart-fix-runtime-errors"
-  "gh:dart-lang/skills|skills/dart-generate-test-mocks"
-  "gh:dart-lang/skills|skills/dart-migrate-to-checks-package"
-  "gh:dart-lang/skills|skills/dart-resolve-package-conflicts"
-  "gh:dart-lang/skills|skills/dart-run-static-analysis"
-  "gh:dart-lang/skills|skills/dart-use-pattern-matching"
-
-  # flutter/skills
-  "gh:flutter/skills|skills/flutter-accessibility-audit"
-  "gh:flutter/skills|skills/flutter-add-integration-test"
-  "gh:flutter/skills|skills/flutter-add-widget-preview"
-  "gh:flutter/skills|skills/flutter-add-widget-test"
-  "gh:flutter/skills|skills/flutter-apply-architecture-best-practices"
-  "gh:flutter/skills|skills/flutter-build-responsive-layout"
-  "gh:flutter/skills|skills/flutter-fix-layout-issues"
-  "gh:flutter/skills|skills/flutter-implement-json-serialization"
-  "gh:flutter/skills|skills/flutter-setup-declarative-routing"
-  "gh:flutter/skills|skills/flutter-setup-localization"
-  "gh:flutter/skills|skills/flutter-use-http-package"
-)
-
-SKILL_GROUP_firebase=(
-  # firebase/agent-skills
-  "gh:firebase/agent-skills|skills/firebase-ai-logic-basics"
-  "gh:firebase/agent-skills|skills/firebase-app-hosting-basics"
-  "gh:firebase/agent-skills|skills/firebase-auth-basics"
-  "gh:firebase/agent-skills|skills/firebase-basics"
-  "gh:firebase/agent-skills|skills/firebase-crashlytics"
-  "gh:firebase/agent-skills|skills/firebase-data-connect-basics"
-  "gh:firebase/agent-skills|skills/firebase-firestore"
-  "gh:firebase/agent-skills|skills/firebase-firestore-standard"
-  "gh:firebase/agent-skills|skills/firebase-hosting-basics"
-  "gh:firebase/agent-skills|skills/firebase-remote-config-basics"
-  "gh:firebase/agent-skills|skills/firebase-security-rules-auditor"
-  "gh:firebase/agent-skills|skills/xcode-project-setup"
-)
-
-SKILL_GROUP_obsidian=(
-  # kepano/obsidian-skills
-  "gh:kepano/obsidian-skills|skills/defuddle"
-  "gh:kepano/obsidian-skills|skills/json-canvas"
-  "gh:kepano/obsidian-skills|skills/obsidian-bases"
-  "gh:kepano/obsidian-skills|skills/obsidian-cli"
-  "gh:kepano/obsidian-skills|skills/obsidian-markdown"
-)
-
-SKILL_GROUP_genai=(
-  # PicsArt/gen-ai-skills
-  "gh:PicsArt/gen-ai-skills|skills/agency-brand-scoping"
-  "gh:PicsArt/gen-ai-skills|skills/agency-client-handoff"
-  "gh:PicsArt/gen-ai-skills|skills/agency-multi-brand-pack"
-  "gh:PicsArt/gen-ai-skills|skills/agency-pitch-mockups"
-  "gh:PicsArt/gen-ai-skills|skills/dev-app-assets"
-  "gh:PicsArt/gen-ai-skills|skills/dev-avatar-service"
-  "gh:PicsArt/gen-ai-skills|skills/dev-screenshot-beautifier"
-  "gh:PicsArt/gen-ai-skills|skills/enterprise-brand-governor"
-  "gh:PicsArt/gen-ai-skills|skills/enterprise-pinned-registry"
-  "gh:PicsArt/gen-ai-skills|skills/enterprise-press-batch"
-  "gh:PicsArt/gen-ai-skills|skills/gen-ai-explainer"
-  "gh:PicsArt/gen-ai-skills|skills/gen-ai-persona-creation"
-  "gh:PicsArt/gen-ai-skills|skills/gen-ai-use"
-  "gh:PicsArt/gen-ai-skills|skills/marketer-ad-variant-factory"
-  "gh:PicsArt/gen-ai-skills|skills/marketer-localize-campaign"
-  "gh:PicsArt/gen-ai-skills|skills/multi-channel-bundle"
-  "gh:PicsArt/gen-ai-skills|skills/product-photo-studio"
-  "gh:PicsArt/gen-ai-skills|skills/prosumer-headshot-studio"
-  "gh:PicsArt/gen-ai-skills|skills/text-to-visual"
-)
-
-SKILL_GROUP_video=(
-  # heygen-com/hyperframes
-  "gh:heygen-com/hyperframes|skills/animejs"
-  "gh:heygen-com/hyperframes|skills/contribute-catalog"
-  "gh:heygen-com/hyperframes|skills/css-animations"
-  "gh:heygen-com/hyperframes|skills/gsap"
-  "gh:heygen-com/hyperframes|skills/hyperframes"
-  "gh:heygen-com/hyperframes|skills/hyperframes-cli"
-  "gh:heygen-com/hyperframes|skills/hyperframes-media"
-  "gh:heygen-com/hyperframes|skills/hyperframes-registry"
-  "gh:heygen-com/hyperframes|skills/lottie"
-  "gh:heygen-com/hyperframes|skills/remotion-to-hyperframes"
-  "gh:heygen-com/hyperframes|skills/tailwind"
-  "gh:heygen-com/hyperframes|skills/three"
-  "gh:heygen-com/hyperframes|skills/typegpu"
-  "gh:heygen-com/hyperframes|skills/waapi"
-  "gh:heygen-com/hyperframes|skills/website-to-hyperframes"
-)
-
-# All known groups (listed in --help; user config may append its own).
-GROUP_IDS=(base kmp android flutter firebase obsidian genai video)
+# Skill groups are defined in repo-local config.local.toml instead of being
+# hard-coded into the script. This file is loaded before the user config so
+# the repo can ship default groups and sample config values.
+GROUP_IDS=()
 
 # Groups installed globally (into SKILL_TARGETS) by the skills and
-# android-skills steps. Default: everything — the historical update-all set.
-ENABLED_GROUPS=(base kmp android flutter firebase obsidian genai video)
+# android-skills steps. Default values are defined in config.local.toml.
+ENABLED_GROUPS=()
 
 # One-off skill entries outside any group (same prefixed format as groups).
 EXTRA_SKILLS=()
@@ -256,6 +83,10 @@ CLAUDE_MD_PATH="instructions/CLAUDE.md"
 # MANUL_INSTALL_PATH matches the README install: cp manul.sh /usr/local/bin/manul.
 MANUL_REPO="jablonkai/manul"
 MANUL_INSTALL_PATH="/usr/local/bin/manul"
+
+# GitHub repo backing `android:NAME` skill entries. skills.sh selects the
+# skill by name from this repo (it discovers the deep nested paths itself).
+ANDROID_SKILLS_REPO="android/skills"
 
 # Packages `manul init` installs via Homebrew. Format: "CMD|PACKAGE" —
 # PACKAGE is installed when CMD is missing. `mo` is tw93's mole (shadows
@@ -293,25 +124,6 @@ RTK_AGENTS=(
 )
 
 # ======================== end of DEFAULT CONFIG ==========================
-
-# Maps each supported global target name to its on-disk skills directory.
-agent_skills_dir() {
-  case "$1" in
-    claude-code)    echo "$HOME/.claude/skills" ;;
-    antigravity)    echo "$HOME/.gemini/antigravity/skills" ;;
-    common)         echo "$HOME/.agents/skills" ;;
-    *)              return 1 ;;
-  esac
-}
-
-# Maps project target names to skills directories inside a project.
-project_skills_dir() {  # target project_root
-  case "$1" in
-    claude-code)    echo "$2/.claude/skills" ;;
-    agents)         echo "$2/.agents/skills" ;;
-    *)              return 1 ;;
-  esac
-}
 
 # ---------- config loading ----------
 # The user config is TOML, read by a minimal bash 3.2 parser (no external
@@ -505,6 +317,11 @@ USER_CONFIG="$MANUL_CONFIG_DIR/config.toml"
 REGISTRY_FILE="$MANUL_CONFIG_DIR/projects"
 PROJECT_CONF_NAME=".manul.conf"
 DEFAULT_PROJECT_TARGETS=(claude-code agents)
+REPO_CONFIG="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/config.local.toml"
+
+if [[ -f "$REPO_CONFIG" ]]; then
+  load_user_config_toml "$REPO_CONFIG" || exit 1
+fi
 
 if [[ -f "$USER_CONFIG" ]]; then
   load_user_config_toml "$USER_CONFIG" || exit 1
@@ -577,6 +394,33 @@ resolve_skills() {
   return 0
 }
 
+# gh_skill_repos — fills SKILL_REPOS[] with the unique repos referenced in
+# RESOLVED_GH_SKILLS ("REPO|SKILL_PATH"), preserving first-seen order.
+SKILL_REPOS=()
+gh_skill_repos() {
+  SKILL_REPOS=()
+  local entry repo r seen
+  for entry in ${RESOLVED_GH_SKILLS[@]+"${RESOLVED_GH_SKILLS[@]}"}; do
+    repo="${entry%%|*}"
+    seen=0
+    for r in ${SKILL_REPOS[@]+"${SKILL_REPOS[@]}"}; do [[ "$r" == "$repo" ]] && { seen=1; break; }; done
+    ((seen)) || SKILL_REPOS+=("$repo")
+  done
+}
+
+# gh_skill_names <repo> — fills SKILL_NAMES[] with the skill names (the
+# SKILL_PATH basenames, which skills.sh matches on) for one repo.
+SKILL_NAMES=()
+gh_skill_names() {  # repo
+  SKILL_NAMES=()
+  local entry path
+  for entry in ${RESOLVED_GH_SKILLS[@]+"${RESOLVED_GH_SKILLS[@]}"}; do
+    [[ "${entry%%|*}" == "$1" ]] || continue
+    path="${entry#*|}"
+    SKILL_NAMES+=("${path##*/}")
+  done
+}
+
 # Force Homebrew to emit its progress output even when stdout isn't
 # attached to an interactive terminal (e.g. when the script is piped).
 export HOMEBREW_COLOR=1
@@ -619,13 +463,13 @@ STEPS=(
   "self|C_INIT|manul: self-update from ${MANUL_REPO}"
   "brew|C_HOMEBREW|Homebrew: update + upgrade + cleanup"
   "android|C_ANDROID|Android: CLI update + SDK packages update"
-  "android-skills|C_ANDROID|Android skills: install/update via android skills add"
+  "android-skills|C_ANDROID|Android skills: install/update via skills.sh"
   "flutter|C_FLUTTER|Flutter: upgrade"
   "sdk|C_SDKMAN|SDKMAN: selfupdate + update + upgrade + install/upgrade + warm-up kotlintoolchain"
   "rust|C_RUST|Rust toolchain: rustup update"
   "pipx|C_PYTHON|pipx: upgrade all packages"
   "gh-ext|C_GITHUB|GitHub CLI extensions: upgrade all"
-  "skills|C_SKILLS|Agent skills: install/update via gh skill"
+  "skills|C_SKILLS|Agent skills: install/update via skills.sh"
   "projects|C_SKILLS|Project skills: refresh registered projects (.manul.conf)"
   "agents|C_SKILLS|Custom agents: sync from ${SOURCE_REPO}"
   "claude-md|C_SKILLS|Global CLAUDE.md: sync from ${SOURCE_REPO}"
@@ -728,6 +572,52 @@ run_if_changed() {
 # download never replaces a working install. Runs first in STEPS so a fresh
 # copy lands before the other steps; the already-running process keeps
 # executing the old code, though — the update takes effect on the next run.
+# ---------- skills.sh CLI helpers ----------
+# skills_cli — sets SKILLS_CMD[] to the skills.sh invocation. Prefers a
+# globally installed `skills` (installed by `manul init`); falls back to
+# `npx`. Returns 1 when neither is available.
+SKILLS_CMD=()
+skills_cli() {
+  if have skills; then
+    SKILLS_CMD=(skills)
+  elif have npx; then
+    SKILLS_CMD=(npx --yes skills@latest)
+  else
+    SKILLS_CMD=()
+    return 1
+  fi
+  return 0
+}
+
+# skills_agents <target>... — maps manul skill targets onto skills.sh agent
+# names, deduped into SKILLS_AGENTS[]. skills.sh calls the shared
+# ~/.agents/skills location `universal`, so `common` (and the project `agents`
+# target) map onto it; other names pass through (skills.sh knows 70+ agents).
+SKILLS_AGENTS=()
+skills_agents() {  # target...
+  SKILLS_AGENTS=()
+  local t m s dup
+  for t in "$@"; do
+    case "$t" in
+      common|agents) m=universal ;;
+      *)             m="$t" ;;
+    esac
+    dup=0
+    for s in ${SKILLS_AGENTS[@]+"${SKILLS_AGENTS[@]}"}; do
+      [[ "$s" == "$m" ]] && { dup=1; break; }
+    done
+    ((dup)) || SKILLS_AGENTS+=("$m")
+  done
+}
+
+# skills_add_in <dir> <skills-add-args>... — runs `skills add` inside <dir>
+# (skills.sh installs at project scope relative to the CWD). Kept in a
+# subshell so the cd does not leak into the rest of the run.
+skills_add_in() {  # dir args...
+  local dir="$1"; shift
+  ( cd "$dir" && "${SKILLS_CMD[@]}" add "$@" )
+}
+
 do_self() {
   local label="manul self-update" dest="$MANUL_INSTALL_PATH"
 
@@ -815,8 +705,8 @@ do_android() {
 }
 
 do_android_skills() {
-  if ! have android; then
-    skip "android skills" "android not installed"
+  if ! skills_cli; then
+    skip "android skills" "skills.sh CLI unavailable (needs npx or a global 'skills')"
     return
   fi
 
@@ -828,21 +718,17 @@ do_android_skills() {
     return
   fi
 
-  local target agents=""
-  for target in "${SKILL_TARGETS[@]}"; do
-    agents+="${agents:+,}$target"
-  done
-
-  if [[ -z "$agents" ]]; then
-    skip "android skills add" "no targets in SKILL_TARGETS"
+  skills_agents "${SKILL_TARGETS[@]}"
+  if ((${#SKILLS_AGENTS[@]} == 0)); then
+    skip "android skills" "no targets in SKILL_TARGETS"
     return
   fi
 
-  local skill
-  for skill in "${RESOLVED_ANDROID_SKILLS[@]}"; do
-    run "android skills add $skill → $agents" \
-      android skills add "$skill" --agent="$agents"
-  done
+  # `android:NAME` entries are skills in the android/skills repo, selected by
+  # name — one clone covers all of them.
+  run "skills add $ANDROID_SKILLS_REPO (${#RESOLVED_ANDROID_SKILLS[@]})" \
+    "${SKILLS_CMD[@]}" add "$ANDROID_SKILLS_REPO" \
+    -s "${RESOLVED_ANDROID_SKILLS[@]}" -a "${SKILLS_AGENTS[@]}" -g -y
 }
 
 do_flutter() {
@@ -926,88 +812,36 @@ do_gh_ext() {
   fi
 }
 
-# Installs a gh skill into an explicit directory, then updates it in place.
-# Used for project-local skills and any custom-dir target.
-install_gh_skill_dir() {  # repo skill_path dir label
-  local repo="$1" path="$2" dir="$3" label="$4"
-  local skill_name="${path##*/}"
-  if [[ ! -f "$dir/$skill_name/SKILL.md" ]]; then
-    run "gh skill install $skill_name → $label" \
-      gh skill install "$repo" "$path" --dir "$dir" --force
-  else
-    skip "gh skill install $skill_name → $label" "already installed, will update" "no_summary"
-    run_if_changed "gh skill update $skill_name → $label" "$dir/$skill_name" \
-      gh skill update "$skill_name" --dir "$dir" --all
-  fi
-}
-
 do_skills() {
-  if ! have gh; then
-    skip "gh skill" "gh CLI not installed"
+  if ! skills_cli; then
+    skip "skill" "skills.sh CLI unavailable (needs npx or a global 'skills')"
     return
   fi
 
   resolve_skills ${ENABLED_GROUPS[@]+"${ENABLED_GROUPS[@]}"} -- \
-    ${EXTRA_SKILLS[@]+"${EXTRA_SKILLS[@]}"} || { skip "gh skill" "unknown group in ENABLED_GROUPS"; return; }
+    ${EXTRA_SKILLS[@]+"${EXTRA_SKILLS[@]}"} || { skip "skill" "unknown group in ENABLED_GROUPS"; return; }
 
   if ((${#RESOLVED_GH_SKILLS[@]} == 0)); then
-    skip "gh skill" "no gh skills in enabled groups"
+    skip "skill" "no gh skills in enabled groups"
     return
   fi
 
-  local entry repo path target skill_name target_dir
-  local known_dir common_dir
-  local placement_args
+  skills_agents "${SKILL_TARGETS[@]}"
+  if ((${#SKILLS_AGENTS[@]} == 0)); then
+    skip "skill install" "no targets in SKILL_TARGETS"
+    return
+  fi
 
-  for entry in "${RESOLVED_GH_SKILLS[@]}"; do
-    IFS='|' read -r repo path <<< "$entry"
-    skill_name="${path##*/}"
-    known_dir=""
-    common_dir=""
-
-    for target in "${SKILL_TARGETS[@]}"; do
-      target_dir=$(agent_skills_dir "$target") || {
-        echo "unknown SKILL_TARGETS entry: $target" >&2
-        continue
-      }
-
-      # `common` (~/.agents/skills) is a custom directory for `gh skill`,
-      # so use `--dir` together with `--agent universal` (the matching agent
-      # name). Other targets are known agents — use `--agent --scope`.
-      if [[ "$target" == "common" ]]; then
-        placement_args=(--agent universal --dir "$target_dir")
-      else
-        placement_args=(--agent "$target" --scope user)
-      fi
-
-      if [[ ! -f "$target_dir/$skill_name/SKILL.md" ]]; then
-        # --force overwrites without prompting. A skill whose upstream
-        # frontmatter is broken fails install (leaving a partial dir with no
-        # SKILL.md), so the guard above re-runs install on every pass; without
-        # --force that re-run hangs on an interactive "Overwrite? (y/N)" prompt
-        # in unattended runs. The failure is still recorded in the summary.
-        run "gh skill install $skill_name → $target" \
-          gh skill install "$repo" "$path" "${placement_args[@]}" --force
-      else
-        skip "gh skill install $skill_name → $target" "already installed, will update" "no_summary"
-        if [[ "$target" == "common" ]]; then
-          common_dir="$target_dir"
-        else
-          [[ -z "$known_dir" ]] && known_dir="$target_dir"
-        fi
-      fi
-    done
-
-    # `gh skill update --all` scans known agent host dirs automatically;
-    # for the `common` custom dir we need an explicit `--dir` update.
-    if [[ -n "$known_dir" ]]; then
-      run_if_changed "gh skill update $skill_name" "$known_dir/$skill_name" \
-        gh skill update "$skill_name" --all
-    fi
-    if [[ -n "$common_dir" ]]; then
-      run_if_changed "gh skill update $skill_name → common" "$common_dir/$skill_name" \
-        gh skill update "$skill_name" --dir "$common_dir" --all
-    fi
+  # Install one repo at a time so skills.sh clones each source once; it selects
+  # the wanted skills within by name (SKILL_NAMES) and places them into every
+  # agent in SKILLS_AGENTS (-g installs at user/global scope).
+  local repo
+  gh_skill_repos
+  for repo in "${SKILL_REPOS[@]}"; do
+    gh_skill_names "$repo"
+    run "skills add $repo (${#SKILL_NAMES[@]})" \
+      "${SKILLS_CMD[@]}" add "$repo" \
+      -s "${SKILL_NAMES[@]}" -a "${SKILLS_AGENTS[@]}" -g -y
   done
 }
 
@@ -1126,7 +960,7 @@ load_project_config() {  # project_root
 # 'project refresh' (a single project). Returns 1 when the project config
 # cannot be read or references an unknown skill group.
 refresh_project() {  # project_root
-  local root="$1" proj_label target dir entry repo path name
+  local root="$1" proj_label repo
   proj_label=$(basename "$root")
   if ! load_project_config "$root"; then
     skip "project $proj_label" "failed to read $PROJECT_CONF_NAME"
@@ -1138,34 +972,34 @@ refresh_project() {  # project_root
     return 1
   fi
 
-  if ((${#RESOLVED_GH_SKILLS[@]})); then
-    if have gh; then
-      for target in ${PROJ_TARGETS[@]+"${PROJ_TARGETS[@]}"}; do
-        dir=$(project_skills_dir "$target" "$root") || {
-          echo "warning: unknown project target '$target' in $root" >&2
-          continue
-        }
-        for entry in "${RESOLVED_GH_SKILLS[@]}"; do
-          IFS='|' read -r repo path <<< "$entry"
-          install_gh_skill_dir "$repo" "$path" "$dir" "$proj_label/$target"
-        done
-      done
-    else
-      skip "project $proj_label (gh skills)" "gh CLI not installed"
-    fi
+  if ((${#RESOLVED_GH_SKILLS[@]} == 0 && ${#RESOLVED_ANDROID_SKILLS[@]} == 0)); then
+    return 0
   fi
 
-  # Android skills — the android CLI manages its own per-project layout, so
-  # hand it the project root instead of a --dir.
+  if ! skills_cli; then
+    skip "project $proj_label" "skills.sh CLI unavailable (needs npx or a global 'skills')"
+    return 1
+  fi
+
+  skills_agents ${PROJ_TARGETS[@]+"${PROJ_TARGETS[@]}"}
+  if ((${#SKILLS_AGENTS[@]} == 0)); then
+    skip "project $proj_label" "no targets in $PROJECT_CONF_NAME"
+    return 1
+  fi
+
+  # Install at project scope: skills.sh uses the CWD, so run inside $root.
+  gh_skill_repos
+  for repo in ${SKILL_REPOS[@]+"${SKILL_REPOS[@]}"}; do
+    gh_skill_names "$repo"
+    run "skills add $repo → $proj_label" \
+      skills_add_in "$root" "$repo" \
+      -s "${SKILL_NAMES[@]}" -a "${SKILLS_AGENTS[@]}" -y
+  done
+
   if ((${#RESOLVED_ANDROID_SKILLS[@]})); then
-    if have android; then
-      for name in "${RESOLVED_ANDROID_SKILLS[@]}"; do
-        run "android skills add $name → $proj_label" \
-          android skills add "$name" --agent=claude-code --project="$root"
-      done
-    else
-      skip "project $proj_label (android skills)" "android not installed"
-    fi
+    run "skills add $ANDROID_SKILLS_REPO → $proj_label" \
+      skills_add_in "$root" "$ANDROID_SKILLS_REPO" \
+      -s "${RESOLVED_ANDROID_SKILLS[@]}" -a "${SKILLS_AGENTS[@]}" -y
   fi
 }
 
@@ -1624,6 +1458,12 @@ do_init() {
 
   # 5. Extra CLIs.
   ensure_cmd gen-ai "Picsart gen-ai CLI" install_gen_ai
+  # skills.sh — backs the `skills`/`android-skills` steps (agent skill sync).
+  if have npm; then
+    ensure_cmd skills "skills.sh CLI" npm install -g skills@latest
+  else
+    skip "install skills.sh CLI" "npm not installed"
+  fi
   if have npm; then
     ensure_cmd ctx7 "context7 CLI (ctx7)" npm install -g ctx7@latest
   else
@@ -1693,7 +1533,8 @@ ${BOLD}Subcommands:${RESET}
                         INIT_BREW_CASKS package lists (node, pipx, uv, gh, mo,
                         the agent CLIs, rtk), wires rtk hooks (RTK_AGENTS),
                         Android CLI + 'android init' + Android SDK
-                        (ANDROID_SDK_PACKAGES), gen-ai, ctx7, playwright-cli,
+                        (ANDROID_SDK_PACKAGES), gen-ai, skills.sh, ctx7,
+                        playwright-cli,
                         markitdown, Flutter (manual), and SDKMAN
                         (kotlintoolchain lands via the trailing sdk step).
                         Prints an auth reminder for tools that need a login.
@@ -1709,9 +1550,10 @@ ${BOLD}Subcommands:${RESET}
                         open it in \$EDITOR ('config --path' prints its location)
 
 ${BOLD}Configuration:${RESET}
-  User config:     $USER_CONFIG
-  Project config:  <project>/$PROJECT_CONF_NAME
-  Skill groups:    ${GROUP_IDS[*]}
+  Repo-local config: config.local.toml (loaded before user config)
+  User config:        $USER_CONFIG
+  Project config:     <project>/$PROJECT_CONF_NAME
+  Skill groups:       ${GROUP_IDS[*]}
 
 ${BOLD}Available steps:${RESET}
 $(for entry in "${STEPS[@]}"; do

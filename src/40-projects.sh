@@ -114,7 +114,7 @@ load_project_config() {  # project_root
 # 'project refresh' (a single project). Returns 1 when the project config
 # cannot be read or references an unknown skill group.
 refresh_project() {  # project_root
-  local root="$1" proj_label target dir entry repo path name
+  local root="$1" proj_label repo
   proj_label=$(basename "$root")
   if ! load_project_config "$root"; then
     skip "project $proj_label" "failed to read $PROJECT_CONF_NAME"
@@ -126,34 +126,34 @@ refresh_project() {  # project_root
     return 1
   fi
 
-  if ((${#RESOLVED_GH_SKILLS[@]})); then
-    if have gh; then
-      for target in ${PROJ_TARGETS[@]+"${PROJ_TARGETS[@]}"}; do
-        dir=$(project_skills_dir "$target" "$root") || {
-          echo "warning: unknown project target '$target' in $root" >&2
-          continue
-        }
-        for entry in "${RESOLVED_GH_SKILLS[@]}"; do
-          IFS='|' read -r repo path <<< "$entry"
-          install_gh_skill_dir "$repo" "$path" "$dir" "$proj_label/$target"
-        done
-      done
-    else
-      skip "project $proj_label (gh skills)" "gh CLI not installed"
-    fi
+  if ((${#RESOLVED_GH_SKILLS[@]} == 0 && ${#RESOLVED_ANDROID_SKILLS[@]} == 0)); then
+    return 0
   fi
 
-  # Android skills — the android CLI manages its own per-project layout, so
-  # hand it the project root instead of a --dir.
+  if ! skills_cli; then
+    skip "project $proj_label" "skills.sh CLI unavailable (needs npx or a global 'skills')"
+    return 1
+  fi
+
+  skills_agents ${PROJ_TARGETS[@]+"${PROJ_TARGETS[@]}"}
+  if ((${#SKILLS_AGENTS[@]} == 0)); then
+    skip "project $proj_label" "no targets in $PROJECT_CONF_NAME"
+    return 1
+  fi
+
+  # Install at project scope: skills.sh uses the CWD, so run inside $root.
+  gh_skill_repos
+  for repo in ${SKILL_REPOS[@]+"${SKILL_REPOS[@]}"}; do
+    gh_skill_names "$repo"
+    run "skills add $repo → $proj_label" \
+      skills_add_in "$root" "$repo" \
+      -s "${SKILL_NAMES[@]}" -a "${SKILLS_AGENTS[@]}" -y
+  done
+
   if ((${#RESOLVED_ANDROID_SKILLS[@]})); then
-    if have android; then
-      for name in "${RESOLVED_ANDROID_SKILLS[@]}"; do
-        run "android skills add $name → $proj_label" \
-          android skills add "$name" --agent=claude-code --project="$root"
-      done
-    else
-      skip "project $proj_label (android skills)" "android not installed"
-    fi
+    run "skills add $ANDROID_SKILLS_REPO → $proj_label" \
+      skills_add_in "$root" "$ANDROID_SKILLS_REPO" \
+      -s "${RESOLVED_ANDROID_SKILLS[@]}" -a "${SKILLS_AGENTS[@]}" -y
   fi
 }
 

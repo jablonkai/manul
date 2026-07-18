@@ -1,0 +1,121 @@
+# Example manul user config — copy to ~/.config/manul/config.toml (or run
+# `manul config`, which creates a starter template there and opens it).
+#
+# Repo-local defaults may also be supplied in config.local.toml in the repo root.
+# That file is loaded before ~/.config/manul/config.toml; assignments here
+# replace the default values.
+#
+# The config is loaded after the built-in defaults; an assignment here
+# REPLACES the default value (except [skill_groups_extra], which appends).
+# Supported syntax — a TOML subset parsed by manul itself:
+#   key = "string", key = ["item", ...] (multi-line OK), # comments,
+#   and the [skill_groups] / [skill_groups_extra] tables.
+# Unknown keys or sections are hard errors, so typos don't pass silently.
+#
+# NOTE: top-level keys must appear BEFORE the [skill_groups] /
+# [skill_groups_extra] tables — everything after a [section] header
+# belongs to that section.
+
+# ---------------------------------------------------------------------------
+# Skills
+# ---------------------------------------------------------------------------
+
+# Agents that get every enabled skill globally. Passed to the skills.sh CLI's
+# --agent flag; it owns placement (a canonical copy in ~/.agents/skills,
+# symlinked into each agent's dir). `common` maps to skills.sh's `universal`
+# name (~/.agents/skills). Any skills.sh-supported agent name works here.
+#skill_targets = ["claude-code", "antigravity", "common"]
+
+# Skill groups installed globally by the skills/android-skills steps.
+# Default: all built-in groups (base, kmp, android, flutter, firebase,
+# obsidian, genai, video) plus any group you define below.
+#enabled_groups = ["base", "kmp", "android", "flutter"]
+
+# One-off skills outside any group. Entry format decides the installer:
+#   "gh:OWNER/REPO|PATH"  a skill from any GitHub repo (PATH contains SKILL.md)
+#   "android:NAME"        a skill from the android/skills repo, selected by name
+# Both install via the skills.sh CLI.
+#extra_skills = ["gh:owner/repo|skills/my-skill", "android:some-skill"]
+
+# ---------------------------------------------------------------------------
+# Steps
+# ---------------------------------------------------------------------------
+
+# Steps skipped by default; an explicit `manul <step>` or --only <step>
+# still runs them. Built-in default is ["cleanup"] (it wipes caches).
+#skip_steps = ["macos", "cleanup"]
+
+# ---------------------------------------------------------------------------
+# Sync sources (agents + global CLAUDE.md steps)
+# ---------------------------------------------------------------------------
+
+# GitHub repo the custom subagents and global CLAUDE.md are synced from,
+# and the paths inside it.
+#source_repo = "jablonkai/agent-tools"
+#agents_path = "agents"
+#claude_md_path = "instructions/CLAUDE.md"
+
+# Custom Claude Code subagents to sync from source_repo
+# (<agents_path>/<name>.agent.md → ~/.claude/agents/<name>.md).
+#agents = ["delegate-scout", "flutter-dev", "skill-smith"]
+
+# ---------------------------------------------------------------------------
+# Self-update
+# ---------------------------------------------------------------------------
+
+# Where manul updates itself from (the `self` step) and the installed copy
+# it overwrites.
+#manul_repo = "jablonkai/manul"
+#manul_install_path = "/usr/local/bin/manul"
+
+# ---------------------------------------------------------------------------
+# Toolchain / init
+# ---------------------------------------------------------------------------
+
+# Where the Flutter SDK is (or should be) extracted. Leading ~ is expanded.
+#flutter_dir = "~/Utils/flutter"
+
+# Android SDK packages `manul init` installs via sdkmanager.
+#android_sdk_packages = [
+#  "platform-tools",
+#  "emulator",
+#  "platforms/android-35",
+#  "build-tools/35.0.0",
+#]
+
+# Homebrew formulas/casks `manul init` installs. Format: "CMD|PACKAGE" —
+# PACKAGE is installed when CMD is missing from PATH.
+#init_brew_formulas = ["node|node", "gh|gh", "rtk|rtk"]
+#init_brew_casks = ["claude|claude-code", "codex|codex"]
+
+# rtk agent wiring for `manul init`. Format: "LABEL|CMD|RTK_INIT_ARGS"
+# (args space-separated).
+#rtk_agents = ["Claude Code|claude|--global --auto-patch"]
+
+# ---------------------------------------------------------------------------
+# Security
+# ---------------------------------------------------------------------------
+
+# Pin downloads to an expected SHA-256 ("label|sha256"); empty/absent label
+# means no pin. Labels: android, gen-ai, sdkman (init installers), flutter
+# (the Flutter SDK zip).
+#pin_sha256 = [
+#  "sdkman|0000000000000000000000000000000000000000000000000000000000000000",
+#  "flutter|0000000000000000000000000000000000000000000000000000000000000000",
+#]
+
+# ---------------------------------------------------------------------------
+# Skill group tables — keep these LAST (see note at the top)
+# ---------------------------------------------------------------------------
+
+# Override a built-in group, or define a custom one (new group names are
+# registered automatically, so `manul --help` lists them):
+#[skill_groups]
+#web = [
+#  "gh:owner/repo|skills/react-skill",
+#  "gh:owner/repo|skills/css-skill",
+#]
+
+# Extend an existing group instead of replacing it:
+#[skill_groups_extra]
+#base = ["gh:owner/repo|skills/another-skill"]

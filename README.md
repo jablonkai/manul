@@ -27,7 +27,7 @@ The `claude-md` and `agents` steps sync the global Claude instruction file (`~/.
 `manul` ships with embedded defaults and layers configuration on top of them (in order of increasing precedence):
 
 1. **Embedded defaults** in the script — the full skill catalog, step parameters, and init package lists.
-2. **User config** at `~/.config/manul/config.toml` — TOML keys override the defaults (`skill_targets`, `enabled_groups`, `skip_steps`, …; `[skill_groups]` replaces or defines a group, `[skill_groups_extra]` extends one). Parsed by a built-in bash 3.2 parser supporting strings, string arrays, and comments. Create and open it with `manul config`; a legacy `config.sh` is no longer loaded (manul warns until it is migrated).
+2. **User config** at `~/.config/manul/config.toml` — TOML keys override the defaults (`skill_targets`, `enabled_groups`, `skip_steps`, …; `[skill_groups]` replaces or defines a group, `[skill_groups_extra]` extends one). Parsed by a built-in bash 3.2 parser supporting strings, string arrays, and comments. Create and open it with `manul config`; a legacy `config.sh` is no longer loaded (manul warns until it is migrated). A fully commented example covering every key is in [`config.example.toml`](config.example.toml).
 3. **Project config** `.manul.conf` in a project root — see per-project skills below.
 4. **CLI flags** (`--only`/`--skip`) — highest precedence; an explicitly requested step runs even if `SKIP_STEPS` disables it.
 
@@ -52,13 +52,13 @@ The script must stay **bash 3.2 compatible** — `manul init` runs on a fresh Ma
 
 ## Skill groups
 
-Skills are organized into named groups so machines and projects install only what they need. Entries are prefixed by installer type: `"gh:REPO|SKILL_PATH"` (via `gh skill`) or `"android:NAME"` (via `android skills add`).
+Skills are organized into named groups so machines and projects install only what they need. All skills install via the [skills.sh](https://skills.sh) CLI. Entries are prefixed by source: `"gh:REPO|SKILL_PATH"` (any GitHub skills repo) or `"android:NAME"` (a skill from the `android/skills` repo, selected by name).
 
 | Group | Contents |
 |-------|----------|
-| `base` | anthropics/skills, jablonkai/agent-tools, github/awesome-copilot, microsoft/playwright-cli, upstash/context7 |
+| `base` | anthropics/skills, jablonkai/agent-tools, github/awesome-copilot, makenotion/skills, microsoft/playwright-cli, upstash/context7 |
 | `kmp` | chrisbanes/skills (Compose + Kotlin) |
-| `android` | the `android` CLI skill set (adaptive, navigation-3, r8-analyzer, …) |
+| `android` | android/skills (adaptive, navigation-3, r8-analyzer, …) |
 | `flutter` | flutter/skills + dart-lang/skills |
 | `firebase` | firebase/agent-skills |
 | `obsidian` | kepano/obsidian-skills |
@@ -77,7 +77,7 @@ SKILL_GROUPS=(flutter firebase)
 #TARGETS=(claude-code agents)   # .claude/skills and .agents/skills (default)
 ```
 
-`TARGETS` only governs `gh:` skills; `android:` skills always install via `android skills add --agent=claude-code`, regardless of `TARGETS`.
+`TARGETS` are passed to skills.sh as `--agent` names for both `gh:` and `android:` skills; skills.sh maps `agents` (and the global `common`) onto its shared `universal` skills directory.
 
 Manage the project registry with:
 

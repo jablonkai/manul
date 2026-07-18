@@ -7,6 +7,52 @@
 # download never replaces a working install. Runs first in STEPS so a fresh
 # copy lands before the other steps; the already-running process keeps
 # executing the old code, though — the update takes effect on the next run.
+# ---------- skills.sh CLI helpers ----------
+# skills_cli — sets SKILLS_CMD[] to the skills.sh invocation. Prefers a
+# globally installed `skills` (installed by `manul init`); falls back to
+# `npx`. Returns 1 when neither is available.
+SKILLS_CMD=()
+skills_cli() {
+  if have skills; then
+    SKILLS_CMD=(skills)
+  elif have npx; then
+    SKILLS_CMD=(npx --yes skills@latest)
+  else
+    SKILLS_CMD=()
+    return 1
+  fi
+  return 0
+}
+
+# skills_agents <target>... — maps manul skill targets onto skills.sh agent
+# names, deduped into SKILLS_AGENTS[]. skills.sh calls the shared
+# ~/.agents/skills location `universal`, so `common` (and the project `agents`
+# target) map onto it; other names pass through (skills.sh knows 70+ agents).
+SKILLS_AGENTS=()
+skills_agents() {  # target...
+  SKILLS_AGENTS=()
+  local t m s dup
+  for t in "$@"; do
+    case "$t" in
+      common|agents) m=universal ;;
+      *)             m="$t" ;;
+    esac
+    dup=0
+    for s in ${SKILLS_AGENTS[@]+"${SKILLS_AGENTS[@]}"}; do
+      [[ "$s" == "$m" ]] && { dup=1; break; }
+    done
+    ((dup)) || SKILLS_AGENTS+=("$m")
+  done
+}
+
+# skills_add_in <dir> <skills-add-args>... — runs `skills add` inside <dir>
+# (skills.sh installs at project scope relative to the CWD). Kept in a
+# subshell so the cd does not leak into the rest of the run.
+skills_add_in() {  # dir args...
+  local dir="$1"; shift
+  ( cd "$dir" && "${SKILLS_CMD[@]}" add "$@" )
+}
+
 do_self() {
   local label="manul self-update" dest="$MANUL_INSTALL_PATH"
 
@@ -94,8 +140,8 @@ do_android() {
 }
 
 do_android_skills() {
-  if ! have android; then
-    skip "android skills" "android not installed"
+  if ! skills_cli; then
+    skip "android skills" "skills.sh CLI unavailable (needs npx or a global 'skills')"
     return
   fi
 
@@ -107,21 +153,17 @@ do_android_skills() {
     return
   fi
 
-  local target agents=""
-  for target in "${SKILL_TARGETS[@]}"; do
-    agents+="${agents:+,}$target"
-  done
-
-  if [[ -z "$agents" ]]; then
-    skip "android skills add" "no targets in SKILL_TARGETS"
+  skills_agents "${SKILL_TARGETS[@]}"
+  if ((${#SKILLS_AGENTS[@]} == 0)); then
+    skip "android skills" "no targets in SKILL_TARGETS"
     return
   fi
 
-  local skill
-  for skill in "${RESOLVED_ANDROID_SKILLS[@]}"; do
-    run "android skills add $skill → $agents" \
-      android skills add "$skill" --agent="$agents"
-  done
+  # `android:NAME` entries are skills in the android/skills repo, selected by
+  # name — one clone covers all of them.
+  run "skills add $ANDROID_SKILLS_REPO (${#RESOLVED_ANDROID_SKILLS[@]})" \
+    "${SKILLS_CMD[@]}" add "$ANDROID_SKILLS_REPO" \
+    -s "${RESOLVED_ANDROID_SKILLS[@]}" -a "${SKILLS_AGENTS[@]}" -g -y
 }
 
 do_flutter() {
@@ -205,87 +247,35 @@ do_gh_ext() {
   fi
 }
 
-# Installs a gh skill into an explicit directory, then updates it in place.
-# Used for project-local skills and any custom-dir target.
-install_gh_skill_dir() {  # repo skill_path dir label
-  local repo="$1" path="$2" dir="$3" label="$4"
-  local skill_name="${path##*/}"
-  if [[ ! -f "$dir/$skill_name/SKILL.md" ]]; then
-    run "gh skill install $skill_name → $label" \
-      gh skill install "$repo" "$path" --dir "$dir" --force
-  else
-    skip "gh skill install $skill_name → $label" "already installed, will update" "no_summary"
-    run_if_changed "gh skill update $skill_name → $label" "$dir/$skill_name" \
-      gh skill update "$skill_name" --dir "$dir" --all
-  fi
-}
-
 do_skills() {
-  if ! have gh; then
-    skip "gh skill" "gh CLI not installed"
+  if ! skills_cli; then
+    skip "skill" "skills.sh CLI unavailable (needs npx or a global 'skills')"
     return
   fi
 
   resolve_skills ${ENABLED_GROUPS[@]+"${ENABLED_GROUPS[@]}"} -- \
-    ${EXTRA_SKILLS[@]+"${EXTRA_SKILLS[@]}"} || { skip "gh skill" "unknown group in ENABLED_GROUPS"; return; }
+    ${EXTRA_SKILLS[@]+"${EXTRA_SKILLS[@]}"} || { skip "skill" "unknown group in ENABLED_GROUPS"; return; }
 
   if ((${#RESOLVED_GH_SKILLS[@]} == 0)); then
-    skip "gh skill" "no gh skills in enabled groups"
+    skip "skill" "no gh skills in enabled groups"
     return
   fi
 
-  local entry repo path target skill_name target_dir
-  local known_dir common_dir
-  local placement_args
+  skills_agents "${SKILL_TARGETS[@]}"
+  if ((${#SKILLS_AGENTS[@]} == 0)); then
+    skip "skill install" "no targets in SKILL_TARGETS"
+    return
+  fi
 
-  for entry in "${RESOLVED_GH_SKILLS[@]}"; do
-    IFS='|' read -r repo path <<< "$entry"
-    skill_name="${path##*/}"
-    known_dir=""
-    common_dir=""
-
-    for target in "${SKILL_TARGETS[@]}"; do
-      target_dir=$(agent_skills_dir "$target") || {
-        echo "unknown SKILL_TARGETS entry: $target" >&2
-        continue
-      }
-
-      # `common` (~/.agents/skills) is a custom directory for `gh skill`,
-      # so use `--dir` together with `--agent universal` (the matching agent
-      # name). Other targets are known agents — use `--agent --scope`.
-      if [[ "$target" == "common" ]]; then
-        placement_args=(--agent universal --dir "$target_dir")
-      else
-        placement_args=(--agent "$target" --scope user)
-      fi
-
-      if [[ ! -f "$target_dir/$skill_name/SKILL.md" ]]; then
-        # --force overwrites without prompting. A skill whose upstream
-        # frontmatter is broken fails install (leaving a partial dir with no
-        # SKILL.md), so the guard above re-runs install on every pass; without
-        # --force that re-run hangs on an interactive "Overwrite? (y/N)" prompt
-        # in unattended runs. The failure is still recorded in the summary.
-        run "gh skill install $skill_name → $target" \
-          gh skill install "$repo" "$path" "${placement_args[@]}" --force
-      else
-        skip "gh skill install $skill_name → $target" "already installed, will update" "no_summary"
-        if [[ "$target" == "common" ]]; then
-          common_dir="$target_dir"
-        else
-          [[ -z "$known_dir" ]] && known_dir="$target_dir"
-        fi
-      fi
-    done
-
-    # `gh skill update --all` scans known agent host dirs automatically;
-    # for the `common` custom dir we need an explicit `--dir` update.
-    if [[ -n "$known_dir" ]]; then
-      run_if_changed "gh skill update $skill_name" "$known_dir/$skill_name" \
-        gh skill update "$skill_name" --all
-    fi
-    if [[ -n "$common_dir" ]]; then
-      run_if_changed "gh skill update $skill_name → common" "$common_dir/$skill_name" \
-        gh skill update "$skill_name" --dir "$common_dir" --all
-    fi
+  # Install one repo at a time so skills.sh clones each source once; it selects
+  # the wanted skills within by name (SKILL_NAMES) and places them into every
+  # agent in SKILLS_AGENTS (-g installs at user/global scope).
+  local repo
+  gh_skill_repos
+  for repo in "${SKILL_REPOS[@]}"; do
+    gh_skill_names "$repo"
+    run "skills add $repo (${#SKILL_NAMES[@]})" \
+      "${SKILLS_CMD[@]}" add "$repo" \
+      -s "${SKILL_NAMES[@]}" -a "${SKILLS_AGENTS[@]}" -g -y
   done
 }

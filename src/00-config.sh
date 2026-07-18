@@ -3,7 +3,7 @@ set -u
 
 # Semver; bump in any PR that changes user-facing behavior. Releases are
 # tagged vX.Y.Z on main to match (see README "Versioning and releases").
-MANUL_VERSION="0.2.3"
+MANUL_VERSION="0.2.4"
 readonly MANUL_VERSION
 
 # =========================================================================
@@ -16,10 +16,11 @@ readonly MANUL_VERSION
 # bash 3.2 compatible (init runs pre-Homebrew).
 # =========================================================================
 
-# Target agents every skill gets installed into globally.
-# Names follow the `android skills add --agent` convention. The `gh skill`
-# step remaps `common` → `universal` since gh uses that name for the same
-# shared `~/.agents/skills` location.
+# Target agents every skill gets installed into globally. Values are passed to
+# the skills.sh CLI's `--agent` flag (which owns the on-disk placement:
+# a canonical copy in ~/.agents/skills, symlinked into each agent's dir).
+# manul maps `common` → `universal` (skills.sh's name for ~/.agents/skills);
+# any other name passes through, so any skills.sh-supported agent works here.
 SKILL_TARGETS=(
   "claude-code"
   "antigravity"
@@ -38,188 +39,14 @@ AGENTS=(
 )
 
 # ---------- skill groups ----------
-# Skills are organized into named groups so machines (ENABLED_GROUPS) and
-# projects (.manul.conf → SKILL_GROUPS) can pick only what they need.
-# Entry format — the type prefix decides the installer:
-#   "gh:REPO|SKILL_PATH"  installed via `gh skill`
-#       REPO        OWNER/REPO on GitHub
-#       SKILL_PATH  directory of the skill inside the repo (contains SKILL.md)
-#   "android:NAME"        installed via `android skills add`
-# Group names must be valid bash identifiers (lowercase + digits + _).
-
-SKILL_GROUP_base=(
-  # anthropics/skills
-  "gh:anthropics/skills|skills/algorithmic-art"
-  "gh:anthropics/skills|skills/canvas-design"
-  "gh:anthropics/skills|skills/doc-coauthoring"
-  "gh:anthropics/skills|skills/docx"
-  "gh:anthropics/skills|skills/frontend-design"
-  "gh:anthropics/skills|skills/pdf"
-  "gh:anthropics/skills|skills/pptx"
-  "gh:anthropics/skills|skills/skill-creator"
-  "gh:anthropics/skills|skills/theme-factory"
-  "gh:anthropics/skills|skills/web-artifacts-builder"
-  "gh:anthropics/skills|skills/webapp-testing"
-  "gh:anthropics/skills|skills/xlsx"
-
-  # github/awesome-copilot
-  "gh:github/awesome-copilot|skills/draw-io-diagram-generator"
-  "gh:github/awesome-copilot|skills/gdpr-compliant"
-  "gh:github/awesome-copilot|skills/gh-cli"
-
-  # jablonkai/agent-tools
-  "gh:jablonkai/agent-tools|skills/code-analyzer"
-  "gh:jablonkai/agent-tools|skills/duv"
-  "gh:jablonkai/agent-tools|skills/emu-branding"
-  "gh:jablonkai/agent-tools|skills/github-commit-pr"
-  "gh:jablonkai/agent-tools|skills/github-do-issue"
-  "gh:jablonkai/agent-tools|skills/github-fix-action-error"
-  "gh:jablonkai/agent-tools|skills/github-issues"
-  "gh:jablonkai/agent-tools|skills/markitdown"
-
-  # microsoft/playwright-cli
-  "gh:microsoft/playwright-cli|skills/playwright-cli"
-
-  # upstash/context7
-  "gh:upstash/context7|skills/context7-cli"
-  "gh:upstash/context7|skills/find-docs"
-)
-
-SKILL_GROUP_kmp=(
-  # chrisbanes/skills
-  "gh:chrisbanes/skills|skills/compose-animations"
-  "gh:chrisbanes/skills|skills/compose-focus-navigation"
-  "gh:chrisbanes/skills|skills/compose-modifier-and-layout-style"
-  "gh:chrisbanes/skills|skills/compose-recomposition-performance"
-  "gh:chrisbanes/skills|skills/compose-side-effects"
-  "gh:chrisbanes/skills|skills/compose-slot-api-pattern"
-  "gh:chrisbanes/skills|skills/compose-stability-diagnostics"
-  "gh:chrisbanes/skills|skills/compose-state-authoring"
-  "gh:chrisbanes/skills|skills/compose-state-deferred-reads"
-  "gh:chrisbanes/skills|skills/compose-state-holder-ui-split"
-  "gh:chrisbanes/skills|skills/compose-state-hoisting"
-  "gh:chrisbanes/skills|skills/compose-ui-testing-patterns"
-  "gh:chrisbanes/skills|skills/kotlin-coroutines-structured-concurrency"
-  "gh:chrisbanes/skills|skills/kotlin-flow-state-event-modeling"
-  "gh:chrisbanes/skills|skills/kotlin-multiplatform-expect-actual"
-  "gh:chrisbanes/skills|skills/kotlin-types-value-class"
-  "gh:chrisbanes/skills|skills/shepherd"
-)
-
-SKILL_GROUP_android=(
-  # android/skills gh entries are covered by the android CLI equivalents below
-  "android:adaptive"
-  "android:android-cli"
-  "android:appfunctions"
-  "android:edge-to-edge"
-  "android:navigation-3"
-  "android:perfetto-sql"
-  "android:perfetto-trace-analysis"
-  "android:r8-analyzer"
-  "android:styles"
-  "android:testing-setup"
-  "android:verified-email"
-)
-
-SKILL_GROUP_flutter=(
-  # dart-lang/skills
-  "gh:dart-lang/skills|skills/dart-add-unit-test"
-  "gh:dart-lang/skills|skills/dart-build-cli-app"
-  "gh:dart-lang/skills|skills/dart-collect-coverage"
-  "gh:dart-lang/skills|skills/dart-fix-runtime-errors"
-  "gh:dart-lang/skills|skills/dart-generate-test-mocks"
-  "gh:dart-lang/skills|skills/dart-migrate-to-checks-package"
-  "gh:dart-lang/skills|skills/dart-resolve-package-conflicts"
-  "gh:dart-lang/skills|skills/dart-run-static-analysis"
-  "gh:dart-lang/skills|skills/dart-use-pattern-matching"
-
-  # flutter/skills
-  "gh:flutter/skills|skills/flutter-accessibility-audit"
-  "gh:flutter/skills|skills/flutter-add-integration-test"
-  "gh:flutter/skills|skills/flutter-add-widget-preview"
-  "gh:flutter/skills|skills/flutter-add-widget-test"
-  "gh:flutter/skills|skills/flutter-apply-architecture-best-practices"
-  "gh:flutter/skills|skills/flutter-build-responsive-layout"
-  "gh:flutter/skills|skills/flutter-fix-layout-issues"
-  "gh:flutter/skills|skills/flutter-implement-json-serialization"
-  "gh:flutter/skills|skills/flutter-setup-declarative-routing"
-  "gh:flutter/skills|skills/flutter-setup-localization"
-  "gh:flutter/skills|skills/flutter-use-http-package"
-)
-
-SKILL_GROUP_firebase=(
-  # firebase/agent-skills
-  "gh:firebase/agent-skills|skills/firebase-ai-logic-basics"
-  "gh:firebase/agent-skills|skills/firebase-app-hosting-basics"
-  "gh:firebase/agent-skills|skills/firebase-auth-basics"
-  "gh:firebase/agent-skills|skills/firebase-basics"
-  "gh:firebase/agent-skills|skills/firebase-crashlytics"
-  "gh:firebase/agent-skills|skills/firebase-data-connect-basics"
-  "gh:firebase/agent-skills|skills/firebase-firestore"
-  "gh:firebase/agent-skills|skills/firebase-firestore-standard"
-  "gh:firebase/agent-skills|skills/firebase-hosting-basics"
-  "gh:firebase/agent-skills|skills/firebase-remote-config-basics"
-  "gh:firebase/agent-skills|skills/firebase-security-rules-auditor"
-  "gh:firebase/agent-skills|skills/xcode-project-setup"
-)
-
-SKILL_GROUP_obsidian=(
-  # kepano/obsidian-skills
-  "gh:kepano/obsidian-skills|skills/defuddle"
-  "gh:kepano/obsidian-skills|skills/json-canvas"
-  "gh:kepano/obsidian-skills|skills/obsidian-bases"
-  "gh:kepano/obsidian-skills|skills/obsidian-cli"
-  "gh:kepano/obsidian-skills|skills/obsidian-markdown"
-)
-
-SKILL_GROUP_genai=(
-  # PicsArt/gen-ai-skills
-  "gh:PicsArt/gen-ai-skills|skills/agency-brand-scoping"
-  "gh:PicsArt/gen-ai-skills|skills/agency-client-handoff"
-  "gh:PicsArt/gen-ai-skills|skills/agency-multi-brand-pack"
-  "gh:PicsArt/gen-ai-skills|skills/agency-pitch-mockups"
-  "gh:PicsArt/gen-ai-skills|skills/dev-app-assets"
-  "gh:PicsArt/gen-ai-skills|skills/dev-avatar-service"
-  "gh:PicsArt/gen-ai-skills|skills/dev-screenshot-beautifier"
-  "gh:PicsArt/gen-ai-skills|skills/enterprise-brand-governor"
-  "gh:PicsArt/gen-ai-skills|skills/enterprise-pinned-registry"
-  "gh:PicsArt/gen-ai-skills|skills/enterprise-press-batch"
-  "gh:PicsArt/gen-ai-skills|skills/gen-ai-explainer"
-  "gh:PicsArt/gen-ai-skills|skills/gen-ai-persona-creation"
-  "gh:PicsArt/gen-ai-skills|skills/gen-ai-use"
-  "gh:PicsArt/gen-ai-skills|skills/marketer-ad-variant-factory"
-  "gh:PicsArt/gen-ai-skills|skills/marketer-localize-campaign"
-  "gh:PicsArt/gen-ai-skills|skills/multi-channel-bundle"
-  "gh:PicsArt/gen-ai-skills|skills/product-photo-studio"
-  "gh:PicsArt/gen-ai-skills|skills/prosumer-headshot-studio"
-  "gh:PicsArt/gen-ai-skills|skills/text-to-visual"
-)
-
-SKILL_GROUP_video=(
-  # heygen-com/hyperframes
-  "gh:heygen-com/hyperframes|skills/animejs"
-  "gh:heygen-com/hyperframes|skills/contribute-catalog"
-  "gh:heygen-com/hyperframes|skills/css-animations"
-  "gh:heygen-com/hyperframes|skills/gsap"
-  "gh:heygen-com/hyperframes|skills/hyperframes"
-  "gh:heygen-com/hyperframes|skills/hyperframes-cli"
-  "gh:heygen-com/hyperframes|skills/hyperframes-media"
-  "gh:heygen-com/hyperframes|skills/hyperframes-registry"
-  "gh:heygen-com/hyperframes|skills/lottie"
-  "gh:heygen-com/hyperframes|skills/remotion-to-hyperframes"
-  "gh:heygen-com/hyperframes|skills/tailwind"
-  "gh:heygen-com/hyperframes|skills/three"
-  "gh:heygen-com/hyperframes|skills/typegpu"
-  "gh:heygen-com/hyperframes|skills/waapi"
-  "gh:heygen-com/hyperframes|skills/website-to-hyperframes"
-)
-
-# All known groups (listed in --help; user config may append its own).
-GROUP_IDS=(base kmp android flutter firebase obsidian genai video)
+# Skill groups are defined in repo-local config.local.toml instead of being
+# hard-coded into the script. This file is loaded before the user config so
+# the repo can ship default groups and sample config values.
+GROUP_IDS=()
 
 # Groups installed globally (into SKILL_TARGETS) by the skills and
-# android-skills steps. Default: everything — the historical update-all set.
-ENABLED_GROUPS=(base kmp android flutter firebase obsidian genai video)
+# android-skills steps. Default values are defined in config.local.toml.
+ENABLED_GROUPS=()
 
 # One-off skill entries outside any group (same prefixed format as groups).
 EXTRA_SKILLS=()
@@ -249,6 +76,10 @@ CLAUDE_MD_PATH="instructions/CLAUDE.md"
 # MANUL_INSTALL_PATH matches the README install: cp manul.sh /usr/local/bin/manul.
 MANUL_REPO="jablonkai/manul"
 MANUL_INSTALL_PATH="/usr/local/bin/manul"
+
+# GitHub repo backing `android:NAME` skill entries. skills.sh selects the
+# skill by name from this repo (it discovers the deep nested paths itself).
+ANDROID_SKILLS_REPO="android/skills"
 
 # Packages `manul init` installs via Homebrew. Format: "CMD|PACKAGE" —
 # PACKAGE is installed when CMD is missing. `mo` is tw93's mole (shadows
@@ -286,25 +117,6 @@ RTK_AGENTS=(
 )
 
 # ======================== end of DEFAULT CONFIG ==========================
-
-# Maps each supported global target name to its on-disk skills directory.
-agent_skills_dir() {
-  case "$1" in
-    claude-code)    echo "$HOME/.claude/skills" ;;
-    antigravity)    echo "$HOME/.gemini/antigravity/skills" ;;
-    common)         echo "$HOME/.agents/skills" ;;
-    *)              return 1 ;;
-  esac
-}
-
-# Maps project target names to skills directories inside a project.
-project_skills_dir() {  # target project_root
-  case "$1" in
-    claude-code)    echo "$2/.claude/skills" ;;
-    agents)         echo "$2/.agents/skills" ;;
-    *)              return 1 ;;
-  esac
-}
 
 # ---------- config loading ----------
 # The user config is TOML, read by a minimal bash 3.2 parser (no external
@@ -498,6 +310,11 @@ USER_CONFIG="$MANUL_CONFIG_DIR/config.toml"
 REGISTRY_FILE="$MANUL_CONFIG_DIR/projects"
 PROJECT_CONF_NAME=".manul.conf"
 DEFAULT_PROJECT_TARGETS=(claude-code agents)
+REPO_CONFIG="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/config.local.toml"
+
+if [[ -f "$REPO_CONFIG" ]]; then
+  load_user_config_toml "$REPO_CONFIG" || exit 1
+fi
 
 if [[ -f "$USER_CONFIG" ]]; then
   load_user_config_toml "$USER_CONFIG" || exit 1

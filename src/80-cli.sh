@@ -29,7 +29,8 @@ ${BOLD}Subcommands:${RESET}
                         INIT_BREW_CASKS package lists (node, pipx, uv, gh, mo,
                         the agent CLIs, rtk), wires rtk hooks (RTK_AGENTS),
                         Android CLI + 'android init' + Android SDK
-                        (ANDROID_SDK_PACKAGES), gen-ai, ctx7, playwright-cli,
+                        (ANDROID_SDK_PACKAGES), gen-ai, skills.sh, ctx7,
+                        playwright-cli,
                         markitdown, Flutter (manual), and SDKMAN
                         (kotlintoolchain lands via the trailing sdk step).
                         Prints an auth reminder for tools that need a login.
@@ -45,9 +46,10 @@ ${BOLD}Subcommands:${RESET}
                         open it in \$EDITOR ('config --path' prints its location)
 
 ${BOLD}Configuration:${RESET}
-  User config:     $USER_CONFIG
-  Project config:  <project>/$PROJECT_CONF_NAME
-  Skill groups:    ${GROUP_IDS[*]}
+  Repo-local config: config.local.toml (loaded before user config)
+  User config:        $USER_CONFIG
+  Project config:     <project>/$PROJECT_CONF_NAME
+  Skill groups:       ${GROUP_IDS[*]}
 
 ${BOLD}Available steps:${RESET}
 $(for entry in "${STEPS[@]}"; do

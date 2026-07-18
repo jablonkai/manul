@@ -62,3 +62,30 @@ resolve_skills() {
   done
   return 0
 }
+
+# gh_skill_repos — fills SKILL_REPOS[] with the unique repos referenced in
+# RESOLVED_GH_SKILLS ("REPO|SKILL_PATH"), preserving first-seen order.
+SKILL_REPOS=()
+gh_skill_repos() {
+  SKILL_REPOS=()
+  local entry repo r seen
+  for entry in ${RESOLVED_GH_SKILLS[@]+"${RESOLVED_GH_SKILLS[@]}"}; do
+    repo="${entry%%|*}"
+    seen=0
+    for r in ${SKILL_REPOS[@]+"${SKILL_REPOS[@]}"}; do [[ "$r" == "$repo" ]] && { seen=1; break; }; done
+    ((seen)) || SKILL_REPOS+=("$repo")
+  done
+}
+
+# gh_skill_names <repo> — fills SKILL_NAMES[] with the skill names (the
+# SKILL_PATH basenames, which skills.sh matches on) for one repo.
+SKILL_NAMES=()
+gh_skill_names() {  # repo
+  SKILL_NAMES=()
+  local entry path
+  for entry in ${RESOLVED_GH_SKILLS[@]+"${RESOLVED_GH_SKILLS[@]}"}; do
+    [[ "${entry%%|*}" == "$1" ]] || continue
+    path="${entry#*|}"
+    SKILL_NAMES+=("${path##*/}")
+  done
+}

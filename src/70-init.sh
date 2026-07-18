@@ -258,6 +258,12 @@ do_init() {
 
   # 5. Extra CLIs.
   ensure_cmd gen-ai "Picsart gen-ai CLI" install_gen_ai
+  # skills.sh — backs the `skills`/`android-skills` steps (agent skill sync).
+  if have npm; then
+    ensure_cmd skills "skills.sh CLI" npm install -g skills@latest
+  else
+    skip "install skills.sh CLI" "npm not installed"
+  fi
   if have npm; then
     ensure_cmd ctx7 "context7 CLI (ctx7)" npm install -g ctx7@latest
   else

@@ -236,6 +236,13 @@ do_init() {
     ensure_brew_cask "$cmd" "$pkg"
   done
 
+  # 4a. User-managed Homebrew packages. Unlike the init-specific lists above,
+  # these use Homebrew package names directly and may contain formulae, casks,
+  # or fully-qualified tap names in one list.
+  if ((${#BREW_PACKAGES[@]})); then
+    install_configured_brew_packages
+  fi
+
   # 4b. Wire rtk into each installed agent, driven by RTK_AGENTS
   #     ("LABEL|CMD|RTK_INIT_ARGS"). `rtk init` writes the agent's
   #     RTK.md/instructions and patches its hook config; it's idempotent

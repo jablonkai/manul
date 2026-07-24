@@ -3,7 +3,7 @@ set -u
 
 # Semver; bump in any PR that changes user-facing behavior. Releases are
 # tagged vX.Y.Z on main to match (see README "Versioning and releases").
-MANUL_VERSION="0.2.4"
+MANUL_VERSION="0.2.5"
 readonly MANUL_VERSION
 
 # =========================================================================
@@ -61,6 +61,10 @@ SKIP_STEPS=(cleanup)
 # Android SDK packages `manul init` installs. Bump the API level here when a
 # newer stable platform is needed.
 ANDROID_SDK_PACKAGES=(platform-tools emulator platforms/android-35 build-tools/35.0.0)
+
+# Homebrew formulae and casks kept installed by the normal `brew-install`
+# step. Homebrew resolves each name to the appropriate package type.
+BREW_PACKAGES=()
 
 # Where the Flutter SDK gets extracted (matches the existing machine layout).
 FLUTTER_DIR="$HOME/Utils/flutter"
@@ -141,6 +145,16 @@ _toml_parse_items() {  # body
   [[ "$rest" =~ $re_end ]]
 }
 
+_toml_is_top_level_key() {  # key
+  case "$1" in
+    skill_targets|agents|enabled_groups|extra_skills|skip_steps|\
+    android_sdk_packages|init_brew_formulas|init_brew_casks|rtk_agents|\
+    pin_sha256|flutter_dir|source_repo|agents_path|claude_md_path|\
+    manul_repo|manul_install_path) return 0 ;;
+  esac
+  return 1
+}
+
 # Applies one parsed config entry to the DEFAULT CONFIG variables above.
 # Unknown keys/sections are errors so typos don't get silently ignored.
 # For kind=array the items arrive via TOML_ITEMS[].
@@ -148,6 +162,7 @@ _toml_apply() {  # file lineno section key kind value
   local file="$1" lineno="$2" section="$3" key="$4" kind="$5" value="$6"
   local array_var="" scalar_var="" append=0 known gid item quoted=""
   local re_group='^[a-z][a-z0-9_]*$'
+  local re_brew_package='^[A-Za-z0-9][A-Za-z0-9@+._/-]*$'
   case "$section" in
     "")
       case "$key" in
@@ -183,6 +198,15 @@ _toml_apply() {  # file lineno section key kind value
       done
       [[ "$known" -eq 0 ]] && GROUP_IDS+=("$key")
       ;;
+    brew)
+      case "$key" in
+        packages) array_var=BREW_PACKAGES ;;
+        # Compatibility with the unreleased two-list config shape. The next
+        # `manul brew install/uninstall` rewrites it as one packages list.
+        formulas|casks) array_var=BREW_PACKAGES; append=1 ;;
+        *) _toml_err "$file" "$lineno" "unknown key '$key' in [brew]"; return 1 ;;
+      esac
+      ;;
   esac
 
   if [[ -n "$scalar_var" ]]; then
@@ -202,6 +226,10 @@ _toml_apply() {  # file lineno section key kind value
       return 1
     fi
     for item in ${TOML_ITEMS[@]+"${TOML_ITEMS[@]}"}; do
+      if [[ "$section" == "brew" && ! "$item" =~ $re_brew_package ]]; then
+        _toml_err "$file" "$lineno" "invalid Homebrew package name '$item'"
+        return 1
+      fi
       quoted="$quoted'${item//\'/\'\\\'\'}' "
     done
     # array_var comes from the whitelist above / a validated group name.
@@ -217,7 +245,8 @@ _toml_apply() {  # file lineno section key kind value
 # variables (skill_targets → SKILL_TARGETS, …, pin_sha256 →
 # MANUL_PIN_SHA256); scalars support a leading `~`. [skill_groups] entries
 # replace or define SKILL_GROUP_<name> (new names are auto-registered in
-# GROUP_IDS); [skill_groups_extra] entries append to a group instead.
+# GROUP_IDS); [skill_groups_extra] entries append to a group instead. The
+# [brew] table configures packages kept installed by `brew-install`.
 # shellcheck disable=SC2094  # $file is only read; its name goes into messages
 load_user_config_toml() {  # file
   local file="$1" lineno=0 section="" line key rhs body trailing
@@ -258,7 +287,7 @@ load_user_config_toml() {  # file
     if [[ "$line" =~ $re_section ]]; then
       section="${BASH_REMATCH[1]}"
       case "$section" in
-        skill_groups|skill_groups_extra) ;;
+        brew|skill_groups|skill_groups_extra) ;;
         *) _toml_err "$file" "$lineno" "unknown section [$section]"; return 1 ;;
       esac
       continue
@@ -267,6 +296,12 @@ load_user_config_toml() {  # file
     if [[ "$line" =~ $re_kv ]]; then
       key="${BASH_REMATCH[1]}"
       rhs="${BASH_REMATCH[2]}"
+      # Recover configs where [brew] was inserted before remaining top-level
+      # keys. TOML normally keeps them in [brew], but older manul output could
+      # create this ordering; treat the first known root key as ending [brew].
+      if [[ "$section" == "brew" ]] && _toml_is_top_level_key "$key"; then
+        section=""
+      fi
       if [[ "$rhs" == "["* ]]; then
         rhs="${rhs#\[}"
         case "$rhs" in

@@ -10,10 +10,15 @@ fi
 ONLY=()
 SKIP_LIST=()
 
-# `project` and `config` are standalone subcommands — dispatch and exit.
+# `project`, `config`, and `brew install/uninstall` are standalone subcommands.
 case "${1:-}" in
   project) shift; cmd_project "$@"; exit $? ;;
   config)  shift; cmd_config "$@";  exit $? ;;
+  brew)
+    case "${2:-}" in
+      install|uninstall) shift; cmd_brew "$@"; exit $? ;;
+    esac
+    ;;
 esac
 
 # `init` is a bootstrap subcommand, not a step id. Pull it out before parsing

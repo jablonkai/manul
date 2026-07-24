@@ -26,8 +26,9 @@ ${BOLD}Subcommands:${RESET}
   init                  Install the full toolchain from scratch, then run a
                         normal update. Installs (idempotently): Xcode Command
                         Line Tools, Homebrew, git, the INIT_BREW_FORMULAS and
-                        INIT_BREW_CASKS package lists (node, pipx, uv, gh, mo,
-                        the agent CLIs, rtk), wires rtk hooks (RTK_AGENTS),
+                        INIT_BREW_CASKS package lists plus [brew].packages
+                        (node, pipx, uv, gh, mo, the agent CLIs, rtk), wires
+                        rtk hooks (RTK_AGENTS),
                         Android CLI + 'android init' + Android SDK
                         (ANDROID_SDK_PACKAGES), gen-ai, skills.sh, ctx7,
                         playwright-cli,
@@ -42,6 +43,9 @@ ${BOLD}Subcommands:${RESET}
   project refresh [PATH]
                         Refresh one project's skills (defaults to the project
                         containing the current directory)
+  brew install PACKAGE  Install a formula or cask and add it to [brew].packages
+  brew uninstall PACKAGE
+                        Uninstall a formula or cask and remove it from the config
   config                Create the user config from a template if missing, then
                         open it in \$EDITOR ('config --path' prints its location)
 
@@ -98,9 +102,9 @@ write_user_config_template() {  # dest
   cat > "$1" <<'EOF'
 # manul user config (TOML) — loaded after the built-in defaults; assignments
 # here replace the default value. Supported syntax: key = "string",
-# key = ["item", ...] (multi-line OK), # comments, and the [skill_groups] /
-# [skill_groups_extra] tables. Only configuration belongs here; step order
-# and step implementations live in the script.
+# key = ["item", ...] (multi-line OK), # comments, and the [brew],
+# [skill_groups] / [skill_groups_extra] tables. Only configuration belongs
+# here; step order and step implementations live in the script.
 # Top-level keys: skill_targets, enabled_groups, extra_skills, agents,
 # skip_steps, android_sdk_packages, flutter_dir, source_repo, agents_path,
 # claude_md_path, manul_repo, manul_install_path, init_brew_formulas,
@@ -119,6 +123,10 @@ write_user_config_template() {  # dest
 # Pin init installers to an expected SHA-256 ("label|sha256");
 # labels: android, gen-ai, sdkman, flutter:
 #pin_sha256 = ["sdkman|<sha256>", "flutter|<sha256>"]
+
+# Keep these Homebrew packages installed during the normal brew-install step:
+#[brew]
+#packages = ["jq", "ffmpeg", "visual-studio-code", "docker"]
 
 # Override a built-in group, or define a custom one (new group names are
 # registered automatically, so --help lists them):
@@ -161,6 +169,140 @@ cmd_config() {
     echo "created: $USER_CONFIG"
   fi
   "${EDITOR:-vi}" "$USER_CONFIG"
+}
+
+valid_brew_package() {  # package
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9@+._/-]*$ ]]
+}
+
+print_brew_packages() {
+  local package
+  echo "packages = ["
+  for package in ${BREW_PACKAGES[@]+"${BREW_PACKAGES[@]}"}; do
+    printf '  "%s",\n' "$package"
+  done
+  echo "]"
+}
+
+# Atomically relocates [brew] to the end and rewrites its package list. Keeping
+# the table last prevents later root keys from accidentally becoming brew keys.
+# Legacy formulas/casks keys are removed when encountered.
+save_brew_packages() {
+  mkdir -p "$MANUL_CONFIG_DIR"
+  if [[ ! -f "$USER_CONFIG" ]]; then
+    write_user_config_template "$USER_CONFIG" || return 1
+  fi
+
+  local tmp line section="" in_brew=0 skipping=0 key rhs
+  local re_section='^[[:space:]]*\[([A-Za-z0-9_-]+)\][[:space:]]*$'
+  local re_brew_key='^[[:space:]]*(packages|formulas|casks)[[:space:]]*=[[:space:]]*(.*)$'
+  local re_any_key='^[[:space:]]*([A-Za-z0-9_-]+)[[:space:]]*='
+  tmp=$(mktemp "$MANUL_CONFIG_DIR/config.toml.tmp.XXXXXX") || return 1
+
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if ((skipping)); then
+      [[ "$line" == *"]"* ]] && skipping=0
+      continue
+    fi
+    if [[ "$line" =~ $re_section ]]; then
+      section="${BASH_REMATCH[1]}"
+      if [[ "$section" == "brew" ]]; then
+        in_brew=1
+        continue
+      fi
+      in_brew=0
+      printf '%s\n' "$line" >> "$tmp"
+      continue
+    fi
+    if ((in_brew)) && [[ "$line" =~ $re_brew_key ]]; then
+      rhs="${BASH_REMATCH[2]}"
+      [[ "$rhs" == *"]"* ]] || skipping=1
+      continue
+    fi
+    if ((in_brew)) && [[ "$line" =~ $re_any_key ]]; then
+      key="${BASH_REMATCH[1]}"
+      if _toml_is_top_level_key "$key"; then
+        in_brew=0
+      fi
+    fi
+    printf '%s\n' "$line" >> "$tmp"
+  done < "$USER_CONFIG"
+
+  printf '\n[brew]\n' >> "$tmp"
+  print_brew_packages >> "$tmp"
+  mv "$tmp" "$USER_CONFIG"
+}
+
+brew_config_add() {  # package
+  local package
+  for package in ${BREW_PACKAGES[@]+"${BREW_PACKAGES[@]}"}; do
+    [[ "$package" == "$1" ]] && return 1
+  done
+  BREW_PACKAGES+=("$1")
+  return 0
+}
+
+brew_config_remove() {  # package
+  local package found=0
+  local kept=()
+  for package in ${BREW_PACKAGES[@]+"${BREW_PACKAGES[@]}"}; do
+    if [[ "$package" == "$1" ]]; then
+      found=1
+    else
+      kept+=("$package")
+    fi
+  done
+  BREW_PACKAGES=(${kept[@]+"${kept[@]}"})
+  ((found))
+}
+
+cmd_brew() {  # install|uninstall package
+  local action="${1:-}" package="${2:-}"
+  if [[ $# -ne 2 || ( "$action" != "install" && "$action" != "uninstall" ) ]]; then
+    echo "usage: $(basename "$0") brew install|uninstall PACKAGE" >&2
+    return 2
+  fi
+  if ! valid_brew_package "$package"; then
+    echo "error: invalid Homebrew package name: $package" >&2
+    return 2
+  fi
+  if ! have brew; then
+    echo "error: Homebrew is not installed" >&2
+    return 1
+  fi
+
+  case "$action" in
+    install)
+      if brew_package_installed "$package"; then
+        echo "already installed: $package"
+      else
+        echo "$ brew install $package"
+        brew install "$package" || return $?
+        hash -r 2>/dev/null
+      fi
+      if brew_config_add "$package"; then
+        save_brew_packages || return 1
+        echo "added to $USER_CONFIG: $package"
+      else
+        echo "already configured: $package"
+      fi
+      ;;
+    uninstall)
+      if brew_package_installed "$package"; then
+        echo "$ brew uninstall $package"
+        brew uninstall "$package" || return $?
+        hash -r 2>/dev/null
+      else
+        echo "not installed: $package"
+      fi
+      if brew_config_remove "$package"; then
+        save_brew_packages || return 1
+        echo "removed from $USER_CONFIG: $package"
+      else
+        echo "not configured: $package"
+      fi
+      ;;
+  esac
 }
 
 cmd_project() {

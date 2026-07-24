@@ -39,6 +39,7 @@ fi
 # Each ID maps to a function named do_<id> (hyphens → underscores).
 STEPS=(
   "self|C_INIT|manul: self-update from ${MANUL_REPO}"
+  "brew-install|C_HOMEBREW|Homebrew: install configured formulae and casks"
   "brew|C_HOMEBREW|Homebrew: update + upgrade + cleanup"
   "android|C_ANDROID|Android: CLI update + SDK packages update"
   "android-skills|C_ANDROID|Android skills: install/update via skills.sh"
@@ -62,6 +63,8 @@ CURRENT_COLOR="$DIM"
 declare -a RESULTS=()
 DRY_RUN=0
 FAILED=0
+LAST_RUN_STATUS=0
+BREW_PACKAGES_CHECKED=0
 
 hr() {
   local color="${1:-$DIM}"
@@ -82,26 +85,36 @@ step() {
 run() {
   local label="$1"; shift
   local start end dur status
+  LAST_RUN_STATUS=0
   if ((DRY_RUN)); then
     printf '%s[dry-run]%s %s$ %s%s\n' "${YELLOW}" "${RESET}" "${DIM}" "$*" "${RESET}"
-    RESULTS+=("${YELLOW}➜${RESET} ${CURRENT_COLOR}${label}${RESET} ${DIM}(dry-run)${RESET}")
+    ((${RUN_SUPPRESS_SUMMARY:-0})) \
+      || RESULTS+=("${YELLOW}➜${RESET} ${CURRENT_COLOR}${label}${RESET} ${DIM}(dry-run)${RESET}")
     return 0
   fi
   printf '%s$ %s%s\n' "${DIM}" "$*" "${RESET}"
   start=$(date +%s)
   "$@"
   local rc=$?
+  LAST_RUN_STATUS=$rc
   if [[ "$rc" == "0" ]]; then status="ok"; else status="fail"; fi
   end=$(date +%s)
   dur=$((end - start))
   if [[ "$status" == "ok" ]]; then
     printf '%s✓ %s%s %s(%ds)%s\n' "${GREEN}" "$label" "${RESET}" "${DIM}" "$dur" "${RESET}"
-    RESULTS+=("${GREEN}✓${RESET} ${CURRENT_COLOR}${label}${RESET} ${DIM}(${dur}s)${RESET}")
+    ((${RUN_SUPPRESS_SUMMARY:-0})) \
+      || RESULTS+=("${GREEN}✓${RESET} ${CURRENT_COLOR}${label}${RESET} ${DIM}(${dur}s)${RESET}")
   else
     FAILED=1
     printf '%s✗ %s%s %s(%ds)%s\n' "${RED}" "$label" "${RESET}" "${DIM}" "$dur" "${RESET}"
-    RESULTS+=("${RED}✗${RESET} ${CURRENT_COLOR}${label}${RESET} ${DIM}(${dur}s)${RESET}")
+    ((${RUN_SUPPRESS_SUMMARY:-0})) \
+      || RESULTS+=("${RED}✗${RESET} ${CURRENT_COLOR}${label}${RESET} ${DIM}(${dur}s)${RESET}")
   fi
+}
+
+run_no_summary() {
+  local RUN_SUPPRESS_SUMMARY=1
+  run "$@"
 }
 
 skip() {
@@ -110,6 +123,7 @@ skip() {
   local no_summary="${3:-}"
   printf '%s⊘ %s — %s%s\n' "${YELLOW}" "$label" "$reason" "${RESET}"
   [[ -z "$no_summary" ]] && RESULTS+=("${YELLOW}⊘${RESET} ${CURRENT_COLOR}${label}${RESET} ${DIM}(skipped: ${reason})${RESET}")
+  return 0
 }
 
 have() { command -v "$1" >/dev/null 2>&1; }

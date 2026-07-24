@@ -9,12 +9,12 @@
 # REPLACES the default value (except [skill_groups_extra], which appends).
 # Supported syntax — a TOML subset parsed by manul itself:
 #   key = "string", key = ["item", ...] (multi-line OK), # comments,
-#   and the [skill_groups] / [skill_groups_extra] tables.
+#   and the [brew], [skill_groups] / [skill_groups_extra] tables.
 # Unknown keys or sections are hard errors, so typos don't pass silently.
 #
-# NOTE: top-level keys must appear BEFORE the [skill_groups] /
-# [skill_groups_extra] tables — everything after a [section] header
-# belongs to that section.
+# NOTE: top-level keys must appear BEFORE [brew], [skill_groups], and
+# [skill_groups_extra] — everything after a [section] header belongs to
+# that section.
 
 # ---------------------------------------------------------------------------
 # Skills
@@ -103,6 +103,16 @@
 #  "sdkman|0000000000000000000000000000000000000000000000000000000000000000",
 #  "flutter|0000000000000000000000000000000000000000000000000000000000000000",
 #]
+
+# ---------------------------------------------------------------------------
+# Homebrew packages — tables must follow all top-level keys
+# ---------------------------------------------------------------------------
+
+# Formulae and casks kept installed by the normal `brew-install` step.
+# Homebrew resolves their type; installed packages are skipped and missing
+# packages are installed with `brew install`.
+#[brew]
+#packages = ["jq", "ffmpeg", "visual-studio-code", "docker"]
 
 # ---------------------------------------------------------------------------
 # Skill group tables — keep these LAST (see note at the top)

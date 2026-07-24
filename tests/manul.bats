@@ -120,6 +120,7 @@ EOF
   # `|| true` keeps bats' errexit from aborting inside run() at the failing command
   run "failing step" false >/dev/null || true
   [ "$FAILED" -eq 1 ]
+  [ "$LAST_RUN_STATUS" -eq 1 ]
 }
 
 @test "run keeps FAILED=0 when the command succeeds" {
@@ -355,6 +356,13 @@ EOF
   output=$(env -u NO_COLOR MANUL_LIB_ONLY=0 bash "$MANUL_ROOT/manul.sh" --list 2>&1) || status=$?
   [ "$status" -eq 0 ]
   [[ "$output" != *$'\033'* ]]
+}
+
+@test "--list exposes brew-install as an independently selectable step" {
+  capture env MANUL_LIB_ONLY=0 NO_COLOR=1 MANUL_CONFIG_DIR="$MANUL_CONFIG_DIR" \
+    bash "$MANUL_ROOT/manul.sh" --list
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"brew-install"*"Homebrew: install configured formulae and casks"* ]]
 }
 
 @test "NO_COLOR=1 suppresses ANSI escape sequences even on a tty" {
@@ -632,6 +640,79 @@ EOF
   [ "${#EXTRA_SKILLS[@]}" -eq 0 ]
 }
 
+@test "load_user_config_toml parses one brew package list" {
+  local conf="$BATS_TEST_TMPDIR/config.toml"
+  cat > "$conf" <<'EOF'
+[brew]
+packages = [
+  "jq",
+  "ffmpeg",
+  "visual-studio-code",
+  "docker",
+]
+EOF
+  load_user_config_toml "$conf"
+  [ "${BREW_PACKAGES[*]}" = "jq ffmpeg visual-studio-code docker" ]
+}
+
+@test "load_user_config_toml accepts an empty brew package list" {
+  local conf="$BATS_TEST_TMPDIR/config.toml"
+  printf '[brew]\npackages = []\n' > "$conf"
+  load_user_config_toml "$conf"
+  [ "${#BREW_PACKAGES[@]}" -eq 0 ]
+}
+
+@test "load_user_config_toml accepts legacy brew lists as one package list" {
+  local conf="$BATS_TEST_TMPDIR/config.toml"
+  printf '[brew]\nformulas = ["jq"]\ncasks = ["docker"]\n' > "$conf"
+  BREW_PACKAGES=()
+  load_user_config_toml "$conf"
+  [ "${BREW_PACKAGES[*]}" = "jq docker" ]
+}
+
+@test "load_user_config_toml recovers root keys placed after brew" {
+  local conf="$BATS_TEST_TMPDIR/config.toml"
+  cat > "$conf" <<'EOF'
+[brew]
+packages = ["jq"]
+
+skill_targets = ["common"]
+enabled_groups = ["base"]
+
+[skill_groups]
+web = ["gh:owner/repo|skills/web"]
+EOF
+  load_user_config_toml "$conf"
+  [ "${BREW_PACKAGES[*]}" = "jq" ]
+  [ "${SKILL_TARGETS[*]}" = "common" ]
+  [ "${ENABLED_GROUPS[*]}" = "base" ]
+  [ "${SKILL_GROUP_web[*]}" = "gh:owner/repo|skills/web" ]
+}
+
+@test "load_user_config_toml rejects unknown brew keys" {
+  local conf="$BATS_TEST_TMPDIR/config.toml"
+  printf '[brew]\napps = ["docker"]\n' > "$conf"
+  capture load_user_config_toml "$conf"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"unknown key 'apps' in [brew]"* ]]
+}
+
+@test "load_user_config_toml rejects scalar brew lists" {
+  local conf="$BATS_TEST_TMPDIR/config.toml"
+  printf '[brew]\npackages = "jq"\n' > "$conf"
+  capture load_user_config_toml "$conf"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"'packages' expects an array"* ]]
+}
+
+@test "load_user_config_toml rejects unsafe brew package names" {
+  local conf="$BATS_TEST_TMPDIR/config.toml"
+  printf '[brew]\npackages = ["--formula"]\n' > "$conf"
+  capture load_user_config_toml "$conf"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"invalid Homebrew package name '--formula'"* ]]
+}
+
 @test "load_user_config_toml defines and registers a new skill group" {
   local conf="$BATS_TEST_TMPDIR/config.toml"
   cat > "$conf" <<'EOF'
@@ -734,4 +815,256 @@ EOF
   # the legacy value must not take effect; the built-in default stays
   [[ "$output" != *"from/legacy"* ]]
   [[ "$output" == *"jablonkai/agent-tools" ]]
+}
+
+# ---------- do_brew_install ----------
+
+@test "do_brew_install skips installed packages and installs only missing ones" {
+  local log="$BATS_TEST_TMPDIR/brew.log"
+  BREW_PACKAGES=(jq docker ffmpeg visual-studio-code)
+  brew() {
+    printf '%s\n' "$*" >> "$log"
+    case "$*" in
+      "list --formula jq"|"list --cask docker") return 0 ;;
+      "install ffmpeg"|"install visual-studio-code") return 0 ;;
+      *) return 1 ;;
+    esac
+  }
+
+  do_brew_install >/dev/null
+
+  grep -Fxq "list --formula jq" "$log"
+  grep -Fxq "list --formula docker" "$log"
+  grep -Fxq "list --cask docker" "$log"
+  grep -Fxq "list --formula ffmpeg" "$log"
+  grep -Fxq "list --cask ffmpeg" "$log"
+  grep -Fxq "install ffmpeg" "$log"
+  grep -Fxq "list --cask visual-studio-code" "$log"
+  grep -Fxq "install visual-studio-code" "$log"
+  ! grep -Fxq "install jq" "$log"
+  ! grep -Fxq "install docker" "$log"
+  [[ "${RESULTS[*]}" == *"brew installed: ffmpeg, visual-studio-code"* ]]
+  [[ "${RESULTS[*]}" == *"brew already installed: jq, docker"* ]]
+}
+
+@test "do_brew_install reports missing Homebrew" {
+  BREW_PACKAGES=(jq)
+  have() { return 1; }
+  capture do_brew_install
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"brew install — Homebrew not installed"* ]]
+}
+
+@test "do_brew_install skips an empty package config" {
+  BREW_PACKAGES=()
+  brew() { return 0; }
+  capture do_brew_install
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"brew install — no packages configured"* ]]
+}
+
+@test "do_brew_install dry-run prints missing installs without executing them" {
+  local log="$BATS_TEST_TMPDIR/brew-dry.log"
+  BREW_PACKAGES=(jq docker)
+  DRY_RUN=1
+  brew() {
+    printf '%s\n' "$*" >> "$log"
+    return 1
+  }
+
+  capture do_brew_install
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"[dry-run]"*"brew install jq"* ]]
+  [[ "$output" == *"[dry-run]"*"brew install docker"* ]]
+  [ "$(grep -c '^list ' "$log")" -eq 4 ]
+  ! grep -q '^install ' "$log"
+}
+
+@test "do_brew_install records a failed install and continues" {
+  local log="$BATS_TEST_TMPDIR/brew-fail.log"
+  BREW_PACKAGES=(broken jq)
+  brew() {
+    printf '%s\n' "$*" >> "$log"
+    case "$*" in
+      "list --formula "*) return 1 ;;
+      "install broken") return 1 ;;
+      "install jq") return 0 ;;
+      *) return 1 ;;
+    esac
+  }
+
+  capture do_brew_install
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"✗ brew install broken"* ]]
+  [[ "$output" == *"✓ brew install jq"* ]]
+  grep -Fxq "install broken" "$log"
+  grep -Fxq "install jq" "$log"
+}
+
+@test "do_brew summary lists packages whose versions changed" {
+  local snapshots="$BATS_TEST_TMPDIR/brew-snapshots"
+  echo 0 > "$snapshots"
+  brew() { return 0; }
+  brew_snapshot_versions() {
+    local n
+    n=$(cat "$snapshots")
+    n=$((n + 1))
+    echo "$n" > "$snapshots"
+    if ((n == 1)); then
+      printf 'formula|jq 1.0\ncask|docker 1.0\n'
+    else
+      printf 'formula|jq 1.1\ncask|docker 2.0\n'
+    fi
+  }
+  RESULTS=()
+
+  do_brew >/dev/null
+
+  [[ "${RESULTS[*]}" == *"brew upgraded: jq, docker"* ]]
+}
+
+# ---------- brew config editing / subcommands ----------
+
+@test "save_brew_packages appends a brew section without changing other config" {
+  cat > "$USER_CONFIG" <<'EOF'
+source_repo = "me/tools"
+
+[skill_groups]
+web = ["gh:owner/repo|skills/web"]
+EOF
+  BREW_PACKAGES=(jq homebrew/cask/docker)
+
+  save_brew_packages
+
+  grep -Fxq 'source_repo = "me/tools"' "$USER_CONFIG"
+  grep -Fxq '[skill_groups]' "$USER_CONFIG"
+  grep -Fxq '[brew]' "$USER_CONFIG"
+  grep -Fxq '  "jq",' "$USER_CONFIG"
+  grep -Fxq '  "homebrew/cask/docker",' "$USER_CONFIG"
+}
+
+@test "save_brew_packages migrates legacy brew keys and preserves following sections" {
+  cat > "$USER_CONFIG" <<'EOF'
+[brew]
+formulas = [
+  "jq",
+]
+casks = ["docker"]
+
+[skill_groups]
+web = ["gh:owner/repo|skills/web"]
+EOF
+  BREW_PACKAGES=(jq docker)
+
+  save_brew_packages
+
+  grep -Fxq 'packages = [' "$USER_CONFIG"
+  ! grep -Eq '^[[:space:]]*(formulas|casks)[[:space:]]*=' "$USER_CONFIG"
+  grep -Fxq '[skill_groups]' "$USER_CONFIG"
+  capture load_user_config_toml "$USER_CONFIG"
+  [ "$status" -eq 0 ]
+}
+
+@test "save_brew_packages relocates an early brew table after root keys" {
+  cat > "$USER_CONFIG" <<'EOF'
+[brew]
+packages = ["jq"]
+
+skill_targets = ["common"]
+enabled_groups = ["base"]
+
+[skill_groups]
+web = ["gh:owner/repo|skills/web"]
+EOF
+  BREW_PACKAGES=(jq docker)
+
+  save_brew_packages
+
+  [ "$(grep -n '^\[brew\]$' "$USER_CONFIG" | cut -d: -f1)" -gt \
+    "$(grep -n '^\[skill_groups\]$' "$USER_CONFIG" | cut -d: -f1)" ]
+  load_user_config_toml "$USER_CONFIG"
+  [ "${SKILL_TARGETS[*]}" = "common" ]
+}
+
+@test "cmd_brew install installs a missing package and adds it to config" {
+  local log="$BATS_TEST_TMPDIR/brew-cmd-install.log"
+  BREW_PACKAGES=()
+  brew() {
+    printf '%s\n' "$*" >> "$log"
+    case "$*" in
+      "install visual-studio-code") return 0 ;;
+      *) return 1 ;;
+    esac
+  }
+
+  capture cmd_brew install visual-studio-code
+
+  [ "$status" -eq 0 ]
+  grep -Fxq "install visual-studio-code" "$log"
+  grep -Fxq '  "visual-studio-code",' "$USER_CONFIG"
+}
+
+@test "cmd_brew install does not change config when Homebrew fails" {
+  BREW_PACKAGES=()
+  brew() { return 1; }
+
+  capture cmd_brew install broken
+
+  [ "$status" -eq 1 ]
+  [ ! -f "$USER_CONFIG" ]
+}
+
+@test "cmd_brew uninstall removes an installed package and updates config" {
+  cat > "$USER_CONFIG" <<'EOF'
+[brew]
+packages = ["jq", "docker"]
+EOF
+  local log="$BATS_TEST_TMPDIR/brew-cmd-uninstall.log"
+  BREW_PACKAGES=(jq docker)
+  brew() {
+    printf '%s\n' "$*" >> "$log"
+    case "$*" in
+      "list --formula jq"|"uninstall jq") return 0 ;;
+      *) return 1 ;;
+    esac
+  }
+
+  capture cmd_brew uninstall jq
+
+  [ "$status" -eq 0 ]
+  grep -Fxq "uninstall jq" "$log"
+  ! grep -Eq '^[[:space:]]*"jq",' "$USER_CONFIG"
+  grep -Fxq '  "docker",' "$USER_CONFIG"
+}
+
+@test "cmd_brew rejects option-shaped package names" {
+  capture cmd_brew install --formula
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"invalid Homebrew package name"* ]]
+}
+
+@test "manul brew install dispatches the standalone command and updates config" {
+  local fake_bin="$BATS_TEST_TMPDIR/fake-bin"
+  local log="$BATS_TEST_TMPDIR/brew-cli.log"
+  mkdir -p "$fake_bin"
+  cat > "$fake_bin/brew" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$BREW_FAKE_LOG"
+case "$1" in
+  list) exit 1 ;;
+  install) exit 0 ;;
+  *) exit 1 ;;
+esac
+EOF
+  chmod +x "$fake_bin/brew"
+
+  capture env MANUL_LIB_ONLY=0 MANUL_CONFIG_DIR="$MANUL_CONFIG_DIR" \
+    BREW_FAKE_LOG="$log" PATH="$fake_bin:$PATH" \
+    bash "$MANUL_ROOT/manul.sh" brew install jq
+
+  [ "$status" -eq 0 ]
+  grep -Fxq "install jq" "$log"
+  grep -Fxq '  "jq",' "$USER_CONFIG"
 }

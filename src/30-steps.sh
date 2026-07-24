@@ -111,6 +111,112 @@ do_self() {
   return 0
 }
 
+install_configured_brew_packages() {
+  if ! have brew; then
+    skip "brew install" "Homebrew not installed"
+    return
+  fi
+  if ((${#BREW_PACKAGES[@]} == 0)); then
+    skip "brew install" "no packages configured"
+    return
+  fi
+
+  local package installed_text existing_text failed_text would_text
+  local installed=() existing=() failed_packages=() would_install=()
+  BREW_PACKAGES_CHECKED=1
+  for package in ${BREW_PACKAGES[@]+"${BREW_PACKAGES[@]}"}; do
+    if brew_package_installed "$package"; then
+      skip "brew package $package" "already installed" "no_summary"
+      existing+=("$package")
+    else
+      run_no_summary "brew install $package" brew install "$package"
+      if ((DRY_RUN)); then
+        would_install+=("$package")
+      elif ((LAST_RUN_STATUS == 0)); then
+        installed+=("$package")
+      else
+        failed_packages+=("$package")
+      fi
+      hash -r 2>/dev/null
+    fi
+  done
+
+  installed_text=$(brew_list_text ${installed[@]+"${installed[@]}"})
+  existing_text=$(brew_list_text ${existing[@]+"${existing[@]}"})
+  if ((${#installed[@]})); then
+    RESULTS+=("${GREEN}✓${RESET} ${CURRENT_COLOR}brew installed: ${installed_text}${RESET}")
+  else
+    RESULTS+=("${YELLOW}⊘${RESET} ${CURRENT_COLOR}brew installed: none${RESET}")
+  fi
+  if ((${#existing[@]})); then
+    RESULTS+=("${YELLOW}⊘${RESET} ${CURRENT_COLOR}brew already installed: ${existing_text}${RESET}")
+  else
+    RESULTS+=("${YELLOW}⊘${RESET} ${CURRENT_COLOR}brew already installed: none${RESET}")
+  fi
+  if ((${#would_install[@]})); then
+    would_text=$(brew_list_text ${would_install[@]+"${would_install[@]}"})
+    RESULTS+=("${YELLOW}➜${RESET} ${CURRENT_COLOR}brew would install: ${would_text}${RESET} ${DIM}(dry-run)${RESET}")
+  fi
+  if ((${#failed_packages[@]})); then
+    failed_text=$(brew_list_text ${failed_packages[@]+"${failed_packages[@]}"})
+    RESULTS+=("${RED}✗${RESET} ${CURRENT_COLOR}brew install failed: ${failed_text}${RESET}")
+  fi
+}
+
+do_brew_install() {
+  if ((BREW_PACKAGES_CHECKED)); then
+    skip "brew install" "already handled by init" "no_summary"
+    return
+  fi
+  install_configured_brew_packages
+}
+
+brew_package_installed() {  # package
+  brew list --formula "$1" >/dev/null 2>&1 \
+    || brew list --cask "$1" >/dev/null 2>&1
+}
+
+brew_list_text() {  # item...
+  local item out=""
+  for item in "$@"; do
+    if [[ -n "$out" ]]; then out="$out, $item"; else out="$item"; fi
+  done
+  printf '%s' "$out"
+}
+
+brew_snapshot_versions() {
+  local output line
+  output=$(brew list --formula --versions 2>/dev/null) || output=""
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && printf 'formula|%s\n' "$line"
+  done <<< "$output"
+  output=$(brew list --cask --versions 2>/dev/null) || output=""
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && printf 'cask|%s\n' "$line"
+  done <<< "$output"
+}
+
+BREW_UPDATED_PACKAGES=()
+brew_collect_updated_packages() {  # before-snapshot after-snapshot
+  local before="$1" after="$2" new_line old_line key package seen candidate
+  BREW_UPDATED_PACKAGES=()
+  while IFS= read -r new_line; do
+    [[ -n "$new_line" ]] || continue
+    key="${new_line%% *}"
+    old_line=""
+    while IFS= read -r candidate; do
+      if [[ "${candidate%% *}" == "$key" ]]; then old_line="$candidate"; break; fi
+    done <<< "$before"
+    [[ -n "$old_line" && "$old_line" != "$new_line" ]] || continue
+    package="${key#*|}"
+    seen=0
+    for candidate in ${BREW_UPDATED_PACKAGES[@]+"${BREW_UPDATED_PACKAGES[@]}"}; do
+      [[ "$candidate" == "$package" ]] && { seen=1; break; }
+    done
+    ((seen)) || BREW_UPDATED_PACKAGES+=("$package")
+  done <<< "$after"
+}
+
 do_brew() {
   if have brew; then
     # Newer Homebrew prompts for confirmation before some upgrades (e.g. casks).
@@ -119,9 +225,23 @@ do_brew() {
     # sudo prompts from the tty, not stdin, so this only answers y/N questions.
     brew_auto() { yes 2>/dev/null | brew "$@"; }
 
+    local before_versions after_versions updated_text upgrade_status
     # --verbose so fetched taps / up-to-date lines are always visible.
     run "brew update"  brew_auto update --verbose
-    run "brew upgrade" brew_auto upgrade --verbose
+    before_versions=$(brew_snapshot_versions)
+    run_no_summary "brew upgrade" brew_auto upgrade --verbose
+    upgrade_status=$LAST_RUN_STATUS
+    after_versions=$(brew_snapshot_versions)
+    brew_collect_updated_packages "$before_versions" "$after_versions"
+    updated_text=$(brew_list_text ${BREW_UPDATED_PACKAGES[@]+"${BREW_UPDATED_PACKAGES[@]}"})
+    [[ -n "$updated_text" ]] || updated_text="none"
+    if ((DRY_RUN)); then
+      RESULTS+=("${YELLOW}➜${RESET} ${CURRENT_COLOR}brew upgrade${RESET} ${DIM}(dry-run)${RESET}")
+    elif ((upgrade_status == 0)); then
+      RESULTS+=("${GREEN}✓${RESET} ${CURRENT_COLOR}brew upgraded: ${updated_text}${RESET}")
+    else
+      RESULTS+=("${RED}✗${RESET} ${CURRENT_COLOR}brew upgrade failed; updated before failure: ${updated_text}${RESET}")
+    fi
     run "brew cleanup --prune" brew_auto cleanup --prune=all
   else
     skip "brew" "not installed"

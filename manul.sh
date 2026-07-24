@@ -10,7 +10,7 @@ set -u
 
 # Semver; bump in any PR that changes user-facing behavior. Releases are
 # tagged vX.Y.Z on main to match (see README "Versioning and releases").
-MANUL_VERSION="0.2.4"
+MANUL_VERSION="0.2.5"
 readonly MANUL_VERSION
 
 # =========================================================================
@@ -68,6 +68,10 @@ SKIP_STEPS=(cleanup)
 # Android SDK packages `manul init` installs. Bump the API level here when a
 # newer stable platform is needed.
 ANDROID_SDK_PACKAGES=(platform-tools emulator platforms/android-35 build-tools/35.0.0)
+
+# Homebrew formulae and casks kept installed by the normal `brew-install`
+# step. Homebrew resolves each name to the appropriate package type.
+BREW_PACKAGES=()
 
 # Where the Flutter SDK gets extracted (matches the existing machine layout).
 FLUTTER_DIR="$HOME/Utils/flutter"
@@ -148,6 +152,16 @@ _toml_parse_items() {  # body
   [[ "$rest" =~ $re_end ]]
 }
 
+_toml_is_top_level_key() {  # key
+  case "$1" in
+    skill_targets|agents|enabled_groups|extra_skills|skip_steps|\
+    android_sdk_packages|init_brew_formulas|init_brew_casks|rtk_agents|\
+    pin_sha256|flutter_dir|source_repo|agents_path|claude_md_path|\
+    manul_repo|manul_install_path) return 0 ;;
+  esac
+  return 1
+}
+
 # Applies one parsed config entry to the DEFAULT CONFIG variables above.
 # Unknown keys/sections are errors so typos don't get silently ignored.
 # For kind=array the items arrive via TOML_ITEMS[].
@@ -155,6 +169,7 @@ _toml_apply() {  # file lineno section key kind value
   local file="$1" lineno="$2" section="$3" key="$4" kind="$5" value="$6"
   local array_var="" scalar_var="" append=0 known gid item quoted=""
   local re_group='^[a-z][a-z0-9_]*$'
+  local re_brew_package='^[A-Za-z0-9][A-Za-z0-9@+._/-]*$'
   case "$section" in
     "")
       case "$key" in
@@ -190,6 +205,15 @@ _toml_apply() {  # file lineno section key kind value
       done
       [[ "$known" -eq 0 ]] && GROUP_IDS+=("$key")
       ;;
+    brew)
+      case "$key" in
+        packages) array_var=BREW_PACKAGES ;;
+        # Compatibility with the unreleased two-list config shape. The next
+        # `manul brew install/uninstall` rewrites it as one packages list.
+        formulas|casks) array_var=BREW_PACKAGES; append=1 ;;
+        *) _toml_err "$file" "$lineno" "unknown key '$key' in [brew]"; return 1 ;;
+      esac
+      ;;
   esac
 
   if [[ -n "$scalar_var" ]]; then
@@ -209,6 +233,10 @@ _toml_apply() {  # file lineno section key kind value
       return 1
     fi
     for item in ${TOML_ITEMS[@]+"${TOML_ITEMS[@]}"}; do
+      if [[ "$section" == "brew" && ! "$item" =~ $re_brew_package ]]; then
+        _toml_err "$file" "$lineno" "invalid Homebrew package name '$item'"
+        return 1
+      fi
       quoted="$quoted'${item//\'/\'\\\'\'}' "
     done
     # array_var comes from the whitelist above / a validated group name.
@@ -224,7 +252,8 @@ _toml_apply() {  # file lineno section key kind value
 # variables (skill_targets → SKILL_TARGETS, …, pin_sha256 →
 # MANUL_PIN_SHA256); scalars support a leading `~`. [skill_groups] entries
 # replace or define SKILL_GROUP_<name> (new names are auto-registered in
-# GROUP_IDS); [skill_groups_extra] entries append to a group instead.
+# GROUP_IDS); [skill_groups_extra] entries append to a group instead. The
+# [brew] table configures packages kept installed by `brew-install`.
 # shellcheck disable=SC2094  # $file is only read; its name goes into messages
 load_user_config_toml() {  # file
   local file="$1" lineno=0 section="" line key rhs body trailing
@@ -265,7 +294,7 @@ load_user_config_toml() {  # file
     if [[ "$line" =~ $re_section ]]; then
       section="${BASH_REMATCH[1]}"
       case "$section" in
-        skill_groups|skill_groups_extra) ;;
+        brew|skill_groups|skill_groups_extra) ;;
         *) _toml_err "$file" "$lineno" "unknown section [$section]"; return 1 ;;
       esac
       continue
@@ -274,6 +303,12 @@ load_user_config_toml() {  # file
     if [[ "$line" =~ $re_kv ]]; then
       key="${BASH_REMATCH[1]}"
       rhs="${BASH_REMATCH[2]}"
+      # Recover configs where [brew] was inserted before remaining top-level
+      # keys. TOML normally keeps them in [brew], but older manul output could
+      # create this ordering; treat the first known root key as ending [brew].
+      if [[ "$section" == "brew" ]] && _toml_is_top_level_key "$key"; then
+        section=""
+      fi
       if [[ "$rhs" == "["* ]]; then
         rhs="${rhs#\[}"
         case "$rhs" in
@@ -461,6 +496,7 @@ fi
 # Each ID maps to a function named do_<id> (hyphens → underscores).
 STEPS=(
   "self|C_INIT|manul: self-update from ${MANUL_REPO}"
+  "brew-install|C_HOMEBREW|Homebrew: install configured formulae and casks"
   "brew|C_HOMEBREW|Homebrew: update + upgrade + cleanup"
   "android|C_ANDROID|Android: CLI update + SDK packages update"
   "android-skills|C_ANDROID|Android skills: install/update via skills.sh"
@@ -484,6 +520,8 @@ CURRENT_COLOR="$DIM"
 declare -a RESULTS=()
 DRY_RUN=0
 FAILED=0
+LAST_RUN_STATUS=0
+BREW_PACKAGES_CHECKED=0
 
 hr() {
   local color="${1:-$DIM}"
@@ -504,26 +542,36 @@ step() {
 run() {
   local label="$1"; shift
   local start end dur status
+  LAST_RUN_STATUS=0
   if ((DRY_RUN)); then
     printf '%s[dry-run]%s %s$ %s%s\n' "${YELLOW}" "${RESET}" "${DIM}" "$*" "${RESET}"
-    RESULTS+=("${YELLOW}➜${RESET} ${CURRENT_COLOR}${label}${RESET} ${DIM}(dry-run)${RESET}")
+    ((${RUN_SUPPRESS_SUMMARY:-0})) \
+      || RESULTS+=("${YELLOW}➜${RESET} ${CURRENT_COLOR}${label}${RESET} ${DIM}(dry-run)${RESET}")
     return 0
   fi
   printf '%s$ %s%s\n' "${DIM}" "$*" "${RESET}"
   start=$(date +%s)
   "$@"
   local rc=$?
+  LAST_RUN_STATUS=$rc
   if [[ "$rc" == "0" ]]; then status="ok"; else status="fail"; fi
   end=$(date +%s)
   dur=$((end - start))
   if [[ "$status" == "ok" ]]; then
     printf '%s✓ %s%s %s(%ds)%s\n' "${GREEN}" "$label" "${RESET}" "${DIM}" "$dur" "${RESET}"
-    RESULTS+=("${GREEN}✓${RESET} ${CURRENT_COLOR}${label}${RESET} ${DIM}(${dur}s)${RESET}")
+    ((${RUN_SUPPRESS_SUMMARY:-0})) \
+      || RESULTS+=("${GREEN}✓${RESET} ${CURRENT_COLOR}${label}${RESET} ${DIM}(${dur}s)${RESET}")
   else
     FAILED=1
     printf '%s✗ %s%s %s(%ds)%s\n' "${RED}" "$label" "${RESET}" "${DIM}" "$dur" "${RESET}"
-    RESULTS+=("${RED}✗${RESET} ${CURRENT_COLOR}${label}${RESET} ${DIM}(${dur}s)${RESET}")
+    ((${RUN_SUPPRESS_SUMMARY:-0})) \
+      || RESULTS+=("${RED}✗${RESET} ${CURRENT_COLOR}${label}${RESET} ${DIM}(${dur}s)${RESET}")
   fi
+}
+
+run_no_summary() {
+  local RUN_SUPPRESS_SUMMARY=1
+  run "$@"
 }
 
 skip() {
@@ -532,6 +580,7 @@ skip() {
   local no_summary="${3:-}"
   printf '%s⊘ %s — %s%s\n' "${YELLOW}" "$label" "$reason" "${RESET}"
   [[ -z "$no_summary" ]] && RESULTS+=("${YELLOW}⊘${RESET} ${CURRENT_COLOR}${label}${RESET} ${DIM}(skipped: ${reason})${RESET}")
+  return 0
 }
 
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -676,6 +725,112 @@ do_self() {
   return 0
 }
 
+install_configured_brew_packages() {
+  if ! have brew; then
+    skip "brew install" "Homebrew not installed"
+    return
+  fi
+  if ((${#BREW_PACKAGES[@]} == 0)); then
+    skip "brew install" "no packages configured"
+    return
+  fi
+
+  local package installed_text existing_text failed_text would_text
+  local installed=() existing=() failed_packages=() would_install=()
+  BREW_PACKAGES_CHECKED=1
+  for package in ${BREW_PACKAGES[@]+"${BREW_PACKAGES[@]}"}; do
+    if brew_package_installed "$package"; then
+      skip "brew package $package" "already installed" "no_summary"
+      existing+=("$package")
+    else
+      run_no_summary "brew install $package" brew install "$package"
+      if ((DRY_RUN)); then
+        would_install+=("$package")
+      elif ((LAST_RUN_STATUS == 0)); then
+        installed+=("$package")
+      else
+        failed_packages+=("$package")
+      fi
+      hash -r 2>/dev/null
+    fi
+  done
+
+  installed_text=$(brew_list_text ${installed[@]+"${installed[@]}"})
+  existing_text=$(brew_list_text ${existing[@]+"${existing[@]}"})
+  if ((${#installed[@]})); then
+    RESULTS+=("${GREEN}✓${RESET} ${CURRENT_COLOR}brew installed: ${installed_text}${RESET}")
+  else
+    RESULTS+=("${YELLOW}⊘${RESET} ${CURRENT_COLOR}brew installed: none${RESET}")
+  fi
+  if ((${#existing[@]})); then
+    RESULTS+=("${YELLOW}⊘${RESET} ${CURRENT_COLOR}brew already installed: ${existing_text}${RESET}")
+  else
+    RESULTS+=("${YELLOW}⊘${RESET} ${CURRENT_COLOR}brew already installed: none${RESET}")
+  fi
+  if ((${#would_install[@]})); then
+    would_text=$(brew_list_text ${would_install[@]+"${would_install[@]}"})
+    RESULTS+=("${YELLOW}➜${RESET} ${CURRENT_COLOR}brew would install: ${would_text}${RESET} ${DIM}(dry-run)${RESET}")
+  fi
+  if ((${#failed_packages[@]})); then
+    failed_text=$(brew_list_text ${failed_packages[@]+"${failed_packages[@]}"})
+    RESULTS+=("${RED}✗${RESET} ${CURRENT_COLOR}brew install failed: ${failed_text}${RESET}")
+  fi
+}
+
+do_brew_install() {
+  if ((BREW_PACKAGES_CHECKED)); then
+    skip "brew install" "already handled by init" "no_summary"
+    return
+  fi
+  install_configured_brew_packages
+}
+
+brew_package_installed() {  # package
+  brew list --formula "$1" >/dev/null 2>&1 \
+    || brew list --cask "$1" >/dev/null 2>&1
+}
+
+brew_list_text() {  # item...
+  local item out=""
+  for item in "$@"; do
+    if [[ -n "$out" ]]; then out="$out, $item"; else out="$item"; fi
+  done
+  printf '%s' "$out"
+}
+
+brew_snapshot_versions() {
+  local output line
+  output=$(brew list --formula --versions 2>/dev/null) || output=""
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && printf 'formula|%s\n' "$line"
+  done <<< "$output"
+  output=$(brew list --cask --versions 2>/dev/null) || output=""
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && printf 'cask|%s\n' "$line"
+  done <<< "$output"
+}
+
+BREW_UPDATED_PACKAGES=()
+brew_collect_updated_packages() {  # before-snapshot after-snapshot
+  local before="$1" after="$2" new_line old_line key package seen candidate
+  BREW_UPDATED_PACKAGES=()
+  while IFS= read -r new_line; do
+    [[ -n "$new_line" ]] || continue
+    key="${new_line%% *}"
+    old_line=""
+    while IFS= read -r candidate; do
+      if [[ "${candidate%% *}" == "$key" ]]; then old_line="$candidate"; break; fi
+    done <<< "$before"
+    [[ -n "$old_line" && "$old_line" != "$new_line" ]] || continue
+    package="${key#*|}"
+    seen=0
+    for candidate in ${BREW_UPDATED_PACKAGES[@]+"${BREW_UPDATED_PACKAGES[@]}"}; do
+      [[ "$candidate" == "$package" ]] && { seen=1; break; }
+    done
+    ((seen)) || BREW_UPDATED_PACKAGES+=("$package")
+  done <<< "$after"
+}
+
 do_brew() {
   if have brew; then
     # Newer Homebrew prompts for confirmation before some upgrades (e.g. casks).
@@ -684,9 +839,23 @@ do_brew() {
     # sudo prompts from the tty, not stdin, so this only answers y/N questions.
     brew_auto() { yes 2>/dev/null | brew "$@"; }
 
+    local before_versions after_versions updated_text upgrade_status
     # --verbose so fetched taps / up-to-date lines are always visible.
     run "brew update"  brew_auto update --verbose
-    run "brew upgrade" brew_auto upgrade --verbose
+    before_versions=$(brew_snapshot_versions)
+    run_no_summary "brew upgrade" brew_auto upgrade --verbose
+    upgrade_status=$LAST_RUN_STATUS
+    after_versions=$(brew_snapshot_versions)
+    brew_collect_updated_packages "$before_versions" "$after_versions"
+    updated_text=$(brew_list_text ${BREW_UPDATED_PACKAGES[@]+"${BREW_UPDATED_PACKAGES[@]}"})
+    [[ -n "$updated_text" ]] || updated_text="none"
+    if ((DRY_RUN)); then
+      RESULTS+=("${YELLOW}➜${RESET} ${CURRENT_COLOR}brew upgrade${RESET} ${DIM}(dry-run)${RESET}")
+    elif ((upgrade_status == 0)); then
+      RESULTS+=("${GREEN}✓${RESET} ${CURRENT_COLOR}brew upgraded: ${updated_text}${RESET}")
+    else
+      RESULTS+=("${RED}✗${RESET} ${CURRENT_COLOR}brew upgrade failed; updated before failure: ${updated_text}${RESET}")
+    fi
     run "brew cleanup --prune" brew_auto cleanup --prune=all
   else
     skip "brew" "not installed"
@@ -1436,6 +1605,13 @@ do_init() {
     ensure_brew_cask "$cmd" "$pkg"
   done
 
+  # 4a. User-managed Homebrew packages. Unlike the init-specific lists above,
+  # these use Homebrew package names directly and may contain formulae, casks,
+  # or fully-qualified tap names in one list.
+  if ((${#BREW_PACKAGES[@]})); then
+    install_configured_brew_packages
+  fi
+
   # 4b. Wire rtk into each installed agent, driven by RTK_AGENTS
   #     ("LABEL|CMD|RTK_INIT_ARGS"). `rtk init` writes the agent's
   #     RTK.md/instructions and patches its hook config; it's idempotent
@@ -1530,8 +1706,9 @@ ${BOLD}Subcommands:${RESET}
   init                  Install the full toolchain from scratch, then run a
                         normal update. Installs (idempotently): Xcode Command
                         Line Tools, Homebrew, git, the INIT_BREW_FORMULAS and
-                        INIT_BREW_CASKS package lists (node, pipx, uv, gh, mo,
-                        the agent CLIs, rtk), wires rtk hooks (RTK_AGENTS),
+                        INIT_BREW_CASKS package lists plus [brew].packages
+                        (node, pipx, uv, gh, mo, the agent CLIs, rtk), wires
+                        rtk hooks (RTK_AGENTS),
                         Android CLI + 'android init' + Android SDK
                         (ANDROID_SDK_PACKAGES), gen-ai, skills.sh, ctx7,
                         playwright-cli,
@@ -1546,6 +1723,9 @@ ${BOLD}Subcommands:${RESET}
   project refresh [PATH]
                         Refresh one project's skills (defaults to the project
                         containing the current directory)
+  brew install PACKAGE  Install a formula or cask and add it to [brew].packages
+  brew uninstall PACKAGE
+                        Uninstall a formula or cask and remove it from the config
   config                Create the user config from a template if missing, then
                         open it in \$EDITOR ('config --path' prints its location)
 
@@ -1602,9 +1782,9 @@ write_user_config_template() {  # dest
   cat > "$1" <<'EOF'
 # manul user config (TOML) — loaded after the built-in defaults; assignments
 # here replace the default value. Supported syntax: key = "string",
-# key = ["item", ...] (multi-line OK), # comments, and the [skill_groups] /
-# [skill_groups_extra] tables. Only configuration belongs here; step order
-# and step implementations live in the script.
+# key = ["item", ...] (multi-line OK), # comments, and the [brew],
+# [skill_groups] / [skill_groups_extra] tables. Only configuration belongs
+# here; step order and step implementations live in the script.
 # Top-level keys: skill_targets, enabled_groups, extra_skills, agents,
 # skip_steps, android_sdk_packages, flutter_dir, source_repo, agents_path,
 # claude_md_path, manul_repo, manul_install_path, init_brew_formulas,
@@ -1623,6 +1803,10 @@ write_user_config_template() {  # dest
 # Pin init installers to an expected SHA-256 ("label|sha256");
 # labels: android, gen-ai, sdkman, flutter:
 #pin_sha256 = ["sdkman|<sha256>", "flutter|<sha256>"]
+
+# Keep these Homebrew packages installed during the normal brew-install step:
+#[brew]
+#packages = ["jq", "ffmpeg", "visual-studio-code", "docker"]
 
 # Override a built-in group, or define a custom one (new group names are
 # registered automatically, so --help lists them):
@@ -1665,6 +1849,140 @@ cmd_config() {
     echo "created: $USER_CONFIG"
   fi
   "${EDITOR:-vi}" "$USER_CONFIG"
+}
+
+valid_brew_package() {  # package
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9@+._/-]*$ ]]
+}
+
+print_brew_packages() {
+  local package
+  echo "packages = ["
+  for package in ${BREW_PACKAGES[@]+"${BREW_PACKAGES[@]}"}; do
+    printf '  "%s",\n' "$package"
+  done
+  echo "]"
+}
+
+# Atomically relocates [brew] to the end and rewrites its package list. Keeping
+# the table last prevents later root keys from accidentally becoming brew keys.
+# Legacy formulas/casks keys are removed when encountered.
+save_brew_packages() {
+  mkdir -p "$MANUL_CONFIG_DIR"
+  if [[ ! -f "$USER_CONFIG" ]]; then
+    write_user_config_template "$USER_CONFIG" || return 1
+  fi
+
+  local tmp line section="" in_brew=0 skipping=0 key rhs
+  local re_section='^[[:space:]]*\[([A-Za-z0-9_-]+)\][[:space:]]*$'
+  local re_brew_key='^[[:space:]]*(packages|formulas|casks)[[:space:]]*=[[:space:]]*(.*)$'
+  local re_any_key='^[[:space:]]*([A-Za-z0-9_-]+)[[:space:]]*='
+  tmp=$(mktemp "$MANUL_CONFIG_DIR/config.toml.tmp.XXXXXX") || return 1
+
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if ((skipping)); then
+      [[ "$line" == *"]"* ]] && skipping=0
+      continue
+    fi
+    if [[ "$line" =~ $re_section ]]; then
+      section="${BASH_REMATCH[1]}"
+      if [[ "$section" == "brew" ]]; then
+        in_brew=1
+        continue
+      fi
+      in_brew=0
+      printf '%s\n' "$line" >> "$tmp"
+      continue
+    fi
+    if ((in_brew)) && [[ "$line" =~ $re_brew_key ]]; then
+      rhs="${BASH_REMATCH[2]}"
+      [[ "$rhs" == *"]"* ]] || skipping=1
+      continue
+    fi
+    if ((in_brew)) && [[ "$line" =~ $re_any_key ]]; then
+      key="${BASH_REMATCH[1]}"
+      if _toml_is_top_level_key "$key"; then
+        in_brew=0
+      fi
+    fi
+    printf '%s\n' "$line" >> "$tmp"
+  done < "$USER_CONFIG"
+
+  printf '\n[brew]\n' >> "$tmp"
+  print_brew_packages >> "$tmp"
+  mv "$tmp" "$USER_CONFIG"
+}
+
+brew_config_add() {  # package
+  local package
+  for package in ${BREW_PACKAGES[@]+"${BREW_PACKAGES[@]}"}; do
+    [[ "$package" == "$1" ]] && return 1
+  done
+  BREW_PACKAGES+=("$1")
+  return 0
+}
+
+brew_config_remove() {  # package
+  local package found=0
+  local kept=()
+  for package in ${BREW_PACKAGES[@]+"${BREW_PACKAGES[@]}"}; do
+    if [[ "$package" == "$1" ]]; then
+      found=1
+    else
+      kept+=("$package")
+    fi
+  done
+  BREW_PACKAGES=(${kept[@]+"${kept[@]}"})
+  ((found))
+}
+
+cmd_brew() {  # install|uninstall package
+  local action="${1:-}" package="${2:-}"
+  if [[ $# -ne 2 || ( "$action" != "install" && "$action" != "uninstall" ) ]]; then
+    echo "usage: $(basename "$0") brew install|uninstall PACKAGE" >&2
+    return 2
+  fi
+  if ! valid_brew_package "$package"; then
+    echo "error: invalid Homebrew package name: $package" >&2
+    return 2
+  fi
+  if ! have brew; then
+    echo "error: Homebrew is not installed" >&2
+    return 1
+  fi
+
+  case "$action" in
+    install)
+      if brew_package_installed "$package"; then
+        echo "already installed: $package"
+      else
+        echo "$ brew install $package"
+        brew install "$package" || return $?
+        hash -r 2>/dev/null
+      fi
+      if brew_config_add "$package"; then
+        save_brew_packages || return 1
+        echo "added to $USER_CONFIG: $package"
+      else
+        echo "already configured: $package"
+      fi
+      ;;
+    uninstall)
+      if brew_package_installed "$package"; then
+        echo "$ brew uninstall $package"
+        brew uninstall "$package" || return $?
+        hash -r 2>/dev/null
+      else
+        echo "not installed: $package"
+      fi
+      if brew_config_remove "$package"; then
+        save_brew_packages || return 1
+        echo "removed from $USER_CONFIG: $package"
+      else
+        echo "not configured: $package"
+      fi
+      ;;
+  esac
 }
 
 cmd_project() {
@@ -1777,10 +2095,15 @@ fi
 ONLY=()
 SKIP_LIST=()
 
-# `project` and `config` are standalone subcommands — dispatch and exit.
+# `project`, `config`, and `brew install/uninstall` are standalone subcommands.
 case "${1:-}" in
   project) shift; cmd_project "$@"; exit $? ;;
   config)  shift; cmd_config "$@";  exit $? ;;
+  brew)
+    case "${2:-}" in
+      install|uninstall) shift; cmd_brew "$@"; exit $? ;;
+    esac
+    ;;
 esac
 
 # `init` is a bootstrap subcommand, not a step id. Pull it out before parsing

@@ -997,6 +997,39 @@ EOF
   grep -Fxq "cleanup --prune=all" "$log"
 }
 
+@test "do_brew_update runs directly without injecting stdin" {
+  local log="$BATS_TEST_TMPDIR/brew-update.log"
+  have() { return 0; }
+  brew() { printf '%s\n' "$*" >> "$log"; }
+  do_brew_update >/dev/null
+  [ "$(cat "$log")" = "update --verbose" ]
+}
+
+@test "do_brew_upgrade uses formula-only confirmation and suppresses cleanup" {
+  local log="$BATS_TEST_TMPDIR/brew-upgrade.log"
+  local snapshots="$BATS_TEST_TMPDIR/brew-snapshots"
+  echo 0 > "$snapshots"
+  have() { return 0; }
+  brew() {
+    printf '%s|cleanup=%s\n' "$*" "${HOMEBREW_NO_INSTALL_CLEANUP:-}" >> "$log"
+    return 0
+  }
+  brew_snapshot_versions() {
+    local n
+    n=$(cat "$snapshots")
+    n=$((n + 1))
+    echo "$n" > "$snapshots"
+    if ((n == 1)); then printf 'formula|jq 1.0\n'; else printf 'formula|jq 1.1\n'; fi
+  }
+  RESULTS=()
+
+  do_brew_upgrade >/dev/null
+
+  grep -Fxq "upgrade --formula --yes --verbose|cleanup=1" "$log"
+  [ "$(wc -l < "$log" | tr -d ' ')" -eq 1 ]
+  [[ "${RESULTS[*]}" == *"brew upgraded: jq"* ]]
+}
+
 @test "do_brew_casks uses safe non-greedy flags and suppresses cleanup" {
   local log="$BATS_TEST_TMPDIR/brew-casks.log"
   have() { return 0; }

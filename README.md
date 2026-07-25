@@ -64,7 +64,7 @@ Homebrew maintenance is split into independently selectable steps:
 | Step | Default | Behavior |
 |---|---|---|
 | `brew-update` | yes | Refreshes Homebrew metadata. |
-| `brew-upgrade` | yes | Upgrades formulae separately from casks. |
+| `brew-upgrade` | yes | Upgrades formulae with targeted confirmation and suppresses implicit cleanup. Pinned formulae keep Homebrew's normal behavior. |
 | `brew-casks` | opt-in | Upgrades ordinary outdated casks without greedy matching or automatically quitting running apps, and suppresses implicit cleanup. |
 | `brew-cleanup` | opt-in | Runs the separate `brew cleanup --prune=all` operation. |
 

@@ -217,35 +217,59 @@ brew_collect_updated_packages() {  # before-snapshot after-snapshot
   done <<< "$after"
 }
 
-do_brew() {
-  if have brew; then
-    # Newer Homebrew prompts for confirmation before some upgrades (e.g. casks).
-    # Feed `yes` on stdin so any such prompt is auto-accepted and the step runs
-    # unattended. Mirrors the sdk_auto pattern in do_sdk. brew reads password /
-    # sudo prompts from the tty, not stdin, so this only answers y/N questions.
-    brew_auto() { yes 2>/dev/null | brew "$@"; }
+brew_auto() {
+  yes 2>/dev/null | brew "$@"
+}
 
-    local before_versions after_versions updated_text upgrade_status
-    # --verbose so fetched taps / up-to-date lines are always visible.
-    run "brew update"  brew_auto update --verbose
-    before_versions=$(brew_snapshot_versions)
-    run_no_summary "brew upgrade" brew_auto upgrade --verbose
-    upgrade_status=$LAST_RUN_STATUS
-    after_versions=$(brew_snapshot_versions)
-    brew_collect_updated_packages "$before_versions" "$after_versions"
-    updated_text=$(brew_list_text ${BREW_UPDATED_PACKAGES[@]+"${BREW_UPDATED_PACKAGES[@]}"})
-    [[ -n "$updated_text" ]] || updated_text="none"
-    if ((DRY_RUN)); then
-      RESULTS+=("${YELLOW}➜${RESET} ${CURRENT_COLOR}brew upgrade${RESET} ${DIM}(dry-run)${RESET}")
-    elif ((upgrade_status == 0)); then
-      RESULTS+=("${GREEN}✓${RESET} ${CURRENT_COLOR}brew upgraded: ${updated_text}${RESET}")
-    else
-      RESULTS+=("${RED}✗${RESET} ${CURRENT_COLOR}brew upgrade failed; updated before failure: ${updated_text}${RESET}")
-    fi
-    run "brew cleanup --prune" brew_auto cleanup --prune=all
-  else
-    skip "brew" "not installed"
+do_brew_update() {
+  if ! have brew; then
+    skip "brew update" "Homebrew not installed"
+    return
   fi
+  run "brew update" brew_auto update --verbose
+}
+
+do_brew_upgrade() {
+  if ! have brew; then
+    skip "brew upgrade" "Homebrew not installed"
+    return
+  fi
+
+  local before_versions after_versions updated_text upgrade_status
+  if ((DRY_RUN)); then
+    run_no_summary "brew upgrade" brew_auto upgrade --formula --verbose
+    RESULTS+=("${YELLOW}➜${RESET} ${CURRENT_COLOR}brew upgrade${RESET} ${DIM}(dry-run)${RESET}")
+    return
+  fi
+
+  before_versions=$(brew_snapshot_versions)
+  run_no_summary "brew upgrade" brew_auto upgrade --formula --verbose
+  upgrade_status=$LAST_RUN_STATUS
+  after_versions=$(brew_snapshot_versions)
+  brew_collect_updated_packages "$before_versions" "$after_versions"
+  updated_text=$(brew_list_text ${BREW_UPDATED_PACKAGES[@]+"${BREW_UPDATED_PACKAGES[@]}"})
+  [[ -n "$updated_text" ]] || updated_text="none"
+  if ((upgrade_status == 0)); then
+    RESULTS+=("${GREEN}✓${RESET} ${CURRENT_COLOR}brew upgraded: ${updated_text}${RESET}")
+  else
+    RESULTS+=("${RED}✗${RESET} ${CURRENT_COLOR}brew upgrade failed; updated before failure: ${updated_text}${RESET}")
+  fi
+}
+
+do_brew_casks() {
+  if ! have brew; then
+    skip "brew casks" "Homebrew not installed"
+    return
+  fi
+  run "brew casks" brew_auto upgrade --cask --verbose
+}
+
+do_brew_cleanup() {
+  if ! have brew; then
+    skip "brew cleanup" "Homebrew not installed"
+    return
+  fi
+  run "brew cleanup --prune" brew_auto cleanup --prune=all
 }
 
 do_android() {

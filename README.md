@@ -14,7 +14,7 @@ chmod +x /usr/local/bin/manul
 Then run it from any directory:
 
 ```bash
-manul                 # run every step (except cleanup, skipped by default)
+manul                 # run all default steps
 manul --list          # list steps
 manul --only skills   # run selected steps
 manul cleanup         # run the destructive cache-cleanup step explicitly
@@ -58,6 +58,20 @@ installed can still be added, and packages already absent can still be removed
 from the managed list. The run summary groups newly installed packages and
 already-present packages into one line each; the Homebrew upgrade summary lists
 the packages whose installed versions actually changed.
+
+Homebrew maintenance is split into independently selectable steps:
+
+| Step | Default | Behavior |
+|---|---|---|
+| `brew-update` | yes | Refreshes Homebrew metadata. |
+| `brew-upgrade` | yes | Upgrades formulae separately from casks. |
+| `brew-casks` | opt-in | Upgrades casks in a separately selected step. |
+| `brew-cleanup` | opt-in | Runs the separate `brew cleanup --prune=all` operation. |
+
+Select any step positionally or through `--only`, and omit it through `--skip`
+or `skip_steps` in the user config. The deprecated explicit `brew` alias expands
+to `brew-update`, `brew-upgrade`, `brew-casks`, and `brew-cleanup` for positional,
+`--only`, and `--skip` use; it prints a migration warning.
 
 ## Development
 

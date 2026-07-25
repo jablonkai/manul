@@ -6,8 +6,8 @@ usage() {
 ${BOLD}Usage:${RESET} $(basename "$0") [options] [step-id ...]
 
 Runs dev-tool update steps in order. Without arguments every step runs
-except those in SKIP_STEPS (default: cleanup — it wipes dependency caches,
-run it explicitly with '$(basename "$0") cleanup' when you want it).
+except those in SKIP_STEPS (by default: brew-casks, brew-cleanup, and
+cleanup). Run an opt-in step explicitly when you want it.
 Failures in one step do not abort the rest.
 
 ${BOLD}Options:${RESET}
@@ -21,6 +21,8 @@ ${BOLD}Options:${RESET}
                         (may be passed multiple times; applied after --only)
 
 Positional arguments are treated as extra --only entries.
+The deprecated 'brew' alias selects brew-update, brew-upgrade, brew-casks,
+and brew-cleanup. Use the individual IDs for new scripts and configuration.
 
 ${BOLD}Subcommands:${RESET}
   init                  Install the full toolchain from scratch, then run a
@@ -68,9 +70,12 @@ ${BOLD}Examples:${RESET}
   # Run every step
   $(basename "$0")
 
-  # Only Homebrew + Flutter
-  $(basename "$0") brew flutter
-  $(basename "$0") --only brew,flutter
+  # Refresh Homebrew metadata, upgrade formulae, then update Flutter
+  $(basename "$0") brew-update brew-upgrade flutter
+  $(basename "$0") --only brew-update,brew-upgrade,flutter
+
+  # Opt in to Homebrew cask upgrades
+  $(basename "$0") brew-casks
 
   # Everything except the skills step and macOS check
   $(basename "$0") --skip skills,macos
@@ -114,8 +119,9 @@ write_user_config_template() {  # dest
 #enabled_groups = ["base", "kmp", "android", "flutter"]
 
 # Skip steps by default (--only <step> still runs them explicitly).
-# Built-in default is ["cleanup"]; assigning here replaces it:
-#skip_steps = ["macos", "cleanup"]
+# Built-in default is ["brew-casks", "brew-cleanup", "cleanup"];
+# assigning here replaces it:
+#skip_steps = ["brew-casks", "brew-cleanup", "macos", "cleanup"]
 
 # Add one-off skills outside any group ("gh:REPO|PATH" or "android:NAME"):
 #extra_skills = ["gh:owner/repo|skills/my-skill"]

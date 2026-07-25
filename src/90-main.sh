@@ -61,6 +61,36 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Expand the deprecated Homebrew compatibility alias before validation and
+# selection.
+BREW_ALIAS_STEPS=(brew-update brew-upgrade brew-casks brew-cleanup)
+BREW_ALIAS_USED=0
+EXPANDED_IDS=()
+expand_brew_alias() {
+  local item alias_step
+  EXPANDED_IDS=()
+  for item in "$@"; do
+    if [[ "$item" == "brew" ]]; then
+      BREW_ALIAS_USED=1
+      for alias_step in "${BREW_ALIAS_STEPS[@]}"; do
+        EXPANDED_IDS+=("$alias_step")
+      done
+    else
+      EXPANDED_IDS+=("$item")
+    fi
+  done
+}
+
+expand_brew_alias ${ONLY[@]+"${ONLY[@]}"}
+ONLY=(${EXPANDED_IDS[@]+"${EXPANDED_IDS[@]}"})
+expand_brew_alias ${SKIP_LIST[@]+"${SKIP_LIST[@]}"}
+SKIP_LIST=(${EXPANDED_IDS[@]+"${EXPANDED_IDS[@]}"})
+expand_brew_alias ${SKIP_STEPS[@]+"${SKIP_STEPS[@]}"}
+SKIP_STEPS=(${EXPANDED_IDS[@]+"${EXPANDED_IDS[@]}"})
+if ((BREW_ALIAS_USED)); then
+  echo "warning: 'brew' is deprecated; use brew-update, brew-upgrade, brew-casks, and brew-cleanup" >&2
+fi
+
 # Validate IDs against the step registry.
 valid_id() {
   local needle="$1" entry id

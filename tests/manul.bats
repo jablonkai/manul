@@ -19,10 +19,12 @@ setup() {
   # nounset discipline as production (issue #42). Re-assert it explicitly in
   # case sourcing details change.
   set -u
-  # add_csv and should_run are defined after the MANUL_LIB_ONLY guard (they
+  # add_csv, expand_brew_alias, and should_run are defined after the
+  # MANUL_LIB_ONLY guard (they
   # belong to arg parsing / the run phase), so sourcing doesn't load them.
   # Extract just those top-level definitions and eval them here.
   eval "$(sed -n '/^add_csv() {/,/^}/p' "$MANUL_ROOT/manul.sh")"
+  eval "$(sed -n '/^expand_brew_alias() {/,/^}/p' "$MANUL_ROOT/manul.sh")"
   eval "$(sed -n '/^should_run() {/,/^}/p' "$MANUL_ROOT/manul.sh")"
 }
 
@@ -253,6 +255,83 @@ EOF
   ! should_run brew
 }
 
+@test "default selection runs only normal Homebrew maintenance steps" {
+  ONLY=() SKIP_LIST=()
+  should_run brew-update
+  should_run brew-upgrade
+  ! should_run brew-casks
+  ! should_run brew-cleanup
+}
+
+@test "each Homebrew maintenance step can be selected independently" {
+  local id candidate
+  SKIP_LIST=()
+  SKIP_STEPS=(brew-casks brew-cleanup)
+  for id in brew-update brew-upgrade brew-casks brew-cleanup; do
+    ONLY=("$id")
+    for candidate in brew-update brew-upgrade brew-casks brew-cleanup; do
+      if [[ "$candidate" == "$id" ]]; then
+        should_run "$candidate"
+      else
+        ! should_run "$candidate"
+      fi
+    done
+  done
+}
+
+@test "legacy brew alias expands to four maintenance steps" {
+  BREW_ALIAS_STEPS=(brew-update brew-upgrade brew-casks brew-cleanup)
+  BREW_ALIAS_USED=0
+  expand_brew_alias brew
+  [ "$BREW_ALIAS_USED" -eq 1 ]
+  [ "${EXPANDED_IDS[*]}" = "brew-update brew-upgrade brew-casks brew-cleanup" ]
+}
+
+@test "legacy brew alias expansion preserves skip precedence" {
+  BREW_ALIAS_STEPS=(brew-update brew-upgrade brew-casks brew-cleanup)
+  BREW_ALIAS_USED=0
+  expand_brew_alias brew
+  ONLY=(${EXPANDED_IDS[@]+"${EXPANDED_IDS[@]}"})
+  expand_brew_alias brew
+  SKIP_LIST=(${EXPANDED_IDS[@]+"${EXPANDED_IDS[@]}"})
+  SKIP_STEPS=()
+  ! should_run brew-update
+  ! should_run brew-upgrade
+  ! should_run brew-casks
+  ! should_run brew-cleanup
+}
+
+@test "positional legacy brew alias runs all four compatibility steps" {
+  capture env MANUL_LIB_ONLY=0 NO_COLOR=1 MANUL_CONFIG_DIR="$MANUL_CONFIG_DIR" \
+    bash "$MANUL_ROOT/manul.sh" --dry-run brew
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"'brew' is deprecated"* ]]
+  [[ "$output" == *"Homebrew: refresh metadata"*"Homebrew: upgrade formulae"* ]]
+  [[ "$output" == *"Homebrew: upgrade casks"*"Homebrew: remove all cached downloads"* ]]
+}
+
+@test "--only legacy brew alias runs all four compatibility steps" {
+  capture env MANUL_LIB_ONLY=0 NO_COLOR=1 MANUL_CONFIG_DIR="$MANUL_CONFIG_DIR" \
+    bash "$MANUL_ROOT/manul.sh" --dry-run --only brew
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"'brew' is deprecated"* ]]
+  [[ "$output" == *"Homebrew: refresh metadata"*"Homebrew: upgrade formulae"* ]]
+  [[ "$output" == *"Homebrew: upgrade casks"*"Homebrew: remove all cached downloads"* ]]
+}
+
+@test "--skip legacy brew alias skips all four compatibility steps" {
+  capture env MANUL_LIB_ONLY=0 NO_COLOR=1 MANUL_CONFIG_DIR="$MANUL_CONFIG_DIR" \
+    bash "$MANUL_ROOT/manul.sh" --dry-run \
+      --only brew-update,brew-upgrade,brew-casks,brew-cleanup --skip brew
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"'brew' is deprecated"* ]]
+  [[ "$output" == *"no steps ran"* ]]
+  [[ "$output" != *"Homebrew: refresh metadata"* ]]
+  [[ "$output" != *"Homebrew: upgrade formulae"* ]]
+  [[ "$output" != *"Homebrew: upgrade casks"* ]]
+  [[ "$output" != *"Homebrew: remove all cached downloads"* ]]
+}
+
 # ---------- load_project_config ----------
 
 @test "load_project_config: TARGETS in conf replaces the default" {
@@ -363,6 +442,13 @@ EOF
     bash "$MANUL_ROOT/manul.sh" --list
   [ "$status" -eq 0 ]
   [[ "$output" == *"brew-install"*"Homebrew: install configured formulae and casks"* ]]
+}
+
+@test "--list exposes split Homebrew maintenance steps" {
+  capture env MANUL_LIB_ONLY=0 NO_COLOR=1 MANUL_CONFIG_DIR="$MANUL_CONFIG_DIR" \
+    bash "$MANUL_ROOT/manul.sh" --list
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"brew-update"*"brew-upgrade"*"brew-casks"*"brew-cleanup"* ]]
 }
 
 @test "NO_COLOR=1 suppresses ANSI escape sequences even on a tty" {
@@ -903,7 +989,15 @@ EOF
   grep -Fxq "install jq" "$log"
 }
 
-@test "do_brew summary lists packages whose versions changed" {
+@test "do_brew_cleanup is a separate prune-all operation" {
+  local log="$BATS_TEST_TMPDIR/brew-cleanup.log"
+  have() { return 0; }
+  brew() { printf '%s\n' "$*" >> "$log"; }
+  do_brew_cleanup >/dev/null
+  grep -Fxq "cleanup --prune=all" "$log"
+}
+
+@test "do_brew_upgrade summary lists formulae whose versions changed" {
   local snapshots="$BATS_TEST_TMPDIR/brew-snapshots"
   echo 0 > "$snapshots"
   brew() { return 0; }
@@ -913,16 +1007,16 @@ EOF
     n=$((n + 1))
     echo "$n" > "$snapshots"
     if ((n == 1)); then
-      printf 'formula|jq 1.0\ncask|docker 1.0\n'
+      printf 'formula|jq 1.0\n'
     else
-      printf 'formula|jq 1.1\ncask|docker 2.0\n'
+      printf 'formula|jq 1.1\n'
     fi
   }
   RESULTS=()
 
-  do_brew >/dev/null
+  do_brew_upgrade >/dev/null
 
-  [[ "${RESULTS[*]}" == *"brew upgraded: jq, docker"* ]]
+  [[ "${RESULTS[*]}" == *"brew upgraded: jq"* ]]
 }
 
 # ---------- brew config editing / subcommands ----------

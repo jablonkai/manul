@@ -261,7 +261,8 @@ do_brew_casks() {
     skip "brew casks" "Homebrew not installed"
     return
   fi
-  run "brew casks" brew_auto upgrade --cask --verbose
+  HOMEBREW_NO_INSTALL_CLEANUP=1 \
+    run "brew casks" brew upgrade --cask --yes --no-quit --verbose
 }
 
 do_brew_cleanup() {

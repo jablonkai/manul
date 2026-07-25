@@ -74,7 +74,7 @@ ${BOLD}Examples:${RESET}
   $(basename "$0") brew-update brew-upgrade flutter
   $(basename "$0") --only brew-update,brew-upgrade,flutter
 
-  # Opt in to Homebrew cask upgrades
+  # Opt in to safe Homebrew cask upgrades
   $(basename "$0") brew-casks
 
   # Everything except the skills step and macOS check

@@ -236,10 +236,8 @@ do_init() {
     ensure_brew_cask "$cmd" "$pkg"
   done
 
-  # 4a. User-managed Homebrew packages. Unlike the init-specific lists above,
-  # these use Homebrew package names directly and may contain formulae, casks,
-  # or fully-qualified tap names in one list.
-  if ((${#BREW_PACKAGES[@]})); then
+  # 4a. User-managed Homebrew taps, formulae, and casks.
+  if ((${#BREW_TAPS[@]} + ${#BREW_BREWS[@]} + ${#BREW_CASKS[@]} + ${#BREW_PACKAGES[@]})); then
     install_configured_brew_packages
   fi
 

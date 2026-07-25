@@ -109,11 +109,12 @@
 # Homebrew packages — tables must follow all top-level keys
 # ---------------------------------------------------------------------------
 
-# Formulae and casks kept installed by the normal `brew-install` step.
-# Homebrew resolves their type; installed packages are skipped and missing
-# packages are installed with `brew install`.
+# Taps, formulae, and casks kept installed by the normal `brew-install` step.
+# Taps are added first; installed entries are skipped.
 #[brew]
-#packages = ["jq", "ffmpeg", "visual-studio-code", "docker"]
+#taps = ["tw93/tap"]
+#brews = ["jq", "ffmpeg", "tw93/tap/mole"]
+#casks = ["visual-studio-code", "docker"]
 
 # ---------------------------------------------------------------------------
 # Skill group tables — keep these LAST (see note at the top)

@@ -184,3 +184,29 @@ video = [
   "gh:heygen-com/hyperframes|skills/waapi",
   "gh:heygen-com/hyperframes|skills/website-to-hyperframes",
 ]
+
+[brew]
+taps = [
+  "kilo-org/tap",
+  "nikolaeu/numi",
+  "rtk-ai/tap",
+  "tw93/tap",
+]
+brews = [
+  "gh",
+  "git",
+  "git-delta",
+  "googleworkspace-cli",
+  "herdr",
+  "kilo-org/tap/kilo",
+  "midnight-commander",
+  "nano",
+  "nikolaeu/numi/numi-cli",
+  "opencode",
+  "openjdk@17",
+  "scrcpy",
+  "swiftlint",
+  "tw93/tap/mole",
+  "rtk-ai/tap/rtk",
+]
+casks = []

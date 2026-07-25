@@ -61,8 +61,12 @@ SKIP_STEPS=(brew-casks brew-cleanup brew-doctor cleanup)
 # newer stable platform is needed.
 ANDROID_SDK_PACKAGES=(platform-tools emulator platforms/android-35 build-tools/35.0.0)
 
-# Homebrew formulae and casks kept installed by the normal `brew-install`
-# step. Homebrew resolves each name to the appropriate package type.
+# Homebrew taps, formulae, and casks kept installed by the normal
+# `brew-install` step. BREW_PACKAGES only holds entries loaded from the legacy
+# unified `packages` key until the config is next saved.
+BREW_TAPS=()
+BREW_BREWS=()
+BREW_CASKS=()
 BREW_PACKAGES=()
 
 # Where the Flutter SDK gets extracted (matches the existing machine layout).
@@ -199,10 +203,17 @@ _toml_apply() {  # file lineno section key kind value
       ;;
     brew)
       case "$key" in
-        packages) array_var=BREW_PACKAGES ;;
-        # Compatibility with the unreleased two-list config shape. The next
-        # `manul brew install/uninstall` rewrites it as one packages list.
-        formulas|casks) array_var=BREW_PACKAGES; append=1 ;;
+        taps) BREW_PACKAGES=(); array_var=BREW_TAPS ;;
+        brews|formulas) BREW_PACKAGES=(); array_var=BREW_BREWS ;;
+        casks) BREW_PACKAGES=(); array_var=BREW_CASKS ;;
+        # Compatibility with the former unified config shape. The next
+        # `manul brew install/uninstall` rewrites it into typed lists.
+        packages)
+          BREW_TAPS=()
+          BREW_BREWS=()
+          BREW_CASKS=()
+          array_var=BREW_PACKAGES
+          ;;
         *) _toml_err "$file" "$lineno" "unknown key '$key' in [brew]"; return 1 ;;
       esac
       ;;
@@ -245,7 +256,8 @@ _toml_apply() {  # file lineno section key kind value
 # MANUL_PIN_SHA256); scalars support a leading `~`. [skill_groups] entries
 # replace or define SKILL_GROUP_<name> (new names are auto-registered in
 # GROUP_IDS); [skill_groups_extra] entries append to a group instead. The
-# [brew] table configures packages kept installed by `brew-install`.
+# [brew] table configures taps, formulae, and casks kept installed by
+# `brew-install`.
 # shellcheck disable=SC2094  # $file is only read; its name goes into messages
 load_user_config_toml() {  # file
   local file="$1" lineno=0 section="" line key rhs body trailing

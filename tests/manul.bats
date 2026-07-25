@@ -261,15 +261,16 @@ EOF
   should_run brew-upgrade
   ! should_run brew-casks
   ! should_run brew-cleanup
+  ! should_run brew-doctor
 }
 
 @test "each Homebrew maintenance step can be selected independently" {
   local id candidate
   SKIP_LIST=()
-  SKIP_STEPS=(brew-casks brew-cleanup)
-  for id in brew-update brew-upgrade brew-casks brew-cleanup; do
+  SKIP_STEPS=(brew-casks brew-cleanup brew-doctor)
+  for id in brew-update brew-upgrade brew-casks brew-cleanup brew-doctor; do
     ONLY=("$id")
-    for candidate in brew-update brew-upgrade brew-casks brew-cleanup; do
+    for candidate in brew-update brew-upgrade brew-casks brew-cleanup brew-doctor; do
       if [[ "$candidate" == "$id" ]]; then
         should_run "$candidate"
       else
@@ -279,12 +280,13 @@ EOF
   done
 }
 
-@test "legacy brew alias expands to four maintenance steps" {
+@test "legacy brew alias expands to four maintenance steps but not doctor" {
   BREW_ALIAS_STEPS=(brew-update brew-upgrade brew-casks brew-cleanup)
   BREW_ALIAS_USED=0
   expand_brew_alias brew
   [ "$BREW_ALIAS_USED" -eq 1 ]
   [ "${EXPANDED_IDS[*]}" = "brew-update brew-upgrade brew-casks brew-cleanup" ]
+  [[ " ${EXPANDED_IDS[*]} " != *" brew-doctor "* ]]
 }
 
 @test "legacy brew alias expansion preserves skip precedence" {
@@ -308,6 +310,7 @@ EOF
   [[ "$output" == *"'brew' is deprecated"* ]]
   [[ "$output" == *"Homebrew: refresh metadata"*"Homebrew: upgrade formulae"* ]]
   [[ "$output" == *"Homebrew: upgrade casks"*"Homebrew: remove all cached downloads"* ]]
+  [[ "$output" != *"Homebrew: run diagnostic checks"* ]]
 }
 
 @test "--only legacy brew alias runs all four compatibility steps" {
@@ -317,6 +320,7 @@ EOF
   [[ "$output" == *"'brew' is deprecated"* ]]
   [[ "$output" == *"Homebrew: refresh metadata"*"Homebrew: upgrade formulae"* ]]
   [[ "$output" == *"Homebrew: upgrade casks"*"Homebrew: remove all cached downloads"* ]]
+  [[ "$output" != *"Homebrew: run diagnostic checks"* ]]
 }
 
 @test "--skip legacy brew alias skips all four compatibility steps" {
@@ -444,11 +448,11 @@ EOF
   [[ "$output" == *"brew-install"*"Homebrew: install configured formulae and casks"* ]]
 }
 
-@test "--list exposes split Homebrew maintenance steps" {
+@test "--list exposes split Homebrew maintenance and diagnostic steps" {
   capture env MANUL_LIB_ONLY=0 NO_COLOR=1 MANUL_CONFIG_DIR="$MANUL_CONFIG_DIR" \
     bash "$MANUL_ROOT/manul.sh" --list
   [ "$status" -eq 0 ]
-  [[ "$output" == *"brew-update"*"brew-upgrade"*"brew-casks"*"brew-cleanup"* ]]
+  [[ "$output" == *"brew-update"*"brew-upgrade"*"brew-casks"*"brew-cleanup"*"brew-doctor"* ]]
 }
 
 @test "NO_COLOR=1 suppresses ANSI escape sequences even on a tty" {
@@ -997,12 +1001,20 @@ EOF
   grep -Fxq "cleanup --prune=all" "$log"
 }
 
-@test "do_brew_update runs directly without injecting stdin" {
+@test "do_brew_update runs update before the outdated summary" {
   local log="$BATS_TEST_TMPDIR/brew-update.log"
   have() { return 0; }
   brew() { printf '%s\n' "$*" >> "$log"; }
   do_brew_update >/dev/null
-  [ "$(cat "$log")" = "update --verbose" ]
+  [ "$(sed -n '1p' "$log")" = "update --verbose" ]
+  [ "$(sed -n '2p' "$log")" = "outdated --verbose" ]
+}
+
+@test "do_brew_update reports missing Homebrew without running commands" {
+  have() { return 1; }
+  capture do_brew_update
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"brew update — Homebrew not installed"* ]]
 }
 
 @test "do_brew_upgrade uses formula-only confirmation and suppresses cleanup" {
@@ -1049,6 +1061,14 @@ EOF
   capture do_brew_casks
   [ "$status" -eq 0 ]
   [[ "$output" == *"brew casks — Homebrew not installed"* ]]
+}
+
+@test "do_brew_doctor runs only the diagnostic command when selected" {
+  local log="$BATS_TEST_TMPDIR/brew-doctor.log"
+  have() { return 0; }
+  brew() { printf '%s\n' "$*" >> "$log"; }
+  do_brew_doctor >/dev/null
+  [ "$(cat "$log")" = "doctor" ]
 }
 
 @test "do_brew_upgrade summary lists formulae whose versions changed" {

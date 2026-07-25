@@ -62,7 +62,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 # Expand the deprecated Homebrew compatibility alias before validation and
-# selection.
+# selection. The alias deliberately excludes brew-doctor: diagnostics remain a
+# separate explicit choice.
 BREW_ALIAS_STEPS=(brew-update brew-upgrade brew-casks brew-cleanup)
 BREW_ALIAS_USED=0
 EXPANDED_IDS=()

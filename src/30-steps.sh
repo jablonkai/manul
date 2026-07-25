@@ -223,6 +223,7 @@ do_brew_update() {
     return
   fi
   run "brew update" brew update --verbose
+  run "brew outdated" brew outdated --verbose
 }
 
 do_brew_upgrade() {
@@ -269,6 +270,14 @@ do_brew_cleanup() {
     return
   fi
   run "brew cleanup --prune" brew cleanup --prune=all
+}
+
+do_brew_doctor() {
+  if ! have brew; then
+    skip "brew doctor" "Homebrew not installed"
+    return
+  fi
+  run "brew doctor" brew doctor
 }
 
 do_android() {

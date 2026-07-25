@@ -6,8 +6,8 @@ usage() {
 ${BOLD}Usage:${RESET} $(basename "$0") [options] [step-id ...]
 
 Runs dev-tool update steps in order. Without arguments every step runs
-except those in SKIP_STEPS (by default: brew-casks, brew-cleanup, and
-cleanup). Run an opt-in step explicitly when you want it.
+except those in SKIP_STEPS (by default: brew-casks, brew-cleanup,
+brew-doctor, and cleanup). Run an opt-in step explicitly when you want it.
 Failures in one step do not abort the rest.
 
 ${BOLD}Options:${RESET}
@@ -77,6 +77,9 @@ ${BOLD}Examples:${RESET}
   # Opt in to safe Homebrew cask upgrades
   $(basename "$0") brew-casks
 
+  # Run Homebrew diagnostics separately
+  $(basename "$0") brew-doctor
+
   # Everything except the skills step and macOS check
   $(basename "$0") --skip skills,macos
 
@@ -119,9 +122,9 @@ write_user_config_template() {  # dest
 #enabled_groups = ["base", "kmp", "android", "flutter"]
 
 # Skip steps by default (--only <step> still runs them explicitly).
-# Built-in default is ["brew-casks", "brew-cleanup", "cleanup"];
+# Built-in default is ["brew-casks", "brew-cleanup", "brew-doctor", "cleanup"];
 # assigning here replaces it:
-#skip_steps = ["brew-casks", "brew-cleanup", "macos", "cleanup"]
+#skip_steps = ["brew-casks", "brew-cleanup", "brew-doctor", "macos", "cleanup"]
 
 # Add one-off skills outside any group ("gh:REPO|PATH" or "android:NAME"):
 #extra_skills = ["gh:owner/repo|skills/my-skill"]

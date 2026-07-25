@@ -65,7 +65,7 @@ Homebrew maintenance is split into independently selectable steps:
 |---|---|---|
 | `brew-update` | yes | Refreshes Homebrew metadata. |
 | `brew-upgrade` | yes | Upgrades formulae separately from casks. |
-| `brew-casks` | opt-in | Upgrades casks in a separately selected step. |
+| `brew-casks` | opt-in | Upgrades ordinary outdated casks without greedy matching or automatically quitting running apps, and suppresses implicit cleanup. |
 | `brew-cleanup` | opt-in | Runs the separate `brew cleanup --prune=all` operation. |
 
 Select any step positionally or through `--only`, and omit it through `--skip`

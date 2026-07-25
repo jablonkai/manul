@@ -997,6 +997,27 @@ EOF
   grep -Fxq "cleanup --prune=all" "$log"
 }
 
+@test "do_brew_casks uses safe non-greedy flags and suppresses cleanup" {
+  local log="$BATS_TEST_TMPDIR/brew-casks.log"
+  have() { return 0; }
+  brew() {
+    printf '%s|cleanup=%s\n' "$*" "${HOMEBREW_NO_INSTALL_CLEANUP:-}" >> "$log"
+    return 0
+  }
+
+  do_brew_casks >/dev/null
+
+  grep -Fxq "upgrade --cask --yes --no-quit --verbose|cleanup=1" "$log"
+  ! grep -q -- '--greedy' "$log"
+}
+
+@test "do_brew_casks reports missing Homebrew" {
+  have() { return 1; }
+  capture do_brew_casks
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"brew casks — Homebrew not installed"* ]]
+}
+
 @test "do_brew_upgrade summary lists formulae whose versions changed" {
   local snapshots="$BATS_TEST_TMPDIR/brew-snapshots"
   echo 0 > "$snapshots"

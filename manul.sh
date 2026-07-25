@@ -877,7 +877,8 @@ do_brew_casks() {
     skip "brew casks" "Homebrew not installed"
     return
   fi
-  run "brew casks" brew_auto upgrade --cask --verbose
+  HOMEBREW_NO_INSTALL_CLEANUP=1 \
+    run "brew casks" brew upgrade --cask --yes --no-quit --verbose
 }
 
 do_brew_cleanup() {
@@ -1780,7 +1781,7 @@ ${BOLD}Examples:${RESET}
   $(basename "$0") brew-update brew-upgrade flutter
   $(basename "$0") --only brew-update,brew-upgrade,flutter
 
-  # Opt in to Homebrew cask upgrades
+  # Opt in to safe Homebrew cask upgrades
   $(basename "$0") brew-casks
 
   # Everything except the skills step and macOS check

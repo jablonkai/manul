@@ -61,8 +61,8 @@ EXTRA_SKILLS=()
 # ---------- step parameters ----------
 # Step ids skipped by default. A step explicitly requested via --only or as a
 # positional argument still runs. Homebrew cask upgrades, Homebrew cleanup,
-# and the general cache cleanup are opt-in.
-SKIP_STEPS=(brew-casks brew-cleanup cleanup)
+# Homebrew diagnostics, and the general cache cleanup are opt-in.
+SKIP_STEPS=(brew-casks brew-cleanup brew-doctor cleanup)
 
 # Android SDK packages `manul init` installs. Bump the API level here when a
 # newer stable platform is needed.
@@ -496,10 +496,11 @@ fi
 STEPS=(
   "self|C_INIT|manul: self-update from ${MANUL_REPO}"
   "brew-install|C_HOMEBREW|Homebrew: install configured formulae and casks"
-  "brew-update|C_HOMEBREW|Homebrew: refresh metadata"
+  "brew-update|C_HOMEBREW|Homebrew: refresh metadata and show outdated packages"
   "brew-upgrade|C_HOMEBREW|Homebrew: upgrade formulae"
   "brew-casks|C_HOMEBREW|Homebrew: upgrade casks"
   "brew-cleanup|C_HOMEBREW|Homebrew: remove all cached downloads"
+  "brew-doctor|C_HOMEBREW|Homebrew: run diagnostic checks"
   "android|C_ANDROID|Android: CLI update + SDK packages update"
   "android-skills|C_ANDROID|Android skills: install/update via skills.sh"
   "flutter|C_FLUTTER|Flutter: upgrade"
@@ -839,6 +840,7 @@ do_brew_update() {
     return
   fi
   run "brew update" brew update --verbose
+  run "brew outdated" brew outdated --verbose
 }
 
 do_brew_upgrade() {
@@ -885,6 +887,14 @@ do_brew_cleanup() {
     return
   fi
   run "brew cleanup --prune" brew cleanup --prune=all
+}
+
+do_brew_doctor() {
+  if ! have brew; then
+    skip "brew doctor" "Homebrew not installed"
+    return
+  fi
+  run "brew doctor" brew doctor
 }
 
 do_android() {
@@ -1711,8 +1721,8 @@ usage() {
 ${BOLD}Usage:${RESET} $(basename "$0") [options] [step-id ...]
 
 Runs dev-tool update steps in order. Without arguments every step runs
-except those in SKIP_STEPS (by default: brew-casks, brew-cleanup, and
-cleanup). Run an opt-in step explicitly when you want it.
+except those in SKIP_STEPS (by default: brew-casks, brew-cleanup,
+brew-doctor, and cleanup). Run an opt-in step explicitly when you want it.
 Failures in one step do not abort the rest.
 
 ${BOLD}Options:${RESET}
@@ -1782,6 +1792,9 @@ ${BOLD}Examples:${RESET}
   # Opt in to safe Homebrew cask upgrades
   $(basename "$0") brew-casks
 
+  # Run Homebrew diagnostics separately
+  $(basename "$0") brew-doctor
+
   # Everything except the skills step and macOS check
   $(basename "$0") --skip skills,macos
 
@@ -1824,9 +1837,9 @@ write_user_config_template() {  # dest
 #enabled_groups = ["base", "kmp", "android", "flutter"]
 
 # Skip steps by default (--only <step> still runs them explicitly).
-# Built-in default is ["brew-casks", "brew-cleanup", "cleanup"];
+# Built-in default is ["brew-casks", "brew-cleanup", "brew-doctor", "cleanup"];
 # assigning here replaces it:
-#skip_steps = ["brew-casks", "brew-cleanup", "macos", "cleanup"]
+#skip_steps = ["brew-casks", "brew-cleanup", "brew-doctor", "macos", "cleanup"]
 
 # Add one-off skills outside any group ("gh:REPO|PATH" or "android:NAME"):
 #extra_skills = ["gh:owner/repo|skills/my-skill"]
@@ -2178,7 +2191,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 # Expand the deprecated Homebrew compatibility alias before validation and
-# selection.
+# selection. The alias deliberately excludes brew-doctor: diagnostics remain a
+# separate explicit choice.
 BREW_ALIAS_STEPS=(brew-update brew-upgrade brew-casks brew-cleanup)
 BREW_ALIAS_USED=0
 EXPANDED_IDS=()

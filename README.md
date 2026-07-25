@@ -63,15 +63,17 @@ Homebrew maintenance is split into independently selectable steps:
 
 | Step | Default | Behavior |
 |---|---|---|
-| `brew-update` | yes | Refreshes Homebrew metadata. |
+| `brew-update` | yes | Runs `brew update --verbose`, then displays `brew outdated --verbose`. |
 | `brew-upgrade` | yes | Upgrades formulae with targeted confirmation and suppresses implicit cleanup. Pinned formulae keep Homebrew's normal behavior. |
 | `brew-casks` | opt-in | Upgrades ordinary outdated casks without greedy matching or automatically quitting running apps, and suppresses implicit cleanup. |
 | `brew-cleanup` | opt-in | Runs the separate `brew cleanup --prune=all` operation. |
+| `brew-doctor` | opt-in | Runs `brew doctor` as a diagnostic step. Homebrew describes its warnings as guidance; they do not affect ordinary update or upgrade steps. |
 
 Select any step positionally or through `--only`, and omit it through `--skip`
 or `skip_steps` in the user config. The deprecated explicit `brew` alias expands
 to `brew-update`, `brew-upgrade`, `brew-casks`, and `brew-cleanup` for positional,
-`--only`, and `--skip` use; it prints a migration warning.
+`--only`, and `--skip` use; it prints a migration warning. It does not include
+`brew-doctor`.
 
 ## Development
 

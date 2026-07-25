@@ -54,8 +54,8 @@ EXTRA_SKILLS=()
 # ---------- step parameters ----------
 # Step ids skipped by default. A step explicitly requested via --only or as a
 # positional argument still runs. Homebrew cask upgrades, Homebrew cleanup,
-# and the general cache cleanup are opt-in.
-SKIP_STEPS=(brew-casks brew-cleanup cleanup)
+# Homebrew diagnostics, and the general cache cleanup are opt-in.
+SKIP_STEPS=(brew-casks brew-cleanup brew-doctor cleanup)
 
 # Android SDK packages `manul init` installs. Bump the API level here when a
 # newer stable platform is needed.

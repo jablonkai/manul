@@ -116,20 +116,33 @@ install_configured_brew_packages() {
     skip "brew install" "Homebrew not installed"
     return
   fi
-  if ((${#BREW_PACKAGES[@]} == 0)); then
+  if ((${#BREW_TAPS[@]} + ${#BREW_BREWS[@]} + ${#BREW_CASKS[@]} + ${#BREW_PACKAGES[@]} == 0)); then
     skip "brew install" "no packages configured"
     return
   fi
 
-  local package installed_text existing_text failed_text would_text
+  local kind package kind_package installed_text existing_text failed_text would_text
   local installed=() existing=() failed_packages=() would_install=()
   BREW_PACKAGES_CHECKED=1
-  for package in ${BREW_PACKAGES[@]+"${BREW_PACKAGES[@]}"}; do
-    if brew_package_installed "$package"; then
-      skip "brew package $package" "already installed" "no_summary"
+  local configured=()
+  for package in ${BREW_TAPS[@]+"${BREW_TAPS[@]}"}; do configured+=("tap|$package"); done
+  for package in ${BREW_BREWS[@]+"${BREW_BREWS[@]}"}; do configured+=("brew|$package"); done
+  for package in ${BREW_CASKS[@]+"${BREW_CASKS[@]}"}; do configured+=("cask|$package"); done
+  for package in ${BREW_PACKAGES[@]+"${BREW_PACKAGES[@]}"}; do configured+=("package|$package"); done
+
+  for kind_package in ${configured[@]+"${configured[@]}"}; do
+    kind="${kind_package%%|*}"
+    package="${kind_package#*|}"
+    if brew_configured_item_installed "$kind" "$package"; then
+      skip "brew $kind $package" "already installed" "no_summary"
       existing+=("$package")
     else
-      run_no_summary "brew install $package" brew install "$package"
+      case "$kind" in
+        tap)  run_no_summary "brew tap $package" brew tap "$package" ;;
+        brew) run_no_summary "brew install --formula $package" brew install --formula "$package" ;;
+        cask) run_no_summary "brew install --cask $package" brew install --cask "$package" ;;
+        *)    run_no_summary "brew install $package" brew install "$package" ;;
+      esac
       if ((DRY_RUN)); then
         would_install+=("$package")
       elif ((LAST_RUN_STATUS == 0)); then
@@ -174,6 +187,15 @@ do_brew_install() {
 brew_package_installed() {  # package
   brew list --formula "$1" >/dev/null 2>&1 \
     || brew list --cask "$1" >/dev/null 2>&1
+}
+
+brew_configured_item_installed() {  # kind name
+  case "$1" in
+    tap)  brew tap | grep -Fxq -- "$2" ;;
+    brew) brew list --formula "$2" >/dev/null 2>&1 ;;
+    cask) brew list --cask "$2" >/dev/null 2>&1 ;;
+    *)    brew_package_installed "$2" ;;
+  esac
 }
 
 brew_list_text() {  # item...

@@ -39,7 +39,7 @@ fi
 # Each ID maps to a function named do_<id> (hyphens → underscores).
 STEPS=(
   "self|C_INIT|manul: self-update from ${MANUL_REPO}"
-  "brew-install|C_HOMEBREW|Homebrew: install configured formulae and casks"
+  "brew-install|C_HOMEBREW|Homebrew: install configured taps, formulae, and casks"
   "brew-update|C_HOMEBREW|Homebrew: refresh metadata and show outdated packages"
   "brew-upgrade|C_HOMEBREW|Homebrew: upgrade formulae"
   "brew-casks|C_HOMEBREW|Homebrew: upgrade casks"

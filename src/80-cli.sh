@@ -28,7 +28,8 @@ ${BOLD}Subcommands:${RESET}
   init                  Install the full toolchain from scratch, then run a
                         normal update. Installs (idempotently): Xcode Command
                         Line Tools, Homebrew, git, the INIT_BREW_FORMULAS and
-                        INIT_BREW_CASKS package lists plus [brew].packages
+                        INIT_BREW_CASKS package lists plus the taps, brews,
+                        and casks configured in [brew]
                         (node, pipx, uv, gh, mo, the agent CLIs, rtk), wires
                         rtk hooks (RTK_AGENTS),
                         Android CLI + 'android init' + Android SDK
@@ -45,7 +46,8 @@ ${BOLD}Subcommands:${RESET}
   project refresh [PATH]
                         Refresh one project's skills (defaults to the project
                         containing the current directory)
-  brew install PACKAGE  Install a formula or cask and add it to [brew].packages
+  brew install PACKAGE  Install a formula or cask and add it to the typed
+                        [brew] list
   brew uninstall PACKAGE
                         Uninstall a formula or cask and remove it from the config
   config                Create the user config from a template if missing, then
@@ -133,9 +135,11 @@ write_user_config_template() {  # dest
 # labels: android, gen-ai, sdkman, flutter:
 #pin_sha256 = ["sdkman|<sha256>", "flutter|<sha256>"]
 
-# Keep these Homebrew packages installed during the normal brew-install step:
+# Keep these Homebrew taps, formulae, and casks installed:
 #[brew]
-#packages = ["jq", "ffmpeg", "visual-studio-code", "docker"]
+#taps = ["tw93/tap"]
+#brews = ["jq", "ffmpeg", "tw93/tap/mole"]
+#casks = ["visual-studio-code", "docker"]
 
 # Override a built-in group, or define a custom one (new group names are
 # registered automatically, so --help lists them):
@@ -184,18 +188,57 @@ valid_brew_package() {  # package
   [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9@+._/-]*$ ]]
 }
 
-print_brew_packages() {
-  local package
-  echo "packages = ["
-  for package in ${BREW_PACKAGES[@]+"${BREW_PACKAGES[@]}"}; do
-    printf '  "%s",\n' "$package"
+print_brew_list() {  # key item...
+  local key="$1" item
+  shift
+  printf '%s = [\n' "$key"
+  for item in "$@"; do
+    printf '  "%s",\n' "$item"
   done
   echo "]"
 }
 
-# Atomically relocates [brew] to the end and rewrites its package list. Keeping
+brew_config_has() {  # package
+  local item
+  for item in \
+    ${BREW_BREWS[@]+"${BREW_BREWS[@]}"} \
+    ${BREW_CASKS[@]+"${BREW_CASKS[@]}"} \
+    ${BREW_PACKAGES[@]+"${BREW_PACKAGES[@]}"}; do
+    [[ "$item" == "$1" ]] && return 0
+  done
+  return 1
+}
+
+brew_config_add_typed() {  # brew|cask package
+  local kind="$1" package="$2"
+  brew_config_has "$package" && return 1
+  if [[ "$kind" == "cask" ]]; then
+    BREW_CASKS+=("$package")
+  else
+    BREW_BREWS+=("$package")
+  fi
+  return 0
+}
+
+# Classify entries from the former unified `packages` key before writing the
+# new typed shape. Installed casks are detectable; every other legacy entry is
+# conservatively treated as a formula.
+normalize_legacy_brew_packages() {
+  local package legacy=()
+  legacy=(${BREW_PACKAGES[@]+"${BREW_PACKAGES[@]}"})
+  BREW_PACKAGES=()
+  for package in ${legacy[@]+"${legacy[@]}"}; do
+    if brew list --cask "$package" >/dev/null 2>&1; then
+      brew_config_add_typed cask "$package" || true
+    else
+      brew_config_add_typed brew "$package" || true
+    fi
+  done
+}
+
+# Atomically relocates [brew] to the end and rewrites its typed lists. Keeping
 # the table last prevents later root keys from accidentally becoming brew keys.
-# Legacy formulas/casks keys are removed when encountered.
+# The former unified packages key and formulas alias are removed.
 save_brew_packages() {
   mkdir -p "$MANUL_CONFIG_DIR"
   if [[ ! -f "$USER_CONFIG" ]]; then
@@ -204,8 +247,9 @@ save_brew_packages() {
 
   local tmp line section="" in_brew=0 skipping=0 key rhs
   local re_section='^[[:space:]]*\[([A-Za-z0-9_-]+)\][[:space:]]*$'
-  local re_brew_key='^[[:space:]]*(packages|formulas|casks)[[:space:]]*=[[:space:]]*(.*)$'
+  local re_brew_key='^[[:space:]]*(packages|taps|brews|formulas|casks)[[:space:]]*=[[:space:]]*(.*)$'
   local re_any_key='^[[:space:]]*([A-Za-z0-9_-]+)[[:space:]]*='
+  normalize_legacy_brew_packages
   tmp=$(mktemp "$MANUL_CONFIG_DIR/config.toml.tmp.XXXXXX") || return 1
 
   while IFS= read -r line || [[ -n "$line" ]]; do
@@ -237,31 +281,48 @@ save_brew_packages() {
     printf '%s\n' "$line" >> "$tmp"
   done < "$USER_CONFIG"
 
-  printf '\n[brew]\n' >> "$tmp"
-  print_brew_packages >> "$tmp"
+  {
+    printf '\n[brew]\n'
+    print_brew_list taps ${BREW_TAPS[@]+"${BREW_TAPS[@]}"}
+    print_brew_list brews ${BREW_BREWS[@]+"${BREW_BREWS[@]}"}
+    print_brew_list casks ${BREW_CASKS[@]+"${BREW_CASKS[@]}"}
+  } >> "$tmp"
   mv "$tmp" "$USER_CONFIG"
 }
 
 brew_config_add() {  # package
-  local package
-  for package in ${BREW_PACKAGES[@]+"${BREW_PACKAGES[@]}"}; do
-    [[ "$package" == "$1" ]] && return 1
-  done
-  BREW_PACKAGES+=("$1")
-  return 0
+  local kind=brew
+  brew list --cask "$1" >/dev/null 2>&1 && kind=cask
+  brew_config_add_typed "$kind" "$1"
 }
 
 brew_config_remove() {  # package
   local package found=0
-  local kept=()
+  local kept_brews=() kept_casks=() kept_packages=()
+  for package in ${BREW_BREWS[@]+"${BREW_BREWS[@]}"}; do
+    if [[ "$package" == "$1" ]]; then
+      found=1
+    else
+      kept_brews+=("$package")
+    fi
+  done
+  for package in ${BREW_CASKS[@]+"${BREW_CASKS[@]}"}; do
+    if [[ "$package" == "$1" ]]; then
+      found=1
+    else
+      kept_casks+=("$package")
+    fi
+  done
   for package in ${BREW_PACKAGES[@]+"${BREW_PACKAGES[@]}"}; do
     if [[ "$package" == "$1" ]]; then
       found=1
     else
-      kept+=("$package")
+      kept_packages+=("$package")
     fi
   done
-  BREW_PACKAGES=(${kept[@]+"${kept[@]}"})
+  BREW_BREWS=(${kept_brews[@]+"${kept_brews[@]}"})
+  BREW_CASKS=(${kept_casks[@]+"${kept_casks[@]}"})
+  BREW_PACKAGES=(${kept_packages[@]+"${kept_packages[@]}"})
   ((found))
 }
 

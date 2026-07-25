@@ -27,25 +27,28 @@ The `claude-md` and `agents` steps sync the global Claude instruction file (`~/.
 `manul` ships with embedded defaults and layers configuration on top of them (in order of increasing precedence):
 
 1. **Embedded defaults** in the script — the full skill catalog, step parameters, and init package lists.
-2. **User config** at `~/.config/manul/config.toml` — TOML keys override the defaults (`skill_targets`, `enabled_groups`, `skip_steps`, …; `[brew]` lists formulae and casks to keep installed; `[skill_groups]` replaces or defines a group, `[skill_groups_extra]` extends one). Parsed by a built-in bash 3.2 parser supporting strings, string arrays, and comments. Create and open it with `manul config`; a legacy `config.sh` is no longer loaded (manul warns until it is migrated). A fully commented example covering every key is in [`config.example.toml`](config.example.toml).
+2. **User config** at `~/.config/manul/config.toml` — TOML keys override the defaults (`skill_targets`, `enabled_groups`, `skip_steps`, …; `[brew]` separately lists taps, formulae, and casks to keep installed; `[skill_groups]` replaces or defines a group, `[skill_groups_extra]` extends one). Parsed by a built-in bash 3.2 parser supporting strings, string arrays, and comments. Create and open it with `manul config`; a legacy `config.sh` is no longer loaded (manul warns until it is migrated). A fully commented example covering every key is in [`config.example.toml`](config.example.toml).
 3. **Project config** `.manul.conf` in a project root — see per-project skills below.
 4. **CLI flags** (`--only`/`--skip`) — highest precedence; an explicitly requested step runs even if `SKIP_STEPS` disables it.
 
 The script must stay **bash 3.2 compatible** — `manul init` runs on a fresh Mac before Homebrew installs a newer bash.
 
-The default `brew-install` step keeps explicitly configured Homebrew packages
-installed without relying on similarly named commands in `PATH`:
+The default `brew-install` step keeps explicitly configured Homebrew taps,
+formulae, and casks installed without relying on similarly named commands in
+`PATH`:
 
 ```toml
 [brew]
-packages = ["jq", "ffmpeg", "visual-studio-code", "docker"]
+taps = ["tw93/tap"]
+brews = ["jq", "ffmpeg", "tw93/tap/mole"]
+casks = ["visual-studio-code", "docker"]
 ```
 
-It checks each entry as both a formula and a cask, lets Homebrew resolve the
-type when installing, and only installs missing packages. Use
-`manul --only brew-install` to run just this check, or `--skip brew-install`
-to omit it from a normal run. The same list can be managed without manually
-editing TOML:
+It installs taps first, then uses the explicit `--formula` or `--cask` type,
+and only installs missing entries. Use `manul --only brew-install` to run just
+this check, or `--skip brew-install` to omit it from a normal run. Formulae and
+casks can also be managed without manually editing TOML; `manul` detects the
+installed package type when it saves the config:
 
 ```bash
 manul brew install jq
@@ -55,8 +58,10 @@ manul brew uninstall jq
 
 A failed Homebrew command never changes the config. Packages that are already
 installed can still be added, and packages already absent can still be removed
-from the managed list. The run summary groups newly installed packages and
-already-present packages into one line each; the Homebrew upgrade summary lists
+from the managed lists. The former `[brew].packages` key remains readable for
+migration and is rewritten into typed lists the next time a brew subcommand
+saves the config. The run summary groups newly installed entries and
+already-present entries into one line each; the Homebrew upgrade summary lists
 the packages whose installed versions actually changed.
 
 Homebrew maintenance is split into independently selectable steps:
@@ -140,7 +145,7 @@ On a fresh machine, run the `init` bootstrap subcommand to install the whole too
 manul init
 ```
 
-It idempotently installs the Xcode Command Line Tools, Homebrew, git, the configured init formulas and casks (node, pipx, uv, `gh`, `mo`, the agent CLIs — `claude`, `copilot`, `codex`, `agy`, `cursor`, `opencode`, `kilo`, `kiro` — and `rtk`, whose hooks it wires into the agents), plus every package listed in `[brew].packages`. It also installs the Android CLI (plus `android init` and the configured Android SDK packages), `gen-ai`, `ctx7`, `playwright-cli`, `markitdown`, Flutter (manual install), and SDKMAN. The trailing `sdk` step then installs and warms up the Kotlin toolchain via SDKMAN's `kotlintoolchain` candidate. Tools already present are skipped, so re-running `init` on a provisioned machine is safe. At the end it prints a reminder listing the tools that still need an interactive login (the installers don't sign you in).
+It idempotently installs the Xcode Command Line Tools, Homebrew, git, the configured init formulas and casks (node, pipx, uv, `gh`, `mo`, the agent CLIs — `claude`, `copilot`, `codex`, `agy`, `cursor`, `opencode`, `kilo`, `kiro` — and `rtk`, whose hooks it wires into the agents), plus every tap, formula, and cask listed in `[brew]`. It also installs the Android CLI (plus `android init` and the configured Android SDK packages), `gen-ai`, `ctx7`, `playwright-cli`, `markitdown`, Flutter (manual install), and SDKMAN. The trailing `sdk` step then installs and warms up the Kotlin toolchain via SDKMAN's `kotlintoolchain` candidate. Tools already present are skipped, so re-running `init` on a provisioned machine is safe. At the end it prints a reminder listing the tools that still need an interactive login (the installers don't sign you in).
 
 ## Security notes
 

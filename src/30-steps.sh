@@ -217,16 +217,12 @@ brew_collect_updated_packages() {  # before-snapshot after-snapshot
   done <<< "$after"
 }
 
-brew_auto() {
-  yes 2>/dev/null | brew "$@"
-}
-
 do_brew_update() {
   if ! have brew; then
     skip "brew update" "Homebrew not installed"
     return
   fi
-  run "brew update" brew_auto update --verbose
+  run "brew update" brew update --verbose
 }
 
 do_brew_upgrade() {
@@ -237,13 +233,15 @@ do_brew_upgrade() {
 
   local before_versions after_versions updated_text upgrade_status
   if ((DRY_RUN)); then
-    run_no_summary "brew upgrade" brew_auto upgrade --formula --verbose
+    HOMEBREW_NO_INSTALL_CLEANUP=1 \
+      run_no_summary "brew upgrade" brew upgrade --formula --yes --verbose
     RESULTS+=("${YELLOW}➜${RESET} ${CURRENT_COLOR}brew upgrade${RESET} ${DIM}(dry-run)${RESET}")
     return
   fi
 
   before_versions=$(brew_snapshot_versions)
-  run_no_summary "brew upgrade" brew_auto upgrade --formula --verbose
+  HOMEBREW_NO_INSTALL_CLEANUP=1 \
+    run_no_summary "brew upgrade" brew upgrade --formula --yes --verbose
   upgrade_status=$LAST_RUN_STATUS
   after_versions=$(brew_snapshot_versions)
   brew_collect_updated_packages "$before_versions" "$after_versions"
@@ -270,7 +268,7 @@ do_brew_cleanup() {
     skip "brew cleanup" "Homebrew not installed"
     return
   fi
-  run "brew cleanup --prune" brew_auto cleanup --prune=all
+  run "brew cleanup --prune" brew cleanup --prune=all
 }
 
 do_android() {

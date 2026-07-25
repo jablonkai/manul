@@ -42,8 +42,8 @@
 # ---------------------------------------------------------------------------
 
 # Steps skipped by default; an explicit `manul <step>` or --only <step>
-# still runs them. Built-in default is ["cleanup"] (it wipes caches).
-#skip_steps = ["macos", "cleanup"]
+# still runs them. Built-in default is ["brew-casks", "brew-cleanup", "cleanup"].
+#skip_steps = ["brew-casks", "brew-cleanup", "macos", "cleanup"]
 
 # ---------------------------------------------------------------------------
 # Sync sources (agents + global CLAUDE.md steps)

@@ -60,10 +60,9 @@ EXTRA_SKILLS=()
 
 # ---------- step parameters ----------
 # Step ids skipped by default. A step explicitly requested via --only or as a
-# positional argument still runs. The cleanup step is destructive (wipes
-# Maven/Gradle/CocoaPods/SwiftPM caches and ~/Library/Caches), so it is
-# opt-in: run it via `manul cleanup` or `manul --only cleanup`.
-SKIP_STEPS=(cleanup)
+# positional argument still runs. Homebrew cask upgrades, Homebrew cleanup,
+# and the general cache cleanup are opt-in.
+SKIP_STEPS=(brew-casks brew-cleanup cleanup)
 
 # Android SDK packages `manul init` installs. Bump the API level here when a
 # newer stable platform is needed.
@@ -497,7 +496,10 @@ fi
 STEPS=(
   "self|C_INIT|manul: self-update from ${MANUL_REPO}"
   "brew-install|C_HOMEBREW|Homebrew: install configured formulae and casks"
-  "brew|C_HOMEBREW|Homebrew: update + upgrade + cleanup"
+  "brew-update|C_HOMEBREW|Homebrew: refresh metadata"
+  "brew-upgrade|C_HOMEBREW|Homebrew: upgrade formulae"
+  "brew-casks|C_HOMEBREW|Homebrew: upgrade casks"
+  "brew-cleanup|C_HOMEBREW|Homebrew: remove all cached downloads"
   "android|C_ANDROID|Android: CLI update + SDK packages update"
   "android-skills|C_ANDROID|Android skills: install/update via skills.sh"
   "flutter|C_FLUTTER|Flutter: upgrade"
@@ -831,35 +833,59 @@ brew_collect_updated_packages() {  # before-snapshot after-snapshot
   done <<< "$after"
 }
 
-do_brew() {
-  if have brew; then
-    # Newer Homebrew prompts for confirmation before some upgrades (e.g. casks).
-    # Feed `yes` on stdin so any such prompt is auto-accepted and the step runs
-    # unattended. Mirrors the sdk_auto pattern in do_sdk. brew reads password /
-    # sudo prompts from the tty, not stdin, so this only answers y/N questions.
-    brew_auto() { yes 2>/dev/null | brew "$@"; }
+brew_auto() {
+  yes 2>/dev/null | brew "$@"
+}
 
-    local before_versions after_versions updated_text upgrade_status
-    # --verbose so fetched taps / up-to-date lines are always visible.
-    run "brew update"  brew_auto update --verbose
-    before_versions=$(brew_snapshot_versions)
-    run_no_summary "brew upgrade" brew_auto upgrade --verbose
-    upgrade_status=$LAST_RUN_STATUS
-    after_versions=$(brew_snapshot_versions)
-    brew_collect_updated_packages "$before_versions" "$after_versions"
-    updated_text=$(brew_list_text ${BREW_UPDATED_PACKAGES[@]+"${BREW_UPDATED_PACKAGES[@]}"})
-    [[ -n "$updated_text" ]] || updated_text="none"
-    if ((DRY_RUN)); then
-      RESULTS+=("${YELLOW}➜${RESET} ${CURRENT_COLOR}brew upgrade${RESET} ${DIM}(dry-run)${RESET}")
-    elif ((upgrade_status == 0)); then
-      RESULTS+=("${GREEN}✓${RESET} ${CURRENT_COLOR}brew upgraded: ${updated_text}${RESET}")
-    else
-      RESULTS+=("${RED}✗${RESET} ${CURRENT_COLOR}brew upgrade failed; updated before failure: ${updated_text}${RESET}")
-    fi
-    run "brew cleanup --prune" brew_auto cleanup --prune=all
-  else
-    skip "brew" "not installed"
+do_brew_update() {
+  if ! have brew; then
+    skip "brew update" "Homebrew not installed"
+    return
   fi
+  run "brew update" brew_auto update --verbose
+}
+
+do_brew_upgrade() {
+  if ! have brew; then
+    skip "brew upgrade" "Homebrew not installed"
+    return
+  fi
+
+  local before_versions after_versions updated_text upgrade_status
+  if ((DRY_RUN)); then
+    run_no_summary "brew upgrade" brew_auto upgrade --formula --verbose
+    RESULTS+=("${YELLOW}➜${RESET} ${CURRENT_COLOR}brew upgrade${RESET} ${DIM}(dry-run)${RESET}")
+    return
+  fi
+
+  before_versions=$(brew_snapshot_versions)
+  run_no_summary "brew upgrade" brew_auto upgrade --formula --verbose
+  upgrade_status=$LAST_RUN_STATUS
+  after_versions=$(brew_snapshot_versions)
+  brew_collect_updated_packages "$before_versions" "$after_versions"
+  updated_text=$(brew_list_text ${BREW_UPDATED_PACKAGES[@]+"${BREW_UPDATED_PACKAGES[@]}"})
+  [[ -n "$updated_text" ]] || updated_text="none"
+  if ((upgrade_status == 0)); then
+    RESULTS+=("${GREEN}✓${RESET} ${CURRENT_COLOR}brew upgraded: ${updated_text}${RESET}")
+  else
+    RESULTS+=("${RED}✗${RESET} ${CURRENT_COLOR}brew upgrade failed; updated before failure: ${updated_text}${RESET}")
+  fi
+}
+
+do_brew_casks() {
+  if ! have brew; then
+    skip "brew casks" "Homebrew not installed"
+    return
+  fi
+  run "brew casks" brew_auto upgrade --cask --verbose
+}
+
+do_brew_cleanup() {
+  if ! have brew; then
+    skip "brew cleanup" "Homebrew not installed"
+    return
+  fi
+  run "brew cleanup --prune" brew_auto cleanup --prune=all
 }
 
 do_android() {
@@ -1686,8 +1712,8 @@ usage() {
 ${BOLD}Usage:${RESET} $(basename "$0") [options] [step-id ...]
 
 Runs dev-tool update steps in order. Without arguments every step runs
-except those in SKIP_STEPS (default: cleanup — it wipes dependency caches,
-run it explicitly with '$(basename "$0") cleanup' when you want it).
+except those in SKIP_STEPS (by default: brew-casks, brew-cleanup, and
+cleanup). Run an opt-in step explicitly when you want it.
 Failures in one step do not abort the rest.
 
 ${BOLD}Options:${RESET}
@@ -1701,6 +1727,8 @@ ${BOLD}Options:${RESET}
                         (may be passed multiple times; applied after --only)
 
 Positional arguments are treated as extra --only entries.
+The deprecated 'brew' alias selects brew-update, brew-upgrade, brew-casks,
+and brew-cleanup. Use the individual IDs for new scripts and configuration.
 
 ${BOLD}Subcommands:${RESET}
   init                  Install the full toolchain from scratch, then run a
@@ -1748,9 +1776,12 @@ ${BOLD}Examples:${RESET}
   # Run every step
   $(basename "$0")
 
-  # Only Homebrew + Flutter
-  $(basename "$0") brew flutter
-  $(basename "$0") --only brew,flutter
+  # Refresh Homebrew metadata, upgrade formulae, then update Flutter
+  $(basename "$0") brew-update brew-upgrade flutter
+  $(basename "$0") --only brew-update,brew-upgrade,flutter
+
+  # Opt in to Homebrew cask upgrades
+  $(basename "$0") brew-casks
 
   # Everything except the skills step and macOS check
   $(basename "$0") --skip skills,macos
@@ -1794,8 +1825,9 @@ write_user_config_template() {  # dest
 #enabled_groups = ["base", "kmp", "android", "flutter"]
 
 # Skip steps by default (--only <step> still runs them explicitly).
-# Built-in default is ["cleanup"]; assigning here replaces it:
-#skip_steps = ["macos", "cleanup"]
+# Built-in default is ["brew-casks", "brew-cleanup", "cleanup"];
+# assigning here replaces it:
+#skip_steps = ["brew-casks", "brew-cleanup", "macos", "cleanup"]
 
 # Add one-off skills outside any group ("gh:REPO|PATH" or "android:NAME"):
 #extra_skills = ["gh:owner/repo|skills/my-skill"]
@@ -2145,6 +2177,36 @@ while [[ $# -gt 0 ]]; do
     *) ONLY+=("$1"); shift ;;
   esac
 done
+
+# Expand the deprecated Homebrew compatibility alias before validation and
+# selection.
+BREW_ALIAS_STEPS=(brew-update brew-upgrade brew-casks brew-cleanup)
+BREW_ALIAS_USED=0
+EXPANDED_IDS=()
+expand_brew_alias() {
+  local item alias_step
+  EXPANDED_IDS=()
+  for item in "$@"; do
+    if [[ "$item" == "brew" ]]; then
+      BREW_ALIAS_USED=1
+      for alias_step in "${BREW_ALIAS_STEPS[@]}"; do
+        EXPANDED_IDS+=("$alias_step")
+      done
+    else
+      EXPANDED_IDS+=("$item")
+    fi
+  done
+}
+
+expand_brew_alias ${ONLY[@]+"${ONLY[@]}"}
+ONLY=(${EXPANDED_IDS[@]+"${EXPANDED_IDS[@]}"})
+expand_brew_alias ${SKIP_LIST[@]+"${SKIP_LIST[@]}"}
+SKIP_LIST=(${EXPANDED_IDS[@]+"${EXPANDED_IDS[@]}"})
+expand_brew_alias ${SKIP_STEPS[@]+"${SKIP_STEPS[@]}"}
+SKIP_STEPS=(${EXPANDED_IDS[@]+"${EXPANDED_IDS[@]}"})
+if ((BREW_ALIAS_USED)); then
+  echo "warning: 'brew' is deprecated; use brew-update, brew-upgrade, brew-casks, and brew-cleanup" >&2
+fi
 
 # Validate IDs against the step registry.
 valid_id() {

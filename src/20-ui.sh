@@ -40,7 +40,10 @@ fi
 STEPS=(
   "self|C_INIT|manul: self-update from ${MANUL_REPO}"
   "brew-install|C_HOMEBREW|Homebrew: install configured formulae and casks"
-  "brew|C_HOMEBREW|Homebrew: update + upgrade + cleanup"
+  "brew-update|C_HOMEBREW|Homebrew: refresh metadata"
+  "brew-upgrade|C_HOMEBREW|Homebrew: upgrade formulae"
+  "brew-casks|C_HOMEBREW|Homebrew: upgrade casks"
+  "brew-cleanup|C_HOMEBREW|Homebrew: remove all cached downloads"
   "android|C_ANDROID|Android: CLI update + SDK packages update"
   "android-skills|C_ANDROID|Android skills: install/update via skills.sh"
   "flutter|C_FLUTTER|Flutter: upgrade"

@@ -53,10 +53,9 @@ EXTRA_SKILLS=()
 
 # ---------- step parameters ----------
 # Step ids skipped by default. A step explicitly requested via --only or as a
-# positional argument still runs. The cleanup step is destructive (wipes
-# Maven/Gradle/CocoaPods/SwiftPM caches and ~/Library/Caches), so it is
-# opt-in: run it via `manul cleanup` or `manul --only cleanup`.
-SKIP_STEPS=(cleanup)
+# positional argument still runs. Homebrew cask upgrades, Homebrew cleanup,
+# and the general cache cleanup are opt-in.
+SKIP_STEPS=(brew-casks brew-cleanup cleanup)
 
 # Android SDK packages `manul init` installs. Bump the API level here when a
 # newer stable platform is needed.

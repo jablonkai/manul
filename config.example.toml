@@ -13,6 +13,43 @@
 # Standard TOML table scoping applies: keep top-level keys before table headers.
 
 # ---------------------------------------------------------------------------
+# Steps
+# ---------------------------------------------------------------------------
+
+# Recommended order and enablement. Entries run in this order; any step omitted
+# here follows afterward in its built-in order. An explicit `manul <step>` or
+# `--only <step>` still runs a disabled step.
+steps = [
+  { id = "self", enabled = true }, # Update Manul itself from the configured repository.
+  { id = "brew-install", enabled = true }, # Install all configured Homebrew and companion packages.
+  { id = "brew-update", enabled = true }, # Refresh Homebrew metadata and list outdated packages.
+  { id = "brew-upgrade", enabled = true }, # Upgrade installed Homebrew formulae.
+  { id = "brew-casks", enabled = false }, # Upgrade installed Homebrew casks.
+  { id = "brew-mas", enabled = true }, # Update configured Mac App Store applications.
+  { id = "brew-vscode", enabled = true }, # Update configured Visual Studio Code extensions.
+  { id = "brew-whalebrew", enabled = true }, # Update configured Whalebrew images.
+  { id = "android", enabled = true }, # Update the Android CLI and configured SDK packages.
+  { id = "android-skills", enabled = true }, # Install or update Android agent skills.
+  { id = "flutter", enabled = true }, # Upgrade the Flutter SDK.
+  { id = "sdk", enabled = true }, # Update SDKMAN and warm up the Kotlin toolchain.
+  { id = "rust", enabled = true }, # Update the Rust toolchain with rustup.
+  { id = "pipx", enabled = true }, # Upgrade all packages installed through pipx.
+  { id = "gh-ext", enabled = true }, # Upgrade all installed GitHub CLI extensions.
+  { id = "skills", enabled = true }, # Install or update globally configured agent skills.
+  { id = "projects", enabled = true }, # Refresh skills for registered projects.
+  { id = "agents", enabled = true }, # Sync custom agents from the configured repository.
+  { id = "claude-md", enabled = true }, # Sync the global CLAUDE.md instructions.
+  { id = "mo-clean", enabled = true }, # Clean application and development caches with Mole.
+  { id = "mo-optimize", enabled = true }, # Apply Mole system optimization tasks.
+  { id = "macos", enabled = true }, # Check for available macOS system updates.
+  { id = "brew-cleanup", enabled = false }, # Remove all cached Homebrew downloads.
+  { id = "brew-doctor", enabled = false }, # Run Homebrew diagnostic checks.
+  { id = "cleanup", enabled = false }, # Clean package-manager and developer caches.
+  { id = "mo-purge", enabled = false }, # Remove project build artifacts with Mole.
+  { id = "mo-installer", enabled = false }, # Find and remove downloaded installer files with Mole.
+]
+
+# ---------------------------------------------------------------------------
 # Skills
 # ---------------------------------------------------------------------------
 
@@ -32,15 +69,6 @@
 #   "android:NAME"        a skill from the android/skills repo, selected by name
 # Both install via the skills.sh CLI.
 #extra_skills = ["gh:owner/repo|skills/my-skill", "android:some-skill"]
-
-# ---------------------------------------------------------------------------
-# Steps
-# ---------------------------------------------------------------------------
-
-# Steps skipped by default; an explicit `manul <step>` or --only <step>
-# still runs them. Built-in default is
-# ["brew-casks", "brew-cleanup", "brew-doctor", "cleanup"].
-#skip_steps = ["brew-casks", "brew-cleanup", "brew-doctor", "macos", "cleanup"]
 
 # ---------------------------------------------------------------------------
 # Sync sources (agents + global CLAUDE.md steps)

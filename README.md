@@ -38,8 +38,15 @@ or `manul config --path` to print the path. Unknown keys, sections, and wrong
 value types are errors.
 
 ```toml
+steps = [
+  { id = "self", enabled = true },
+  { id = "brew-install", enabled = true },
+  { id = "brew-update", enabled = true },
+  { id = "brew-upgrade", enabled = true },
+  { id = "brew-cleanup", enabled = false },
+  { id = "brew-doctor", enabled = false },
+]
 enabled_groups = ["base", "kmp", "android", "flutter"]
-skip_steps = ["brew-casks", "brew-cleanup", "brew-doctor", "cleanup"]
 
 [brew]
 taps = ["tw93/tap"]
@@ -55,6 +62,12 @@ web = ["gh:owner/repo|skills/react-skill"]
 [skill_groups_extra]
 base = ["gh:owner/repo|skills/another-skill"]
 ```
+
+`steps` controls execution order and enablement. Listed steps run first in the
+given order; unlisted steps retain their built-in relative order afterward.
+Explicit step selection with `manul <step>` or `--only` still overrides config
+disablement. Without a `steps` setting, the recommended order and enablement
+from `config.example.toml` are used.
 
 See `config.example.toml` for every supported key. The legacy
 `[brew].packages` key remains readable and is migrated to typed `brews` and
@@ -100,6 +113,18 @@ split into independent steps:
 
 The deprecated `brew` step alias expands to update, formula upgrade, cask
 upgrade, and cleanup; it intentionally excludes `brew-doctor`.
+
+Mole cleanup and optimization run by default. Its more destructive,
+project-scanning operations are separate opt-in steps:
+
+| Step | Default | Behavior |
+|---|---|---|
+| `mo-purge` | opt-in | Removes project build artifacts from configured scan paths. |
+| `mo-installer` | opt-in | Finds and removes downloaded installer files. |
+
+Configure project scan directories with `mo purge --paths` and preview either
+operation with `mo purge --dry-run` or `mo installer --dry-run` before enabling
+the corresponding Manul step.
 
 ## Project skills
 

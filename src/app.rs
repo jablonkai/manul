@@ -114,6 +114,14 @@ const STEPS: &[Step] = &[
         title: "mo: optimize",
     },
     Step {
+        id: "mo-purge",
+        title: "mo: purge project build artifacts",
+    },
+    Step {
+        id: "mo-installer",
+        title: "mo: remove installer files",
+    },
+    Step {
         id: "macos",
         title: "macOS system updates (check only)",
     },
@@ -130,6 +138,7 @@ struct Options {
 
 pub fn run(args: Vec<String>) -> Result<i32, String> {
     let mut config = Config::load()?;
+    validate_step_config(&config)?;
     if let Some(first) = args.first().map(String::as_str) {
         match first {
             "project" => return project_command(&config, &args[1..]),
@@ -157,12 +166,12 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
             .step("Init: install the full toolchain from scratch");
         app.init();
     }
-    for step in STEPS {
+    for step in ordered_steps(&app.config) {
         if should_run(
             step.id,
             &options.only,
             &options.skip,
-            &app.config.skip_steps,
+            configured_step_disabled(&app.config, step.id),
         ) {
             app.runner.step(step.title);
             app.run_step(step.id);
@@ -235,11 +244,6 @@ fn parse_options(args: &[String], config: &Config) -> Result<Options, String> {
             ));
         }
     }
-    for id in &config.skip_steps {
-        if id != "brew" && !STEPS.iter().any(|s| s.id == id) {
-            eprintln!("warning: unknown step id in skip_steps (config): {id}");
-        }
-    }
     Ok(o)
 }
 fn add_csv(out: &mut Vec<String>, value: &str) {
@@ -262,20 +266,48 @@ fn expand_alias(items: Vec<String>) -> Vec<String> {
         })
         .collect()
 }
-pub fn should_run(id: &str, only: &[String], skip: &[String], configured_skip: &[String]) -> bool {
+pub fn should_run(id: &str, only: &[String], skip: &[String], configured_disabled: bool) -> bool {
     (only.is_empty() || only.iter().any(|x| x == id))
         && !skip.iter().any(|x| x == id)
-        && (!only.is_empty()
-            || !configured_skip
+        && (!only.is_empty() || !configured_disabled)
+}
+fn configured_step_disabled(config: &Config, id: &str) -> bool {
+    config
+        .steps
+        .iter()
+        .find(|step| step.id == id)
+        .is_some_and(|step| !step.enabled)
+}
+fn validate_step_config(config: &Config) -> Result<(), String> {
+    let mut seen = std::collections::BTreeSet::new();
+    for step in &config.steps {
+        if !STEPS.iter().any(|known| known.id == step.id) {
+            return Err(format!(
+                "error: unknown step id in steps (config): {}",
+                step.id
+            ));
+        }
+        if !seen.insert(step.id.as_str()) {
+            return Err(format!(
+                "error: duplicate step id in steps (config): {}",
+                step.id
+            ));
+        }
+    }
+    Ok(())
+}
+fn ordered_steps(config: &Config) -> Vec<&'static Step> {
+    config
+        .steps
+        .iter()
+        .filter_map(|configured| STEPS.iter().find(|step| step.id == configured.id))
+        .chain(STEPS.iter().filter(|step| {
+            !config
+                .steps
                 .iter()
-                .flat_map(|x| {
-                    if x == "brew" {
-                        BREW_ALIAS.to_vec()
-                    } else {
-                        vec![x.as_str()]
-                    }
-                })
-                .any(|x| x == id))
+                .any(|configured| configured.id == step.id)
+        }))
+        .collect()
 }
 
 struct App {
@@ -406,6 +438,15 @@ impl App {
                 "mo optimize",
                 "mo",
                 &["optimize"],
+                "not installed",
+                true,
+            ),
+            "mo-purge" => self.simple_if("mo", "mo purge", "mo", &["purge"], "not installed", true),
+            "mo-installer" => self.simple_if(
+                "mo",
+                "mo installer",
+                "mo",
+                &["installer"],
                 "not installed",
                 true,
             ),
@@ -1796,12 +1837,12 @@ fn usage(config: &Config) {
     list_steps(config);
 }
 fn list_steps(config: &Config) {
-    for step in STEPS {
+    for step in ordered_steps(config) {
         println!(
             "{:<14} {}{}",
             step.id,
             step.title,
-            if config.skip_steps.iter().any(|x| x == step.id) {
+            if configured_step_disabled(config, step.id) {
                 " (skipped by config)"
             } else {
                 ""
@@ -1854,10 +1895,15 @@ mod tests {
     use super::*;
     #[test]
     fn selection_rules() {
-        assert!(should_run("rust", &[], &[], &[]));
-        assert!(!should_run("rust", &[], &[], &["rust".into()]));
-        assert!(should_run("rust", &["rust".into()], &[], &["rust".into()]));
-        assert!(!should_run("rust", &["rust".into()], &["rust".into()], &[]));
+        assert!(should_run("rust", &[], &[], false));
+        assert!(!should_run("rust", &[], &[], true));
+        assert!(should_run("rust", &["rust".into()], &[], true));
+        assert!(!should_run(
+            "rust",
+            &["rust".into()],
+            &["rust".into()],
+            false
+        ));
     }
     #[test]
     fn sha_pins() {

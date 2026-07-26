@@ -3,13 +3,19 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StepConfig {
+    pub id: String,
+    pub enabled: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
+    pub steps: Vec<StepConfig>,
     pub skill_targets: Vec<String>,
     pub agents: Vec<String>,
     pub enabled_groups: Vec<String>,
     pub extra_skills: Vec<String>,
-    pub skip_steps: Vec<String>,
     pub android_sdk_packages: Vec<String>,
     pub init_brew_formulas: Vec<String>,
     pub init_brew_casks: Vec<String>,
@@ -38,9 +44,48 @@ fn home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
+fn default_steps() -> Vec<StepConfig> {
+    [
+        ("self", true),
+        ("brew-install", true),
+        ("brew-update", true),
+        ("brew-upgrade", true),
+        ("brew-casks", false),
+        ("brew-mas", true),
+        ("brew-vscode", true),
+        ("brew-whalebrew", true),
+        ("android", true),
+        ("android-skills", true),
+        ("flutter", true),
+        ("sdk", true),
+        ("rust", true),
+        ("pipx", true),
+        ("gh-ext", true),
+        ("skills", true),
+        ("projects", true),
+        ("agents", true),
+        ("claude-md", true),
+        ("mo-clean", true),
+        ("mo-optimize", true),
+        ("macos", true),
+        ("brew-cleanup", false),
+        ("brew-doctor", false),
+        ("cleanup", false),
+        ("mo-purge", false),
+        ("mo-installer", false),
+    ]
+    .into_iter()
+    .map(|(id, enabled)| StepConfig {
+        id: id.to_owned(),
+        enabled,
+    })
+    .collect()
+}
+
 impl Default for Config {
     fn default() -> Self {
         let mut c = Self {
+            steps: default_steps(),
             skill_targets: vec!["claude-code", "antigravity", "common"]
                 .into_iter()
                 .map(str::to_owned)
@@ -58,10 +103,6 @@ impl Default for Config {
             .collect(),
             enabled_groups: Vec::new(),
             extra_skills: Vec::new(),
-            skip_steps: vec!["brew-casks", "brew-cleanup", "brew-doctor", "cleanup"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
             android_sdk_packages: vec![
                 "platform-tools",
                 "emulator",
@@ -191,11 +232,14 @@ impl Config {
         }
         for (key, value) in root {
             match key.as_str() {
+                "steps" => {
+                    let configured = steps(value, source)?;
+                    self.steps = merge_steps(configured, &self.steps);
+                }
                 "skill_targets" => self.skill_targets = strings(value, source, &key)?,
                 "agents" => self.agents = strings(value, source, &key)?,
                 "enabled_groups" => self.enabled_groups = strings(value, source, &key)?,
                 "extra_skills" => self.extra_skills = strings(value, source, &key)?,
-                "skip_steps" => self.skip_steps = strings(value, source, &key)?,
                 "android_sdk_packages" => self.android_sdk_packages = strings(value, source, &key)?,
                 "init_brew_formulas" => self.init_brew_formulas = strings(value, source, &key)?,
                 "init_brew_casks" => self.init_brew_casks = strings(value, source, &key)?,
@@ -375,6 +419,52 @@ fn strings(value: toml::Value, source: &str, key: &str) -> Result<Vec<String>, S
         })
         .collect()
 }
+fn steps(value: toml::Value, source: &str) -> Result<Vec<StepConfig>, String> {
+    value
+        .as_array()
+        .ok_or_else(|| format!("manul: {source}: 'steps' expects an array"))?
+        .iter()
+        .enumerate()
+        .map(|(index, value)| {
+            let table = value.as_table().ok_or_else(|| {
+                format!("manul: {source}: steps[{index}] must be an inline table")
+            })?;
+            for key in table.keys() {
+                if key != "id" && key != "enabled" {
+                    return Err(format!(
+                        "manul: {source}: unknown key '{key}' in steps[{index}]"
+                    ));
+                }
+            }
+            let id = table
+                .get("id")
+                .and_then(toml::Value::as_str)
+                .ok_or_else(|| format!("manul: {source}: steps[{index}].id must be a string"))?;
+            let enabled = table
+                .get("enabled")
+                .and_then(toml::Value::as_bool)
+                .ok_or_else(|| format!("manul: {source}: steps[{index}].enabled must be a bool"))?;
+            Ok(StepConfig {
+                id: id.to_owned(),
+                enabled,
+            })
+        })
+        .collect()
+}
+fn merge_steps(configured: Vec<StepConfig>, fallback: &[StepConfig]) -> Vec<StepConfig> {
+    let configured_ids = configured
+        .iter()
+        .map(|step| step.id.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut merged = configured;
+    merged.extend(
+        fallback
+            .iter()
+            .filter(|step| !configured_ids.contains(&step.id))
+            .cloned(),
+    );
+    merged
+}
 fn string(value: toml::Value, source: &str, key: &str) -> Result<String, String> {
     value
         .as_str()
@@ -411,11 +501,11 @@ fn valid_group(s: &str) -> bool {
 fn is_root_key(key: &str) -> bool {
     matches!(
         key,
-        "skill_targets"
+        "steps"
+            | "skill_targets"
             | "agents"
             | "enabled_groups"
             | "extra_skills"
-            | "skip_steps"
             | "android_sdk_packages"
             | "init_brew_formulas"
             | "init_brew_casks"
@@ -447,8 +537,14 @@ fn expand_home(value: String) -> PathBuf {
 
 pub const USER_CONFIG_TEMPLATE: &str = r#"# manul user config (TOML)
 # Values here override the embedded defaults.
+# Steps listed here run first, in this order.
+# Unlisted steps follow in their built-in order.
+#steps = [
+#  { id = "self", enabled = true },
+#  { id = "brew-install", enabled = true },
+#  { id = "brew-cleanup", enabled = false },
+#]
 #enabled_groups = ["base", "kmp", "android", "flutter"]
-#skip_steps = ["brew-casks", "brew-cleanup", "brew-doctor", "cleanup"]
 #extra_skills = ["gh:owner/repo|skills/my-skill"]
 #pin_sha256 = ["sdkman|<sha256>"]
 
@@ -470,6 +566,7 @@ mod tests {
     #[test]
     fn rejects_unknown_key() {
         assert!(Config::default().apply_str("wat = []", "x").is_err());
+        assert!(Config::default().apply_str("skip_steps = []", "x").is_err());
     }
     #[test]
     fn layers_groups() {
@@ -503,6 +600,39 @@ mod tests {
         )
         .unwrap();
         assert_eq!(c.agents, vec!["one", "two#literal"]);
+    }
+    #[test]
+    fn parses_ordered_step_configuration() {
+        let mut c = Config::default();
+        c.apply_str(
+            "steps = [\n  { id = \"pipx\", enabled = true },\n  { id = \"rust\", enabled = false },\n]",
+            "x",
+        )
+        .unwrap();
+        assert_eq!(c.steps[0].id, "pipx");
+        assert!(c.steps[0].enabled);
+        assert_eq!(c.steps[1].id, "rust");
+        assert!(!c.steps[1].enabled);
+        assert!(
+            !c.steps
+                .iter()
+                .find(|step| step.id == "mo-purge")
+                .unwrap()
+                .enabled
+        );
+    }
+    #[test]
+    fn rejects_invalid_step_configuration_shape() {
+        assert!(
+            Config::default()
+                .apply_str("steps = [{ id = \"rust\", run = true }]", "x")
+                .is_err()
+        );
+        assert!(
+            Config::default()
+                .apply_str("steps = [{ id = \"rust\", enabled = \"yes\" }]", "x")
+                .is_err()
+        );
     }
     #[test]
     fn typed_brew_overrides_defaults() {

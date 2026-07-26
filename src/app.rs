@@ -1225,8 +1225,11 @@ fn save_brew(config: &mut Config) -> Result<(), String> {
         out.extend(values.iter().map(|v| format!("  \"{v}\",")));
         out.push("]".into());
     }
+    let rendered = format!("{}\n", out.join("\n"));
+    toml::from_str::<toml::Table>(&rendered)
+        .map_err(|e| format!("refusing to write invalid Homebrew configuration: {e}"))?;
     let mut tmp = tempfile::NamedTempFile::new_in(&config.config_dir).map_err(|e| e.to_string())?;
-    writeln!(tmp, "{}", out.join("\n")).map_err(|e| e.to_string())?;
+    write!(tmp, "{rendered}").map_err(|e| e.to_string())?;
     tmp.persist(&path).map_err(|e| e.to_string())?;
     Ok(())
 }

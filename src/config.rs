@@ -157,8 +157,15 @@ impl Config {
     }
 
     pub fn apply_str(&mut self, text: &str, source: &str) -> Result<(), String> {
-        let mut root: toml::Table =
-            toml::from_str(text).map_err(|e| format!("manul: {source}: {e}"))?;
+        let mut root: toml::Table = match toml::from_str(text) {
+            Ok(root) => root,
+            Err(original) => {
+                let Some(normalized) = normalize_legacy_brew_toml(text) else {
+                    return Err(format!("manul: {source}: {original}"));
+                };
+                toml::from_str(&normalized).map_err(|e| format!("manul: {source}: {e}"))?
+            }
+        };
         // Older manul versions could save root keys after [brew]. TOML scopes
         // those keys into the table, so lift only the known root keys back out
         // before strict validation.
@@ -218,10 +225,7 @@ impl Config {
                 ));
             }
             match key.as_str() {
-                "taps" => {
-                    self.legacy_brew_packages.clear();
-                    self.brew_taps = values;
-                }
+                "tap" | "taps" => self.brew_taps = values,
                 "brews" | "formulas" => {
                     self.legacy_brew_packages.clear();
                     self.brew_brews = values;
@@ -241,6 +245,105 @@ impl Config {
         }
         Ok(())
     }
+}
+
+fn normalize_legacy_brew_toml(text: &str) -> Option<String> {
+    let mut changed = false;
+    let mut in_brew = false;
+    let mut in_array = false;
+    let mut lines = Vec::new();
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if !in_array && trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_brew = trimmed == "[brew]";
+            lines.push(line.to_owned());
+            continue;
+        }
+        if !in_brew {
+            lines.push(line.to_owned());
+            continue;
+        }
+        if in_array {
+            if trimmed.starts_with(']') {
+                in_array = false;
+                lines.push(line.to_owned());
+                continue;
+            }
+            if let Some(item) = normalize_legacy_brew_array_item(line) {
+                changed = true;
+                lines.push(item);
+            } else {
+                lines.push(line.to_owned());
+            }
+            continue;
+        }
+
+        let Some((key, rhs)) = trimmed.split_once('=') else {
+            lines.push(line.to_owned());
+            continue;
+        };
+        let key = key.trim();
+        let rhs = rhs.trim();
+        if !matches!(
+            key,
+            "tap" | "taps" | "packages" | "brews" | "formulas" | "casks"
+        ) || !rhs.starts_with('[')
+        {
+            lines.push(line.to_owned());
+            continue;
+        }
+
+        let indent = &line[..line.len() - line.trim_start().len()];
+        let normalized_key = if key == "tap" {
+            changed = true;
+            "taps"
+        } else {
+            key
+        };
+        lines.push(format!("{indent}{normalized_key} = {rhs}"));
+        in_array = !rhs.contains(']');
+    }
+
+    if !changed {
+        return None;
+    }
+    let mut normalized = lines.join("\n");
+    if text.ends_with('\n') {
+        normalized.push('\n');
+    }
+    Some(normalized)
+}
+
+fn normalize_legacy_brew_array_item(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    let (value, comment) = trimmed
+        .split_once('#')
+        .map_or((trimmed, ""), |(value, comment)| {
+            (value.trim_end(), comment)
+        });
+    if value.is_empty() || value.ends_with(',') {
+        return None;
+    }
+    let quoted = if value.starts_with('"') && value.ends_with('"') {
+        value
+    } else {
+        ["tap ", "brew ", "cask "]
+            .iter()
+            .find_map(|prefix| value.strip_prefix(prefix))
+            .filter(|item| item.starts_with('"') && item.ends_with('"'))?
+    };
+    let package = quoted.strip_prefix('"')?.strip_suffix('"')?;
+    if !valid_brew_package(package) {
+        return None;
+    }
+    let indent = &line[..line.len() - line.trim_start().len()];
+    let suffix = if comment.is_empty() {
+        String::new()
+    } else {
+        format!(" #{comment}")
+    };
+    Some(format!("{indent}{quoted},{suffix}"))
 }
 
 fn strings(value: toml::Value, source: &str, key: &str) -> Result<Vec<String>, String> {
@@ -400,6 +503,17 @@ mod tests {
         assert!(c.brew_taps.is_empty());
         assert!(c.brew_brews.is_empty());
         assert_eq!(c.legacy_brew_packages, vec!["jq"]);
+    }
+    #[test]
+    fn recovers_legacy_brew_arrays_and_singular_tap_key() {
+        let mut c = Config::default();
+        c.apply_str(
+            "[brew]\ntap = [\n  \"homebrew/cask\"\n]\npackages = [\n  brew \"gh\"\n  \"chezmoi\"\n]\n",
+            "legacy",
+        )
+        .unwrap();
+        assert_eq!(c.brew_taps, vec!["homebrew/cask"]);
+        assert_eq!(c.legacy_brew_packages, vec!["gh", "chezmoi"]);
     }
     #[test]
     fn recovers_root_keys_misplaced_after_brew() {

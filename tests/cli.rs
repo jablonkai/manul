@@ -135,3 +135,49 @@ fn brew_installed_check_does_not_print_package_files() {
     assert!(!stdout.contains("/opt/homebrew/Cellar/demo"));
     assert!(stdout.contains("already installed"));
 }
+
+#[cfg(unix)]
+#[test]
+fn brew_install_migrates_malformed_legacy_config_to_typed_toml() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    let brew = bin.join("brew");
+    fs::write(
+        &brew,
+        "#!/bin/sh\nif [ \"$1 $2 $3\" = \"list --formula chezmoi\" ]; then\n  exit 0\nfi\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&brew, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        "[brew]\ntap = [\n  \"homebrew/cask\"\n]\npackages = [\n  brew \"gh\"\n]\n",
+    )
+    .unwrap();
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("PATH", &bin)
+        .args(["brew", "install", "chezmoi"])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let saved = fs::read_to_string(config.join("config.toml")).unwrap();
+    let parsed: toml::Table = toml::from_str(&saved).unwrap();
+    let brew = parsed["brew"].as_table().unwrap();
+    assert!(brew.contains_key("taps"));
+    assert!(brew.contains_key("brews"));
+    assert!(brew.contains_key("casks"));
+    assert!(!brew.contains_key("tap"));
+    assert!(!brew.contains_key("packages"));
+    assert!(saved.contains("\"homebrew/cask\""));
+    assert!(saved.contains("\"gh\""));
+    assert!(saved.contains("\"chezmoi\""));
+}

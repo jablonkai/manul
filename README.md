@@ -43,8 +43,11 @@ skip_steps = ["brew-casks", "brew-cleanup", "brew-doctor", "cleanup"]
 
 [brew]
 taps = ["tw93/tap"]
-brews = ["jq", "ffmpeg", "tw93/tap/mole"]
+brews = ["jq", "ffmpeg", "mas", "whalebrew", "tw93/tap/mole"]
 casks = ["visual-studio-code", "docker"]
+mas = ["497799835"]
+vscode = ["editorconfig.editorconfig"]
+whalebrew = ["whalebrew/wget"]
 
 [skill_groups]
 web = ["gh:owner/repo|skills/react-skill"]
@@ -63,9 +66,20 @@ Homebrew packages can be managed directly:
 manul brew install jq
 manul brew install visual-studio-code
 manul brew uninstall jq
+manul brew install mas 497799835
+manul brew install --mas 497799835
+manul brew install cask visual-studio-code
+manul brew install --cask visual-studio-code
+manul brew update vscode editorconfig.editorconfig
+manul brew uninstall whalebrew whalebrew/wget
 ```
 
-Configuration changes are written only after the Homebrew operation succeeds.
+Configuration changes are written only after the package-manager operation
+succeeds.
+Every explicit package type accepts both `TYPE` and `--TYPE` (for example,
+`cask`/`--cask`, `mas`/`--mas`, `vscode`/`--vscode`, and
+`whalebrew`/`--whalebrew`). The type is optional for formulae and casks, and
+required for Mac App Store apps, VS Code extensions, and Whalebrew images.
 
 ## Steps
 
@@ -74,10 +88,13 @@ split into independent steps:
 
 | Step | Default | Behavior |
 |---|---|---|
-| `brew-install` | yes | Installs missing configured taps, formulae, and casks. |
+| `brew-install` | yes | Installs all missing configured package types. |
 | `brew-update` | yes | Runs `brew update --verbose` and `brew outdated --verbose`. |
 | `brew-upgrade` | yes | Upgrades formulae and suppresses implicit cleanup. |
 | `brew-casks` | opt-in | Safely upgrades non-greedy casks without quitting apps. |
+| `brew-mas` | yes | Updates configured Mac App Store apps with `mas`. |
+| `brew-vscode` | yes | Updates configured VS Code extensions. |
+| `brew-whalebrew` | yes | Pulls newer images for configured Whalebrew packages. |
 | `brew-cleanup` | opt-in | Runs `brew cleanup --prune=all`. |
 | `brew-doctor` | opt-in | Runs diagnostics separately. |
 

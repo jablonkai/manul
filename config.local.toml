@@ -210,3 +210,6 @@ brews = [
   "rtk-ai/tap/rtk",
 ]
 casks = []
+mas = []
+vscode = []
+whalebrew = []

@@ -105,12 +105,16 @@
 # Homebrew packages — tables must follow all top-level keys
 # ---------------------------------------------------------------------------
 
-# Taps, formulae, and casks kept installed by the normal `brew-install` step.
-# Taps are added first; installed entries are skipped.
+# All entries are kept installed by the normal `brew-install` step. Mac App
+# Store entries may be numeric Adam IDs or bundle IDs. VS Code entries are
+# extension IDs. Whalebrew entries are Docker image references.
 #[brew]
 #taps = ["tw93/tap"]
 #brews = ["jq", "ffmpeg", "tw93/tap/mole"]
 #casks = ["visual-studio-code", "docker"]
+#mas = ["497799835"]
+#vscode = ["editorconfig.editorconfig"]
+#whalebrew = ["whalebrew/wget"]
 
 # ---------------------------------------------------------------------------
 # Skill group tables — keep these LAST (see note at the top)

@@ -1,7 +1,7 @@
 use crate::VERSION;
 use crate::config::{Config, USER_CONFIG_TEMPLATE, valid_brew_package};
 use crate::projects::{self, PROJECT_CONFIG_TEMPLATE, Registry};
-use crate::runner::{ResultKind, RunResult, Runner, have};
+use crate::runner::{BrewSummaryKind, ResultKind, RunResult, Runner, have};
 use crate::skills;
 use sha2::{Digest, Sha256};
 use std::env;
@@ -292,6 +292,7 @@ impl App {
             "self" => self.self_update(),
             "brew-install" => self.brew_install(),
             "brew-update" => {
+                let before = self.runner.results.len();
                 self.simple_if(
                     "brew",
                     "brew update",
@@ -300,9 +301,17 @@ impl App {
                     "Homebrew not installed",
                     true,
                 );
+                if self.runner.results.len() > before {
+                    self.runner
+                        .group_last_brew_result(BrewSummaryKind::Update, ["metadata"]);
+                }
                 if have("brew") {
                     self.runner
                         .command("brew outdated", "brew", ["outdated", "--verbose"]);
+                    self.runner.group_last_brew_result(
+                        BrewSummaryKind::Update,
+                        ["outdated packages checked"],
+                    );
                 }
             }
             "brew-upgrade" => self.brew_upgrade(false),
@@ -439,6 +448,10 @@ impl App {
             if brew_item_installed(kind, &package) {
                 self.runner
                     .skip(format!("brew {kind} {package}"), "already installed");
+                self.runner.group_last_brew_result(
+                    BrewSummaryKind::AlreadyInstalled,
+                    [brew_summary_item(kind, &package)],
+                );
                 continue;
             }
             let args: Vec<&str> = match kind {
@@ -449,6 +462,10 @@ impl App {
             };
             self.runner
                 .command(format!("brew {kind} {package}"), "brew", args);
+            self.runner.group_last_brew_result(
+                BrewSummaryKind::Installed,
+                [brew_summary_item(kind, &package)],
+            );
         }
     }
     fn brew_upgrade(&mut self, casks: bool) {
@@ -464,6 +481,21 @@ impl App {
         } else {
             vec!["upgrade", "--formula", "--yes", "--verbose"]
         };
+        let outdated = if self.runner.dry_run {
+            vec![if casks {
+                "configured casks".to_owned()
+            } else {
+                "installed formulae".to_owned()
+            }]
+        } else {
+            brew_outdated(casks).unwrap_or_else(|| {
+                vec![if casks {
+                    "casks (package list unavailable)".to_owned()
+                } else {
+                    "formulae (package list unavailable)".to_owned()
+                }]
+            })
+        };
         self.runner.command_env(
             if casks { "brew casks" } else { "brew upgrade" },
             "brew",
@@ -473,6 +505,8 @@ impl App {
                 OsString::from("1"),
             )],
         );
+        self.runner
+            .group_last_brew_result(BrewSummaryKind::Upgraded, outdated);
     }
     fn self_update(&mut self) {
         let current = env::current_exe().unwrap_or_default();
@@ -1101,6 +1135,41 @@ fn brew_item_installed(kind: &str, package: &str) -> bool {
                 || brew_list_succeeds(["list", "--cask", package])
         }
     }
+}
+
+fn brew_summary_item(kind: &str, package: &str) -> String {
+    let kind = match kind {
+        "tap" => "tap",
+        "cask" => "cask",
+        _ => "formula",
+    };
+    format!("{package} ({kind})")
+}
+
+fn brew_outdated(casks: bool) -> Option<Vec<String>> {
+    let kind = if casks { "--cask" } else { "--formula" };
+    let output = Command::new("brew")
+        .args(["outdated", kind, "--quiet"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let packages: Vec<String> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect();
+    Some(if packages.is_empty() {
+        vec![if casks {
+            "no outdated casks".to_owned()
+        } else {
+            "no outdated formulae".to_owned()
+        }]
+    } else {
+        packages
+    })
 }
 fn brew_list_succeeds<const N: usize>(args: [&str; N]) -> bool {
     Command::new("brew")

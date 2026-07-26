@@ -18,11 +18,27 @@ pub struct RunResult {
     pub detail: String,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BrewSummaryKind {
+    Installed,
+    AlreadyInstalled,
+    Upgraded,
+    Update,
+}
+
+#[derive(Debug)]
+struct BrewSummaryEntry {
+    result_index: usize,
+    kind: BrewSummaryKind,
+    items: Vec<String>,
+}
+
 pub struct Runner {
     pub dry_run: bool,
     pub failed: bool,
     pub results: Vec<RunResult>,
     pub last_status: i32,
+    brew_summary: Vec<BrewSummaryEntry>,
     color: bool,
     step: usize,
 }
@@ -34,6 +50,7 @@ impl Runner {
             failed: false,
             results: Vec::new(),
             last_status: 0,
+            brew_summary: Vec::new(),
             color: io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none(),
             step: 0,
         }
@@ -160,6 +177,19 @@ impl Runner {
         });
         ok
     }
+    pub fn group_last_brew_result<I, S>(&mut self, kind: BrewSummaryKind, items: I)
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        if !self.results.is_empty() {
+            self.brew_summary.push(BrewSummaryEntry {
+                result_index: self.results.len() - 1,
+                kind,
+                items: items.into_iter().map(Into::into).collect(),
+            });
+        }
+    }
     pub fn summary(&self) {
         println!(
             "\n────────────────────────────────────────────────────────────────────────\nSummary\n────────────────────────────────────────────────────────────────────────"
@@ -167,13 +197,60 @@ impl Runner {
         if self.results.is_empty() {
             println!("  (no steps ran — check --only/--skip)");
         }
-        for r in &self.results {
-            let (mark, color) = match r.kind {
-                ResultKind::Ok => ("✓", "32"),
-                ResultKind::Failed => ("✗", "31"),
-                ResultKind::Skipped => ("⊘", "33"),
-                ResultKind::DryRun => ("➜", "33"),
-            };
+        let grouped_indexes: Vec<usize> = self
+            .brew_summary
+            .iter()
+            .map(|entry| entry.result_index)
+            .collect();
+        for category in [
+            BrewSummaryKind::Installed,
+            BrewSummaryKind::Upgraded,
+            BrewSummaryKind::Update,
+            BrewSummaryKind::AlreadyInstalled,
+        ] {
+            for result_kind in [
+                ResultKind::Ok,
+                ResultKind::Failed,
+                ResultKind::Skipped,
+                ResultKind::DryRun,
+            ] {
+                let items: Vec<&str> = self
+                    .brew_summary
+                    .iter()
+                    .filter(|entry| {
+                        entry.kind == category
+                            && self.results[entry.result_index].kind == result_kind
+                    })
+                    .flat_map(|entry| entry.items.iter().map(String::as_str))
+                    .collect();
+                if items.is_empty() {
+                    continue;
+                }
+                let (mark, color) = result_style(result_kind);
+                let label = match (category, result_kind) {
+                    (BrewSummaryKind::Installed, ResultKind::Failed) => "Brew installation failed",
+                    (BrewSummaryKind::Installed, ResultKind::DryRun) => "Brew would install",
+                    (BrewSummaryKind::Installed, _) => "Brew installed",
+                    (BrewSummaryKind::AlreadyInstalled, _) => "Brew already installed",
+                    (BrewSummaryKind::Upgraded, ResultKind::Failed) => "Brew upgrade failed",
+                    (BrewSummaryKind::Upgraded, ResultKind::DryRun) => "Brew would upgrade",
+                    (BrewSummaryKind::Upgraded, _) => "Brew upgraded",
+                    (BrewSummaryKind::Update, ResultKind::Failed) => "Brew update failed",
+                    (BrewSummaryKind::Update, ResultKind::DryRun) => "Brew would update",
+                    (BrewSummaryKind::Update, _) => "Brew update",
+                };
+                println!(
+                    "  {} {label}: {}",
+                    self.style(color, mark),
+                    items.join(", ")
+                );
+            }
+        }
+        for (index, r) in self.results.iter().enumerate() {
+            if grouped_indexes.contains(&index) {
+                continue;
+            }
+            let (mark, color) = result_style(r.kind);
             println!("  {} {} ({})", self.style(color, mark), r.label, r.detail);
         }
         let count = |k| self.results.iter().filter(|r| r.kind == k).count();
@@ -193,6 +270,15 @@ impl Runner {
         } else {
             text.to_owned()
         }
+    }
+}
+
+fn result_style(kind: ResultKind) -> (&'static str, &'static str) {
+    match kind {
+        ResultKind::Ok => ("✓", "32"),
+        ResultKind::Failed => ("✗", "31"),
+        ResultKind::Skipped => ("⊘", "33"),
+        ResultKind::DryRun => ("➜", "33"),
     }
 }
 

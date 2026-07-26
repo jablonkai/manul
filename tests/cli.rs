@@ -138,6 +138,78 @@ fn brew_installed_check_does_not_print_package_files() {
 
 #[cfg(unix)]
 #[test]
+fn groups_brew_results_in_the_final_summary() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    let brew = bin.join("brew");
+    fs::write(
+        &brew,
+        r#"#!/bin/sh
+case "$*" in
+  "list --formula old"|"list --cask installed-app")
+    exit 0
+    ;;
+  "outdated --formula --quiet")
+    printf 'old\n'
+    exit 0
+    ;;
+  "outdated --cask --quiet")
+    printf 'old-app\n'
+    exit 0
+    ;;
+  list\ *)
+    exit 1
+    ;;
+esac
+exit 0
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&brew, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        "[brew]\ntaps=[]\nbrews=[\"old\", \"fresh\"]\ncasks=[\"installed-app\"]\n",
+    )
+    .unwrap();
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("PATH", &bin)
+        .args(["--only", "brew-install,brew-update,brew-upgrade,brew-casks"])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let summary = stdout.split("\nSummary\n").nth(1).unwrap();
+    assert!(summary.contains("Brew installed: fresh (formula)"));
+    assert!(summary.contains("Brew upgraded: old, old-app"));
+    assert!(summary.contains("Brew update: metadata, outdated packages checked"));
+    assert!(summary.contains("Brew already installed: old (formula), installed-app (cask)"));
+    for old_line in [
+        "brew brew fresh (",
+        "brew brew old (",
+        "brew cask installed-app (",
+        "brew upgrade (",
+        "brew casks (",
+        "brew outdated (",
+    ] {
+        assert!(
+            !summary.contains(old_line),
+            "summary still contains ungrouped line: {old_line}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn brew_install_migrates_malformed_legacy_config_to_typed_toml() {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("bin");

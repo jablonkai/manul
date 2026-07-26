@@ -253,3 +253,77 @@ fn brew_install_migrates_malformed_legacy_config_to_typed_toml() {
     assert!(saved.contains("\"gh\""));
     assert!(saved.contains("\"chezmoi\""));
 }
+
+#[cfg(unix)]
+#[test]
+fn brew_install_reports_package_already_in_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    let brew = bin.join("brew");
+    fs::write(
+        &brew,
+        "#!/bin/sh\nif [ \"$1 $2 $3\" = \"list --formula jq\" ]; then\n  exit 0\nfi\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&brew, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        "[brew]\ntaps=[]\nbrews=[\"jq\"]\ncasks=[]\n",
+    )
+    .unwrap();
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("PATH", &bin)
+        .args(["brew", "install", "jq"])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains(&format!(
+        "already in {}: jq",
+        config.join("config.toml").display()
+    )));
+}
+
+#[cfg(unix)]
+#[test]
+fn brew_uninstall_reports_package_not_in_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    let brew = bin.join("brew");
+    fs::write(&brew, "#!/bin/sh\nexit 1\n").unwrap();
+    fs::set_permissions(&brew, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        "[brew]\ntaps=[]\nbrews=[]\ncasks=[]\n",
+    )
+    .unwrap();
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("PATH", &bin)
+        .args(["brew", "uninstall", "jq"])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains(&format!(
+        "not in {}: jq",
+        config.join("config.toml").display()
+    )));
+}

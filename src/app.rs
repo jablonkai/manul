@@ -1220,7 +1220,12 @@ fn brew_command(config: &mut Config, args: &[String]) -> Result<i32, String> {
         {
             return Ok(1);
         }
-        if !config.brew_brews.contains(package) && !config.brew_casks.contains(package) {
+        if config.brew_brews.contains(package)
+            || config.brew_casks.contains(package)
+            || config.legacy_brew_packages.contains(package)
+        {
+            println!("already in {}: {package}", config.user_config().display());
+        } else {
             if brew_item_installed("cask", package) {
                 config.brew_casks.push(package.clone());
             } else {
@@ -1249,6 +1254,8 @@ fn brew_command(config: &mut Config, args: &[String]) -> Result<i32, String> {
         {
             save_brew(config)?;
             println!("removed from {}: {package}", config.user_config().display());
+        } else {
+            println!("not in {}: {package}", config.user_config().display());
         }
     } else {
         return Err("usage: manul brew install|uninstall PACKAGE".into());

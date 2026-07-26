@@ -6,26 +6,19 @@ on:
   pull_request:
 
 jobs:
-  lint:
-    name: Syntax check + shellcheck (Linux)
-    runs-on: ubuntu-latest
+  rust:
+    name: Rust (${{ matrix.os }})
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - name: manul.sh is up to date with src/
-        run: ./build.sh && git diff --exit-code manul.sh
-      - name: bash -n
-        run: bash -n manul.sh
-      - name: shellcheck
-        run: shellcheck manul.sh build.sh
-
-  test:
-    name: bash 3.2 syntax check + bats (macOS)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: /bin/bash -n (target interpreter, bash 3.2)
-        run: /bin/bash -n manul.sh
-      - name: Install bats-core
-        run: brew install bats-core
-      - name: Run bats tests
-        run: bats tests/
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: cargo run -- --list

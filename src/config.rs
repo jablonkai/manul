@@ -1,0 +1,429 @@
+use std::collections::BTreeMap;
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub skill_targets: Vec<String>,
+    pub agents: Vec<String>,
+    pub enabled_groups: Vec<String>,
+    pub extra_skills: Vec<String>,
+    pub skip_steps: Vec<String>,
+    pub android_sdk_packages: Vec<String>,
+    pub init_brew_formulas: Vec<String>,
+    pub init_brew_casks: Vec<String>,
+    pub rtk_agents: Vec<String>,
+    pub pin_sha256: Vec<String>,
+    pub flutter_dir: PathBuf,
+    pub source_repo: String,
+    pub agents_path: String,
+    pub claude_md_path: String,
+    pub manul_repo: String,
+    pub manul_install_path: PathBuf,
+    pub groups: BTreeMap<String, Vec<String>>,
+    pub brew_taps: Vec<String>,
+    pub brew_brews: Vec<String>,
+    pub brew_casks: Vec<String>,
+    pub legacy_brew_packages: Vec<String>,
+    pub config_dir: PathBuf,
+}
+
+fn home() -> PathBuf {
+    env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        let mut c = Self {
+            skill_targets: vec!["claude-code", "antigravity", "common"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            agents: vec![
+                "delegate-scout",
+                "flutter-dev",
+                "ios-macos-dev",
+                "kmp-compose-dev",
+                "skill-smith",
+                "ultra-data",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            enabled_groups: Vec::new(),
+            extra_skills: Vec::new(),
+            skip_steps: vec!["brew-casks", "brew-cleanup", "brew-doctor", "cleanup"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            android_sdk_packages: vec![
+                "platform-tools",
+                "emulator",
+                "platforms/android-35",
+                "build-tools/35.0.0",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            init_brew_formulas: vec![
+                "node|node",
+                "pipx|pipx",
+                "uv|uv",
+                "gh|gh",
+                "mo|tw93/tap/mole",
+                "opencode|opencode",
+                "kilo|kilo-org/tap/kilo",
+                "rtk|rtk",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            init_brew_casks: vec![
+                "claude|claude-code",
+                "copilot|copilot-cli",
+                "codex|codex",
+                "agy|antigravity-cli",
+                "cursor-agent|cursor-cli",
+                "kiro-cli|kiro-cli",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            rtk_agents: vec![
+                "Claude Code|claude|--global --auto-patch",
+                "Cursor|cursor-agent|--agent cursor --global --auto-patch",
+                "OpenCode|opencode|--opencode --global --auto-patch",
+                "Codex|codex|--codex --global",
+                "Copilot|copilot|--copilot --global --auto-patch",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            pin_sha256: Vec::new(),
+            flutter_dir: home().join("Utils/flutter"),
+            source_repo: "jablonkai/agent-tools".into(),
+            agents_path: "agents".into(),
+            claude_md_path: "instructions/CLAUDE.md".into(),
+            manul_repo: "jablonkai/manul".into(),
+            manul_install_path: PathBuf::from("/usr/local/bin/manul"),
+            groups: BTreeMap::new(),
+            brew_taps: Vec::new(),
+            brew_brews: Vec::new(),
+            brew_casks: Vec::new(),
+            legacy_brew_packages: Vec::new(),
+            config_dir: env::var_os("MANUL_CONFIG_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home().join(".config/manul")),
+        };
+        c.apply_str(
+            include_str!("../config.local.toml"),
+            "embedded config.local.toml",
+        )
+        .expect("embedded config must be valid");
+        c
+    }
+}
+
+impl Config {
+    pub fn load() -> Result<Self, String> {
+        let mut c = Self::default();
+        let path = c.user_config();
+        if path.is_file() {
+            c.apply_file(&path)?;
+        } else if c.config_dir.join("config.sh").is_file() {
+            eprintln!(
+                "manul: WARNING: legacy config at {} is no longer loaded — migrate it to {} ('manul config' creates a template)",
+                c.config_dir.join("config.sh").display(),
+                path.display()
+            );
+        }
+        Ok(c)
+    }
+
+    pub fn user_config(&self) -> PathBuf {
+        self.config_dir.join("config.toml")
+    }
+    pub fn registry_file(&self) -> PathBuf {
+        self.config_dir.join("projects")
+    }
+
+    pub fn apply_file(&mut self, path: &Path) -> Result<(), String> {
+        let text =
+            fs::read_to_string(path).map_err(|e| format!("manul: {}: {e}", path.display()))?;
+        self.apply_str(&text, &path.display().to_string())
+    }
+
+    pub fn apply_str(&mut self, text: &str, source: &str) -> Result<(), String> {
+        let mut root: toml::Table =
+            toml::from_str(text).map_err(|e| format!("manul: {source}: {e}"))?;
+        // Older manul versions could save root keys after [brew]. TOML scopes
+        // those keys into the table, so lift only the known root keys back out
+        // before strict validation.
+        let mut misplaced = Vec::new();
+        if let Some(brew) = root.get_mut("brew").and_then(toml::Value::as_table_mut) {
+            for key in brew
+                .keys()
+                .filter(|key| is_root_key(key))
+                .cloned()
+                .collect::<Vec<_>>()
+            {
+                misplaced.push((key.clone(), brew.remove(&key).expect("key came from table")));
+            }
+        }
+        for (key, value) in misplaced {
+            root.insert(key, value);
+        }
+        for (key, value) in root {
+            match key.as_str() {
+                "skill_targets" => self.skill_targets = strings(value, source, &key)?,
+                "agents" => self.agents = strings(value, source, &key)?,
+                "enabled_groups" => self.enabled_groups = strings(value, source, &key)?,
+                "extra_skills" => self.extra_skills = strings(value, source, &key)?,
+                "skip_steps" => self.skip_steps = strings(value, source, &key)?,
+                "android_sdk_packages" => self.android_sdk_packages = strings(value, source, &key)?,
+                "init_brew_formulas" => self.init_brew_formulas = strings(value, source, &key)?,
+                "init_brew_casks" => self.init_brew_casks = strings(value, source, &key)?,
+                "rtk_agents" => self.rtk_agents = strings(value, source, &key)?,
+                "pin_sha256" => self.pin_sha256 = strings(value, source, &key)?,
+                "flutter_dir" => self.flutter_dir = expand_home(string(value, source, &key)?),
+                "source_repo" => self.source_repo = string(value, source, &key)?,
+                "agents_path" => self.agents_path = string(value, source, &key)?,
+                "claude_md_path" => self.claude_md_path = string(value, source, &key)?,
+                "manul_repo" => self.manul_repo = string(value, source, &key)?,
+                "manul_install_path" => {
+                    self.manul_install_path = expand_home(string(value, source, &key)?)
+                }
+                "skill_groups" => apply_groups(&mut self.groups, value, false, source)?,
+                "skill_groups_extra" => apply_groups(&mut self.groups, value, true, source)?,
+                "brew" => self.apply_brew(value, source)?,
+                _ => return Err(format!("manul: {source}: unknown key '{key}'")),
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_brew(&mut self, value: toml::Value, source: &str) -> Result<(), String> {
+        let table = value
+            .as_table()
+            .ok_or_else(|| format!("manul: {source}: [brew] must be a table"))?;
+        for (key, value) in table {
+            let values = strings(value.clone(), source, key)?;
+            if values.iter().any(|v| !valid_brew_package(v)) {
+                let bad = values.iter().find(|v| !valid_brew_package(v)).unwrap();
+                return Err(format!(
+                    "manul: {source}: invalid Homebrew package name '{bad}'"
+                ));
+            }
+            match key.as_str() {
+                "taps" => {
+                    self.legacy_brew_packages.clear();
+                    self.brew_taps = values;
+                }
+                "brews" | "formulas" => {
+                    self.legacy_brew_packages.clear();
+                    self.brew_brews = values;
+                }
+                "casks" => {
+                    self.legacy_brew_packages.clear();
+                    self.brew_casks = values;
+                }
+                "packages" => {
+                    self.brew_taps.clear();
+                    self.brew_brews.clear();
+                    self.brew_casks.clear();
+                    self.legacy_brew_packages = values;
+                }
+                _ => return Err(format!("manul: {source}: unknown key '{key}' in [brew]")),
+            }
+        }
+        Ok(())
+    }
+}
+
+fn strings(value: toml::Value, source: &str, key: &str) -> Result<Vec<String>, String> {
+    value
+        .as_array()
+        .ok_or_else(|| format!("manul: {source}: '{key}' expects an array"))?
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| format!("manul: {source}: '{key}' accepts only strings"))
+        })
+        .collect()
+}
+fn string(value: toml::Value, source: &str, key: &str) -> Result<String, String> {
+    value
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| format!("manul: {source}: '{key}' expects a string"))
+}
+fn apply_groups(
+    groups: &mut BTreeMap<String, Vec<String>>,
+    value: toml::Value,
+    append: bool,
+    source: &str,
+) -> Result<(), String> {
+    let table = value
+        .as_table()
+        .ok_or_else(|| format!("manul: {source}: skill groups must be a table"))?;
+    for (name, value) in table {
+        if !valid_group(name) {
+            return Err(format!("manul: {source}: invalid skill group '{name}'"));
+        }
+        let entries = strings(value.clone(), source, name)?;
+        if append {
+            groups.entry(name.clone()).or_default().extend(entries);
+        } else {
+            groups.insert(name.clone(), entries);
+        }
+    }
+    Ok(())
+}
+fn valid_group(s: &str) -> bool {
+    let mut c = s.chars();
+    matches!(c.next(), Some('a'..='z'))
+        && c.all(|x| x.is_ascii_lowercase() || x.is_ascii_digit() || x == '_')
+}
+fn is_root_key(key: &str) -> bool {
+    matches!(
+        key,
+        "skill_targets"
+            | "agents"
+            | "enabled_groups"
+            | "extra_skills"
+            | "skip_steps"
+            | "android_sdk_packages"
+            | "init_brew_formulas"
+            | "init_brew_casks"
+            | "rtk_agents"
+            | "pin_sha256"
+            | "flutter_dir"
+            | "source_repo"
+            | "agents_path"
+            | "claude_md_path"
+            | "manul_repo"
+            | "manul_install_path"
+    )
+}
+pub fn valid_brew_package(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('-')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "@+._/-".contains(c))
+}
+fn expand_home(value: String) -> PathBuf {
+    if value == "~" {
+        home()
+    } else if let Some(rest) = value.strip_prefix("~/") {
+        home().join(rest)
+    } else {
+        PathBuf::from(value)
+    }
+}
+
+pub const USER_CONFIG_TEMPLATE: &str = r#"# manul user config (TOML)
+# Values here override the embedded defaults.
+#enabled_groups = ["base", "kmp", "android", "flutter"]
+#skip_steps = ["brew-casks", "brew-cleanup", "brew-doctor", "cleanup"]
+#extra_skills = ["gh:owner/repo|skills/my-skill"]
+#pin_sha256 = ["sdkman|<sha256>"]
+
+#[brew]
+#taps = ["tw93/tap"]
+#brews = ["jq", "ffmpeg"]
+#casks = ["visual-studio-code"]
+
+#[skill_groups]
+#web = ["gh:owner/repo|skills/react-skill"]
+"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn rejects_unknown_key() {
+        assert!(Config::default().apply_str("wat = []", "x").is_err());
+    }
+    #[test]
+    fn layers_groups() {
+        let mut c = Config::default();
+        c.apply_str("[skill_groups_extra]\nbase=[\"gh:a/b|x\"]", "x")
+            .unwrap();
+        assert!(c.groups["base"].contains(&"gh:a/b|x".into()));
+    }
+    #[test]
+    fn validates_brew_names() {
+        assert!(valid_brew_package("a/b@1"));
+        assert!(!valid_brew_package("--oops"));
+    }
+    #[test]
+    fn overrides_scalars_and_expands_home() {
+        let mut c = Config::default();
+        c.apply_str(
+            "source_repo = \"other/repo\"\nflutter_dir = \"~/sdk/flutter\"",
+            "x",
+        )
+        .unwrap();
+        assert_eq!(c.source_repo, "other/repo");
+        assert!(c.flutter_dir.ends_with("sdk/flutter"));
+    }
+    #[test]
+    fn parses_multiline_arrays_and_hashes_in_strings() {
+        let mut c = Config::default();
+        c.apply_str(
+            "agents = [\n \"one\", # comment\n \"two#literal\",\n]\n",
+            "x",
+        )
+        .unwrap();
+        assert_eq!(c.agents, vec!["one", "two#literal"]);
+    }
+    #[test]
+    fn typed_brew_overrides_defaults() {
+        let mut c = Config::default();
+        c.apply_str(
+            "[brew]\ntaps=[]\nbrews=[\"jq\"]\ncasks=[\"visual-studio-code\"]",
+            "x",
+        )
+        .unwrap();
+        assert!(c.brew_taps.is_empty());
+        assert_eq!(c.brew_brews, vec!["jq"]);
+        assert_eq!(c.brew_casks, vec!["visual-studio-code"]);
+    }
+    #[test]
+    fn legacy_brew_list_clears_typed_defaults() {
+        let mut c = Config::default();
+        c.apply_str("[brew]\npackages=[\"jq\"]", "x").unwrap();
+        assert!(c.brew_taps.is_empty());
+        assert!(c.brew_brews.is_empty());
+        assert_eq!(c.legacy_brew_packages, vec!["jq"]);
+    }
+    #[test]
+    fn recovers_root_keys_misplaced_after_brew() {
+        let mut c = Config::default();
+        c.apply_str(
+            "[brew]\nbrews=[\"jq\"]\nsource_repo=\"other/repo\"",
+            "legacy",
+        )
+        .unwrap();
+        assert_eq!(c.source_repo, "other/repo");
+        assert_eq!(c.brew_brews, vec!["jq"]);
+    }
+    #[test]
+    fn rejects_wrong_types_unknown_sections_and_unsafe_packages() {
+        assert!(
+            Config::default()
+                .apply_str("agents = \"one\"", "x")
+                .is_err()
+        );
+        assert!(Config::default().apply_str("[unknown]\nx=[]", "x").is_err());
+        assert!(
+            Config::default()
+                .apply_str("[brew]\nbrews=[\"--force\"]", "x")
+                .is_err()
+        );
+    }
+}

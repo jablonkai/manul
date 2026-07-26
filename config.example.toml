@@ -1,20 +1,16 @@
 # Example manul user config — copy to ~/.config/manul/config.toml (or run
 # `manul config`, which creates a starter template there and opens it).
 #
-# Repo-local defaults may also be supplied in config.local.toml in the repo root.
-# That file is loaded before ~/.config/manul/config.toml; assignments here
-# replace the default values.
+# Repository defaults from config.local.toml are compiled into the binary;
+# assignments here replace those default values.
 #
 # The config is loaded after the built-in defaults; an assignment here
 # REPLACES the default value (except [skill_groups_extra], which appends).
-# Supported syntax — a TOML subset parsed by manul itself:
-#   key = "string", key = ["item", ...] (multi-line OK), # comments,
-#   and the [brew], [skill_groups] / [skill_groups_extra] tables.
+# The file is parsed as standard TOML. Supported manul values are strings,
+# string arrays, and the [brew], [skill_groups] / [skill_groups_extra] tables.
 # Unknown keys or sections are hard errors, so typos don't pass silently.
 #
-# NOTE: top-level keys must appear BEFORE [brew], [skill_groups], and
-# [skill_groups_extra] — everything after a [section] header belongs to
-# that section.
+# Standard TOML table scoping applies: keep top-level keys before table headers.
 
 # ---------------------------------------------------------------------------
 # Skills

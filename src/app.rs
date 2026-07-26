@@ -1,0 +1,1391 @@
+use crate::VERSION;
+use crate::config::{Config, USER_CONFIG_TEMPLATE, valid_brew_package};
+use crate::projects::{self, PROJECT_CONFIG_TEMPLATE, Registry};
+use crate::runner::{ResultKind, RunResult, Runner, have};
+use crate::skills;
+use sha2::{Digest, Sha256};
+use std::env;
+use std::ffi::OsString;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+#[derive(Clone, Copy)]
+struct Step {
+    id: &'static str,
+    title: &'static str,
+}
+const STEPS: &[Step] = &[
+    Step {
+        id: "self",
+        title: "manul: self-update",
+    },
+    Step {
+        id: "brew-install",
+        title: "Homebrew: install configured taps, formulae, and casks",
+    },
+    Step {
+        id: "brew-update",
+        title: "Homebrew: refresh metadata and show outdated packages",
+    },
+    Step {
+        id: "brew-upgrade",
+        title: "Homebrew: upgrade formulae",
+    },
+    Step {
+        id: "brew-casks",
+        title: "Homebrew: upgrade casks",
+    },
+    Step {
+        id: "brew-cleanup",
+        title: "Homebrew: remove all cached downloads",
+    },
+    Step {
+        id: "brew-doctor",
+        title: "Homebrew: run diagnostic checks",
+    },
+    Step {
+        id: "android",
+        title: "Android: CLI update + SDK packages update",
+    },
+    Step {
+        id: "android-skills",
+        title: "Android skills: install/update via skills.sh",
+    },
+    Step {
+        id: "flutter",
+        title: "Flutter: upgrade",
+    },
+    Step {
+        id: "sdk",
+        title: "SDKMAN: update and warm up Kotlin toolchain",
+    },
+    Step {
+        id: "rust",
+        title: "Rust toolchain: rustup update",
+    },
+    Step {
+        id: "pipx",
+        title: "pipx: upgrade all packages",
+    },
+    Step {
+        id: "gh-ext",
+        title: "GitHub CLI extensions: upgrade all",
+    },
+    Step {
+        id: "skills",
+        title: "Agent skills: install/update via skills.sh",
+    },
+    Step {
+        id: "projects",
+        title: "Project skills: refresh registered projects",
+    },
+    Step {
+        id: "agents",
+        title: "Custom agents: sync from configured repository",
+    },
+    Step {
+        id: "claude-md",
+        title: "Global CLAUDE.md: sync from configured repository",
+    },
+    Step {
+        id: "cleanup",
+        title: "Cleanup: package-manager and developer caches",
+    },
+    Step {
+        id: "mo-clean",
+        title: "mo: clean",
+    },
+    Step {
+        id: "mo-optimize",
+        title: "mo: optimize",
+    },
+    Step {
+        id: "macos",
+        title: "macOS system updates (check only)",
+    },
+];
+const BREW_ALIAS: &[&str] = &["brew-update", "brew-upgrade", "brew-casks", "brew-cleanup"];
+
+#[derive(Default)]
+struct Options {
+    dry_run: bool,
+    init: bool,
+    only: Vec<String>,
+    skip: Vec<String>,
+}
+
+pub fn run(args: Vec<String>) -> Result<i32, String> {
+    let mut config = Config::load()?;
+    if let Some(first) = args.first().map(String::as_str) {
+        match first {
+            "project" => return project_command(&config, &args[1..]),
+            "config" => return config_command(&config, &args[1..]),
+            "brew"
+                if matches!(
+                    args.get(1).map(String::as_str),
+                    Some("install" | "uninstall")
+                ) =>
+            {
+                return brew_command(&mut config, &args[1..]);
+            }
+            _ => {}
+        }
+    }
+    let options = parse_options(&args, &config)?;
+    let mut app = App {
+        config,
+        runner: Runner::new(options.dry_run),
+        brew_checked: false,
+    };
+    app.auto_register()?;
+    if options.init {
+        app.runner
+            .step("Init: install the full toolchain from scratch");
+        app.init();
+    }
+    for step in STEPS {
+        if should_run(
+            step.id,
+            &options.only,
+            &options.skip,
+            &app.config.skip_steps,
+        ) {
+            app.runner.step(step.title);
+            app.run_step(step.id);
+        }
+    }
+    app.runner.summary();
+    if options.init {
+        print_auth_reminder();
+    }
+    Ok(i32::from(app.runner.failed))
+}
+
+fn parse_options(args: &[String], config: &Config) -> Result<Options, String> {
+    let mut o = Options::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-h" | "--help" => {
+                usage(config);
+                std::process::exit(0);
+            }
+            "-V" | "--version" => {
+                println!("manul {VERSION}");
+                std::process::exit(0);
+            }
+            "-l" | "--list" => {
+                list_steps(config);
+                std::process::exit(0);
+            }
+            "-n" | "--dry-run" => o.dry_run = true,
+            "init" => o.init = true,
+            "-o" | "--only" | "-s" | "--skip" => {
+                let flag = args[i].clone();
+                i += 1;
+                let value = args
+                    .get(i)
+                    .ok_or_else(|| format!("error: {flag} requires an argument"))?;
+                add_csv(
+                    if flag == "-s" || flag == "--skip" {
+                        &mut o.skip
+                    } else {
+                        &mut o.only
+                    },
+                    value,
+                );
+            }
+            x if x.starts_with("--only=") => add_csv(&mut o.only, &x[7..]),
+            x if x.starts_with("--skip=") => add_csv(&mut o.skip, &x[7..]),
+            "--" => {
+                o.only.extend_from_slice(&args[i + 1..]);
+                break;
+            }
+            x if x.starts_with('-') => return Err(format!("error: unknown option: {x}")),
+            x => o.only.push(x.into()),
+        }
+        i += 1;
+    }
+    let used_alias = o.only.iter().chain(&o.skip).any(|s| s == "brew");
+    o.only = expand_alias(o.only);
+    o.skip = expand_alias(o.skip);
+    if used_alias {
+        eprintln!(
+            "warning: 'brew' is deprecated; use brew-update, brew-upgrade, brew-casks, and brew-cleanup"
+        );
+    }
+    for id in o.only.iter().chain(&o.skip) {
+        if !STEPS.iter().any(|s| s.id == id) {
+            return Err(format!(
+                "error: unknown step id: {id}\nrun 'manul --list' to see available IDs"
+            ));
+        }
+    }
+    for id in &config.skip_steps {
+        if id != "brew" && !STEPS.iter().any(|s| s.id == id) {
+            eprintln!("warning: unknown step id in skip_steps (config): {id}");
+        }
+    }
+    Ok(o)
+}
+fn add_csv(out: &mut Vec<String>, value: &str) {
+    out.extend(
+        value
+            .split(',')
+            .filter(|x| !x.is_empty())
+            .map(str::to_owned),
+    );
+}
+fn expand_alias(items: Vec<String>) -> Vec<String> {
+    items
+        .into_iter()
+        .flat_map(|x| {
+            if x == "brew" {
+                BREW_ALIAS.iter().map(|s| (*s).to_owned()).collect()
+            } else {
+                vec![x]
+            }
+        })
+        .collect()
+}
+pub fn should_run(id: &str, only: &[String], skip: &[String], configured_skip: &[String]) -> bool {
+    (only.is_empty() || only.iter().any(|x| x == id))
+        && !skip.iter().any(|x| x == id)
+        && (!only.is_empty()
+            || !configured_skip
+                .iter()
+                .flat_map(|x| {
+                    if x == "brew" {
+                        BREW_ALIAS.to_vec()
+                    } else {
+                        vec![x.as_str()]
+                    }
+                })
+                .any(|x| x == id))
+}
+
+struct App {
+    config: Config,
+    runner: Runner,
+    brew_checked: bool,
+}
+impl App {
+    fn auto_register(&mut self) -> Result<(), String> {
+        let cwd = env::current_dir().map_err(|e| e.to_string())?;
+        if let Some(root) = projects::find_root(&cwd) {
+            let registry = Registry::new(&self.config);
+            if !registry.contains(&root) {
+                if self.runner.dry_run {
+                    println!("[dry-run] would register project: {}", root.display());
+                } else {
+                    registry.add(&root)?;
+                    println!("registered project for skill updates: {}", root.display());
+                }
+            }
+        }
+        Ok(())
+    }
+    fn run_step(&mut self, id: &str) {
+        match id {
+            "self" => self.self_update(),
+            "brew-install" => self.brew_install(),
+            "brew-update" => {
+                self.simple_if(
+                    "brew",
+                    "brew update",
+                    "brew",
+                    &["update", "--verbose"],
+                    "Homebrew not installed",
+                    true,
+                );
+                if have("brew") {
+                    self.runner
+                        .command("brew outdated", "brew", ["outdated", "--verbose"]);
+                }
+            }
+            "brew-upgrade" => self.brew_upgrade(false),
+            "brew-casks" => self.brew_upgrade(true),
+            "brew-cleanup" => self.simple_if(
+                "brew",
+                "brew cleanup --prune",
+                "brew",
+                &["cleanup", "--prune=all"],
+                "Homebrew not installed",
+                true,
+            ),
+            "brew-doctor" => self.simple_if(
+                "brew",
+                "brew doctor",
+                "brew",
+                &["doctor"],
+                "Homebrew not installed",
+                true,
+            ),
+            "android" => {
+                self.simple_if(
+                    "android",
+                    "android update",
+                    "android",
+                    &["update"],
+                    "not installed",
+                    true,
+                );
+                if have("android") {
+                    self.runner
+                        .command("android sdk update", "android", ["sdk", "update"]);
+                }
+            }
+            "android-skills" => self.install_skills(true, None),
+            "flutter" => self.simple_if(
+                "flutter",
+                "flutter upgrade --force",
+                "flutter",
+                &["upgrade", "--force"],
+                "not installed",
+                true,
+            ),
+            "sdk" => self.sdk(),
+            "rust" => self.simple_if(
+                "rustup",
+                "rustup update",
+                "rustup",
+                &["update"],
+                "not installed",
+                true,
+            ),
+            "pipx" => self.simple_if(
+                "pipx",
+                "pipx upgrade-all",
+                "pipx",
+                &["upgrade-all"],
+                "not installed",
+                true,
+            ),
+            "gh-ext" => self.simple_if(
+                "gh",
+                "gh extension upgrade --all",
+                "gh",
+                &["extension", "upgrade", "--all"],
+                "not installed",
+                true,
+            ),
+            "skills" => self.install_skills(false, None),
+            "projects" => self.refresh_projects(),
+            "agents" => self.sync_agents(),
+            "claude-md" => self.sync_claude_md(),
+            "cleanup" => self.cleanup(),
+            "mo-clean" => self.simple_if("mo", "mo clean", "mo", &["clean"], "not installed", true),
+            "mo-optimize" => self.simple_if(
+                "mo",
+                "mo optimize",
+                "mo",
+                &["optimize"],
+                "not installed",
+                true,
+            ),
+            "macos" => self.simple_if(
+                "softwareupdate",
+                "softwareupdate -l",
+                "softwareupdate",
+                &["-l"],
+                "not available",
+                true,
+            ),
+            _ => {}
+        }
+    }
+    fn simple_if(
+        &mut self,
+        check: &str,
+        label: &str,
+        cmd: &str,
+        args: &[&str],
+        reason: &str,
+        record: bool,
+    ) {
+        if have(check) {
+            self.runner.command(label, cmd, args);
+        } else if record {
+            self.runner.skip(label, reason);
+        }
+    }
+    fn brew_install(&mut self) {
+        if self.brew_checked {
+            return;
+        }
+        self.brew_checked = true;
+        if !have("brew") {
+            self.runner.skip("brew install", "Homebrew not installed");
+            return;
+        }
+        let mut configured: Vec<(&str, String)> = Vec::new();
+        configured.extend(self.config.brew_taps.iter().cloned().map(|x| ("tap", x)));
+        configured.extend(self.config.brew_brews.iter().cloned().map(|x| ("brew", x)));
+        configured.extend(self.config.brew_casks.iter().cloned().map(|x| ("cask", x)));
+        configured.extend(
+            self.config
+                .legacy_brew_packages
+                .iter()
+                .cloned()
+                .map(|x| ("package", x)),
+        );
+        if configured.is_empty() {
+            self.runner.skip("brew install", "no packages configured");
+            return;
+        }
+        for (kind, package) in configured {
+            if brew_item_installed(kind, &package) {
+                self.runner
+                    .skip(format!("brew {kind} {package}"), "already installed");
+                continue;
+            }
+            let args: Vec<&str> = match kind {
+                "tap" => vec!["tap", &package],
+                "brew" => vec!["install", "--formula", &package],
+                "cask" => vec!["install", "--cask", &package],
+                _ => vec!["install", &package],
+            };
+            self.runner
+                .command(format!("brew {kind} {package}"), "brew", args);
+        }
+    }
+    fn brew_upgrade(&mut self, casks: bool) {
+        if !have("brew") {
+            self.runner.skip(
+                if casks { "brew casks" } else { "brew upgrade" },
+                "Homebrew not installed",
+            );
+            return;
+        }
+        let args = if casks {
+            vec!["upgrade", "--cask", "--yes", "--no-quit", "--verbose"]
+        } else {
+            vec!["upgrade", "--formula", "--yes", "--verbose"]
+        };
+        self.runner.command_env(
+            if casks { "brew casks" } else { "brew upgrade" },
+            "brew",
+            args,
+            &[(
+                OsString::from("HOMEBREW_NO_INSTALL_CLEANUP"),
+                OsString::from("1"),
+            )],
+        );
+    }
+    fn self_update(&mut self) {
+        let current = env::current_exe().unwrap_or_default();
+        if current != self.config.manul_install_path {
+            self.runner.skip(
+                "manul self-update",
+                format!(
+                    "running {}, not installed {}",
+                    current.display(),
+                    self.config.manul_install_path.display()
+                ),
+            );
+            return;
+        }
+        if !have("cargo") {
+            self.runner.skip("manul self-update", "cargo not installed");
+            return;
+        }
+        let temp = match tempfile::tempdir() {
+            Ok(t) => t,
+            Err(e) => {
+                self.runner.skip("manul self-update", e.to_string());
+                return;
+            }
+        };
+        let url = format!("https://github.com/{}.git", self.config.manul_repo);
+        if self.runner.command(
+            "build latest manul",
+            "cargo",
+            [
+                "install",
+                "--git",
+                &url,
+                "--root",
+                temp.path().to_str().unwrap(),
+                "--force",
+            ],
+        ) && !self.runner.dry_run
+        {
+            let built = temp.path().join("bin/manul");
+            if let Err(e) = fs::copy(&built, &self.config.manul_install_path) {
+                self.runner.failed = true;
+                eprintln!("self-update install failed: {e}");
+            }
+        }
+    }
+    fn skills_command() -> Option<Vec<String>> {
+        if have("skills") {
+            Some(vec!["skills".into()])
+        } else if have("npx") {
+            Some(vec!["npx".into(), "--yes".into(), "skills@latest".into()])
+        } else {
+            None
+        }
+    }
+    fn install_skills(
+        &mut self,
+        android_only: bool,
+        project: Option<(&Path, &projects::ProjectConfig)>,
+    ) {
+        let Some(mut command) = Self::skills_command() else {
+            self.runner
+                .skip("skills", "skills.sh CLI unavailable (needs npx or skills)");
+            return;
+        };
+        let (selected, extras, targets) = match project {
+            Some((_, p)) => (&p.groups, &p.skills, &p.targets),
+            None => (
+                &self.config.enabled_groups,
+                &self.config.extra_skills,
+                &self.config.skill_targets,
+            ),
+        };
+        let resolved = match skills::resolve(&self.config.groups, selected, extras) {
+            Ok(r) => r,
+            Err(e) => {
+                self.runner.skip("skills", e);
+                return;
+            }
+        };
+        for warning in &resolved.warnings {
+            eprintln!("warning: {warning}");
+        }
+        let agents = skills::agents(targets);
+        let cwd = project.map(|(p, _)| p);
+        if android_only {
+            if resolved.android.is_empty() {
+                self.runner
+                    .skip("android skills", "no android skills in enabled groups");
+                return;
+            }
+            let mut args = command.split_off(1);
+            args.extend(["add".into(), "android/skills".into(), "-s".into()]);
+            args.extend(resolved.android);
+            args.push("-a".into());
+            args.extend(agents);
+            if cwd.is_none() {
+                args.push("-g".into());
+            }
+            args.push("-y".into());
+            if let Some(dir) = cwd {
+                self.runner
+                    .command_at("skills add android/skills", dir, &command[0], args);
+            } else {
+                self.runner
+                    .command("skills add android/skills", &command[0], args);
+            }
+            return;
+        }
+        for (repo, names) in skills::by_repo(&resolved) {
+            let mut args = command[1..].to_vec();
+            args.extend(["add".into(), repo.clone(), "-s".into()]);
+            args.extend(names);
+            args.push("-a".into());
+            args.extend(agents.clone());
+            if cwd.is_none() {
+                args.push("-g".into());
+            }
+            args.push("-y".into());
+            if let Some(dir) = cwd {
+                self.runner
+                    .command_at(format!("skills add {repo}"), dir, &command[0], args);
+            } else {
+                self.runner
+                    .command(format!("skills add {repo}"), &command[0], args);
+            }
+        }
+        if !resolved.android.is_empty() && project.is_some() {
+            self.install_skills(true, project);
+        }
+    }
+    fn refresh_projects(&mut self) {
+        let entries: Vec<_> = Registry::new(&self.config)
+            .entries()
+            .into_iter()
+            .filter(|p| p.is_dir())
+            .collect();
+        if entries.is_empty() {
+            self.runner.skip(
+                "project skills",
+                "no registered projects (see 'project add')",
+            );
+            return;
+        }
+        for root in entries {
+            match projects::load(&root) {
+                Ok(p) => self.install_skills(false, Some((&root, &p))),
+                Err(e) => self.runner.skip(format!("project {}", root.display()), e),
+            }
+        }
+    }
+    fn sdk(&mut self) {
+        let init = home().join(".sdkman/bin/sdkman-init.sh");
+        if !init.is_file() {
+            self.runner.skip("sdk", "SDKMAN not installed");
+            return;
+        }
+        for args in [
+            "selfupdate",
+            "update",
+            "upgrade",
+            "install kotlintoolchain",
+            "upgrade kotlintoolchain",
+        ] {
+            let script = format!(
+                "source '{}' && yes 2>/dev/null | sdk {args}",
+                init.display()
+            );
+            self.runner
+                .command(format!("sdk {args}"), "bash", ["-c", &script]);
+        }
+        self.simple_if(
+            "kotlin",
+            "kotlin toolchain warm-up",
+            "kotlin",
+            &["--version"],
+            "kotlin not on PATH",
+            true,
+        );
+    }
+    fn sync_agents(&mut self) {
+        if !have("gh") {
+            self.runner.skip("custom agents", "gh not installed");
+            return;
+        }
+        for name in self.config.agents.clone() {
+            let api = format!(
+                "repos/{}/contents/{}/{}.agent.md",
+                self.config.source_repo, self.config.agents_path, name
+            );
+            self.fetch_raw(
+                &api,
+                &home().join(".claude/agents").join(format!("{name}.md")),
+                format!("agent {name}"),
+            );
+        }
+    }
+    fn sync_claude_md(&mut self) {
+        if !have("gh") {
+            self.runner.skip("global CLAUDE.md", "gh not installed");
+            return;
+        }
+        let api = format!(
+            "repos/{}/contents/{}",
+            self.config.source_repo, self.config.claude_md_path
+        );
+        self.fetch_raw(
+            &api,
+            &home().join(".claude/CLAUDE.md"),
+            "global CLAUDE.md".into(),
+        );
+    }
+    fn fetch_raw(&mut self, api: &str, dest: &Path, label: String) {
+        if self.runner.dry_run {
+            self.runner.command(
+                label,
+                "gh",
+                ["api", api, "-H", "Accept: application/vnd.github.raw+json"],
+            );
+            return;
+        }
+        let output = Command::new("gh")
+            .args(["api", api, "-H", "Accept: application/vnd.github.raw+json"])
+            .output();
+        match output {
+            Ok(o) if o.status.success() && !o.stdout.is_empty() => {
+                if let Some(parent) = dest.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                match fs::write(dest, o.stdout) {
+                    Ok(()) => self.runner.results.push(RunResult {
+                        kind: ResultKind::Ok,
+                        label,
+                        detail: dest.display().to_string(),
+                    }),
+                    Err(e) => {
+                        self.runner.failed = true;
+                        self.runner.results.push(RunResult {
+                            kind: ResultKind::Failed,
+                            label,
+                            detail: e.to_string(),
+                        });
+                    }
+                }
+            }
+            Ok(o) => {
+                self.runner.failed = true;
+                eprintln!("{}", String::from_utf8_lossy(&o.stderr));
+            }
+            Err(e) => {
+                self.runner.failed = true;
+                eprintln!("{e}");
+            }
+        }
+    }
+    fn cleanup(&mut self) {
+        let commands: &[(&str, &[&str])] = &[
+            ("npm", &["cache", "clean", "--force"]),
+            ("pnpm", &["store", "prune"]),
+            ("yarn", &["cache", "clean"]),
+            ("poetry", &["cache", "clear", "--all"]),
+            ("gem", &["cleanup"]),
+            ("dotnet", &["nuget", "locals", "all", "--clear"]),
+            ("docker", &["system", "prune", "-f"]),
+        ];
+        for (cmd, args) in commands {
+            self.simple_if(
+                cmd,
+                &format!("{cmd} {}", args.join(" ")),
+                cmd,
+                args,
+                "not installed",
+                false,
+            );
+        }
+        if have("pip") {
+            self.runner
+                .command("pip cache purge", "pip", ["cache", "purge"]);
+        } else if have("pip3") {
+            self.runner
+                .command("pip3 cache purge", "pip3", ["cache", "purge"]);
+        }
+        let dirs = [
+            "Library/Caches/deno",
+            ".bun/install/cache",
+            "Library/Caches/ms-playwright",
+            ".m2/repository",
+            ".gradle/caches",
+            ".cargo/registry/cache",
+            "Library/Caches/go-build",
+            ".cocoapods/repos",
+            "Library/Developer/Xcode/DerivedData",
+            "Library/Caches/org.swift.swiftpm",
+            "Library/Caches/JetBrains",
+            ".bazel",
+            ".cache/pants",
+        ];
+        for rel in dirs {
+            let path = home().join(rel);
+            if path.is_dir() {
+                self.runner.command(
+                    format!("rm -rf ~/{}", rel),
+                    "rm",
+                    [OsString::from("-rf"), path.into_os_string()],
+                );
+            }
+        }
+        let google_caches = home().join("Library/Caches/Google");
+        if let Ok(entries) = fs::read_dir(&google_caches) {
+            for path in entries.flatten().map(|e| e.path()).filter(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with("AndroidStudio"))
+            }) {
+                self.runner.command(
+                    format!(
+                        "rm -rf ~/{path}",
+                        path = path.strip_prefix(home()).unwrap_or(&path).display()
+                    ),
+                    "rm",
+                    [OsString::from("-rf"), path.into_os_string()],
+                );
+            }
+        }
+        let library_caches = home().join("Library/Caches");
+        if let Ok(entries) = fs::read_dir(&library_caches) {
+            for path in entries.flatten().map(|e| e.path()) {
+                self.runner.command(
+                    format!(
+                        "rm -rf ~/Library/Caches/{}",
+                        path.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                    "rm",
+                    [OsString::from("-rf"), path.into_os_string()],
+                );
+            }
+        }
+    }
+    fn init(&mut self) {
+        let mut paths = vec![
+            home().join(".local/bin"),
+            home().join(".cargo/bin"),
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/local/bin"),
+            self.config.flutter_dir.join("bin"),
+        ];
+        if let Some(current) = env::var_os("PATH") {
+            paths.extend(env::split_paths(&current));
+        }
+        if let Ok(path) = env::join_paths(paths) {
+            // manul is single-threaded, so no other thread can concurrently
+            // read or mutate the process environment.
+            unsafe { env::set_var("PATH", path) };
+        }
+        if cfg!(target_os = "macos") {
+            if Command::new("xcode-select")
+                .arg("-p")
+                .status()
+                .is_ok_and(|s| s.success())
+            {
+                self.runner
+                    .skip("install Xcode Command Line Tools", "already installed");
+            } else {
+                self.runner.command(
+                    "install Xcode Command Line Tools",
+                    "xcode-select",
+                    ["--install"],
+                );
+            }
+        }
+        self.ensure("brew", "Homebrew", "bash", &["-c", "NONINTERACTIVE=1 bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\""]);
+        if !have("rustup") {
+            self.install_script_args("rustup", "Rust toolchain", "https://sh.rustup.rs", &["-y"]);
+        }
+        if have("android") {
+            self.runner.skip("install Android CLI", "already installed");
+        } else {
+            let os = if cfg!(target_os = "macos") {
+                "darwin"
+            } else {
+                "linux"
+            };
+            let arch = if cfg!(target_arch = "aarch64") {
+                "arm64"
+            } else {
+                "x86_64"
+            };
+            self.install_script(
+                "android",
+                "Android CLI",
+                &format!("https://dl.google.com/android/cli/latest/{os}_{arch}/install.sh"),
+            );
+        }
+        if have("android") {
+            self.runner.command("android init", "android", ["init"]);
+            let mut args = vec!["sdk".to_owned(), "install".to_owned()];
+            args.extend(self.config.android_sdk_packages.clone());
+            self.runner.command("android sdk install", "android", args);
+        }
+        for entry in self.config.init_brew_formulas.clone() {
+            if let Some((cmd, package)) = entry.split_once('|')
+                && !have(cmd)
+            {
+                self.runner.command(
+                    format!("brew install {package}"),
+                    "brew",
+                    ["install", package],
+                );
+            }
+        }
+        for entry in self.config.init_brew_casks.clone() {
+            if let Some((cmd, package)) = entry.split_once('|')
+                && !have(cmd)
+            {
+                self.runner.command(
+                    format!("brew install --cask {package}"),
+                    "brew",
+                    ["install", "--cask", package],
+                );
+            }
+        }
+        self.brew_install();
+        for entry in self.config.rtk_agents.clone() {
+            let parts: Vec<_> = entry.split('|').collect();
+            if parts.len() == 3 && have(parts[1]) {
+                let mut args = vec!["init"];
+                args.extend(parts[2].split_whitespace());
+                self.runner
+                    .command(format!("rtk init → {}", parts[0]), "rtk", args);
+            }
+        }
+        if have("gen-ai") {
+            self.runner
+                .skip("install Picsart gen-ai CLI", "already installed");
+        } else {
+            self.install_script(
+                "gen-ai",
+                "Picsart gen-ai CLI",
+                "https://picsart.com/gen-ai-cli/install.sh",
+            );
+        }
+        if have("npm") {
+            for (cmd, pkg) in [
+                ("skills", "skills@latest"),
+                ("ctx7", "ctx7@latest"),
+                ("playwright-cli", "@playwright/cli@latest"),
+            ] {
+                if !have(cmd) {
+                    self.runner.command(
+                        format!("npm install -g {pkg}"),
+                        "npm",
+                        ["install", "-g", pkg],
+                    );
+                }
+            }
+        }
+        if have("pipx") && !have("markitdown") {
+            self.runner.command(
+                "pipx install markitdown[all]",
+                "pipx",
+                ["install", "markitdown[all]"],
+            );
+        }
+        if !have("flutter") {
+            self.install_flutter();
+        } else {
+            self.runner.skip("install Flutter SDK", "already installed");
+        }
+        if self.config.flutter_dir.join("bin/flutter").is_file() {
+            let line = format!(
+                "export PATH=\"{}/bin:$PATH\"",
+                self.config.flutter_dir.display()
+            );
+            if let Err(e) = append_line_once(&home().join(".zprofile"), &line) {
+                self.runner.failed = true;
+                eprintln!("failed to update ~/.zprofile: {e}");
+            }
+        }
+        if home().join(".sdkman/bin/sdkman-init.sh").is_file() {
+            self.runner.skip("install SDKMAN", "already installed");
+        } else {
+            self.install_script("sdkman", "SDKMAN", "https://get.sdkman.io");
+        }
+    }
+    fn ensure(&mut self, command: &str, label: &str, installer: &str, args: &[&str]) {
+        if have(command) {
+            self.runner
+                .skip(format!("install {label}"), "already installed");
+        } else {
+            self.runner
+                .command(format!("install {label}"), installer, args);
+        }
+    }
+    fn install_script(&mut self, pin_label: &str, label: &str, url: &str) {
+        self.install_script_args(pin_label, label, url, &[]);
+    }
+    fn install_script_args(
+        &mut self,
+        pin_label: &str,
+        label: &str,
+        url: &str,
+        script_args: &[&str],
+    ) {
+        let temp = match tempfile::NamedTempFile::new() {
+            Ok(file) => file,
+            Err(e) => {
+                self.runner.skip(format!("install {label}"), e.to_string());
+                return;
+            }
+        };
+        let path = temp.path().to_owned();
+        if !self.runner.command(
+            format!("download {label} installer"),
+            "curl",
+            ["-fsSL", url, "-o", path.to_str().unwrap_or_default()],
+        ) || self.runner.dry_run
+        {
+            return;
+        }
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                self.runner.failed = true;
+                eprintln!("{e}");
+                return;
+            }
+        };
+        if let Err(e) = verify_sha(pin_label, &bytes, &self.config.pin_sha256) {
+            self.runner.failed = true;
+            eprintln!("error: {e}");
+            return;
+        }
+        if self.runner.command(
+            format!("validate {label} installer"),
+            "bash",
+            ["-n", path.to_str().unwrap_or_default()],
+        ) {
+            let mut args = vec![path.to_string_lossy().into_owned()];
+            args.extend(script_args.iter().map(|s| (*s).to_owned()));
+            self.runner
+                .command(format!("install {label}"), "bash", args);
+        }
+    }
+    fn install_flutter(&mut self) {
+        if !have("jq") && have("brew") {
+            self.runner
+                .command("brew install jq", "brew", ["install", "jq"]);
+        }
+        if !have("jq") {
+            self.runner.skip(
+                "install Flutter SDK",
+                "jq is required to read the release manifest",
+            );
+            return;
+        }
+        let parent = self
+            .config
+            .flutter_dir
+            .parent()
+            .unwrap_or_else(|| Path::new("."));
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "x64"
+        };
+        let pin = self
+            .config
+            .pin_sha256
+            .iter()
+            .find_map(|p| {
+                p.split_once('|')
+                    .filter(|(l, _)| *l == "flutter")
+                    .map(|(_, h)| h)
+            })
+            .unwrap_or("");
+        if !pin.is_empty() && (pin.len() != 64 || !pin.chars().all(|c| c.is_ascii_hexdigit())) {
+            self.runner.failed = true;
+            eprintln!("error: flutter pin must be a 64-character SHA-256");
+            return;
+        }
+        let script = r#"set -e
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+json=$(curl -fsSL https://storage.googleapis.com/flutter_infra_release/releases/releases_macos.json)
+base=$(printf '%s' "$json" | jq -r '.base_url')
+archive=$(printf '%s' "$json" | jq -r --arg a "$MANUL_ARCH" '.current_release.stable as $h | .releases[] | select(.hash==$h and .dart_sdk_arch==$a) | .archive' | head -1)
+expected=$(printf '%s' "$json" | jq -r --arg a "$MANUL_ARCH" '.current_release.stable as $h | .releases[] | select(.hash==$h and .dart_sdk_arch==$a) | .sha256' | head -1)
+test -n "$archive" -a "$archive" != null -a -n "$expected" -a "$expected" != null
+curl -fsSL "$base/$archive" -o "$tmp/flutter.zip"
+actual=$(shasum -a 256 "$tmp/flutter.zip" | cut -d' ' -f1)
+test "$actual" = "$expected"
+test -z "$MANUL_PIN" || test "$actual" = "$MANUL_PIN"
+mkdir -p "$MANUL_PARENT"
+unzip -q "$tmp/flutter.zip" -d "$MANUL_PARENT"
+"#;
+        self.runner.command_env(
+            "install Flutter SDK",
+            "bash",
+            ["-c", script],
+            &[
+                (OsString::from("MANUL_ARCH"), OsString::from(arch)),
+                (OsString::from("MANUL_PIN"), OsString::from(pin)),
+                (
+                    OsString::from("MANUL_PARENT"),
+                    parent.as_os_str().to_owned(),
+                ),
+            ],
+        );
+    }
+}
+
+fn brew_item_installed(kind: &str, package: &str) -> bool {
+    match kind {
+        "tap" => Command::new("brew")
+            .arg("tap")
+            .output()
+            .ok()
+            .is_some_and(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .any(|x| x == package)
+            }),
+        "cask" => brew_list_succeeds(["list", "--cask", package]),
+        "brew" => brew_list_succeeds(["list", "--formula", package]),
+        _ => {
+            brew_list_succeeds(["list", "--formula", package])
+                || brew_list_succeeds(["list", "--cask", package])
+        }
+    }
+}
+fn brew_list_succeeds<const N: usize>(args: [&str; N]) -> bool {
+    Command::new("brew")
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+fn config_command(config: &Config, args: &[String]) -> Result<i32, String> {
+    let path = config.user_config();
+    if args == ["--path"] {
+        println!("{}", path.display());
+        return Ok(0);
+    }
+    if !path.is_file() {
+        fs::create_dir_all(&config.config_dir).map_err(|e| e.to_string())?;
+        fs::write(&path, USER_CONFIG_TEMPLATE).map_err(|e| e.to_string())?;
+        println!("created: {}", path.display());
+    }
+    let editor = env::var("EDITOR").unwrap_or_else(|_| "vi".into());
+    Ok(Command::new(editor)
+        .arg(path)
+        .status()
+        .map_err(|e| e.to_string())?
+        .code()
+        .unwrap_or(1))
+}
+fn brew_command(config: &mut Config, args: &[String]) -> Result<i32, String> {
+    if args.len() != 2 {
+        return Err("usage: manul brew install|uninstall PACKAGE".into());
+    }
+    let (action, package) = (&args[0], &args[1]);
+    if !valid_brew_package(package) {
+        return Err(format!("error: invalid Homebrew package name: {package}"));
+    }
+    if !have("brew") {
+        return Err("error: Homebrew is not installed".into());
+    }
+    let installed = brew_item_installed("package", package);
+    if action == "install" {
+        if !installed
+            && !Command::new("brew")
+                .args(["install", package])
+                .status()
+                .map_err(|e| e.to_string())?
+                .success()
+        {
+            return Ok(1);
+        }
+        if !config.brew_brews.contains(package) && !config.brew_casks.contains(package) {
+            if brew_item_installed("cask", package) {
+                config.brew_casks.push(package.clone());
+            } else {
+                config.brew_brews.push(package.clone());
+            }
+            save_brew(config)?;
+            println!("added to {}: {package}", config.user_config().display());
+        }
+    } else if action == "uninstall" {
+        if installed
+            && !Command::new("brew")
+                .args(["uninstall", package])
+                .status()
+                .map_err(|e| e.to_string())?
+                .success()
+        {
+            return Ok(1);
+        }
+        let before =
+            config.brew_brews.len() + config.brew_casks.len() + config.legacy_brew_packages.len();
+        config.brew_brews.retain(|x| x != package);
+        config.brew_casks.retain(|x| x != package);
+        config.legacy_brew_packages.retain(|x| x != package);
+        if before
+            != config.brew_brews.len() + config.brew_casks.len() + config.legacy_brew_packages.len()
+        {
+            save_brew(config)?;
+            println!("removed from {}: {package}", config.user_config().display());
+        }
+    } else {
+        return Err("usage: manul brew install|uninstall PACKAGE".into());
+    }
+    Ok(0)
+}
+fn save_brew(config: &mut Config) -> Result<(), String> {
+    for p in std::mem::take(&mut config.legacy_brew_packages) {
+        if brew_item_installed("cask", &p) {
+            if !config.brew_casks.contains(&p) {
+                config.brew_casks.push(p);
+            }
+        } else if !config.brew_brews.contains(&p) {
+            config.brew_brews.push(p);
+        }
+    }
+    fs::create_dir_all(&config.config_dir).map_err(|e| e.to_string())?;
+    let path = config.user_config();
+    let text = fs::read_to_string(&path).unwrap_or_else(|_| USER_CONFIG_TEMPLATE.into());
+    let mut out = Vec::new();
+    let mut in_brew = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed == "[brew]" {
+            in_brew = true;
+            continue;
+        }
+        if in_brew && trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_brew = false;
+        }
+        if !in_brew {
+            out.push(line.to_owned());
+        }
+    }
+    out.push(String::new());
+    out.push("[brew]".into());
+    for (key, values) in [
+        ("taps", &config.brew_taps),
+        ("brews", &config.brew_brews),
+        ("casks", &config.brew_casks),
+    ] {
+        out.push(format!("{key} = ["));
+        out.extend(values.iter().map(|v| format!("  \"{v}\",")));
+        out.push("]".into());
+    }
+    let mut tmp = tempfile::NamedTempFile::new_in(&config.config_dir).map_err(|e| e.to_string())?;
+    writeln!(tmp, "{}", out.join("\n")).map_err(|e| e.to_string())?;
+    tmp.persist(&path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+fn project_command(config: &Config, args: &[String]) -> Result<i32, String> {
+    let action = args.first().map(String::as_str).unwrap_or("");
+    let supplied = args
+        .get(1)
+        .map(PathBuf::from)
+        .unwrap_or(env::current_dir().map_err(|e| e.to_string())?);
+    let registry = Registry::new(config);
+    match action {
+        "list" => {
+            for path in registry.entries() {
+                println!(
+                    "{}{}",
+                    path.display(),
+                    if path.is_dir() {
+                        ""
+                    } else {
+                        "  (missing — run 'manul project prune')"
+                    }
+                );
+            }
+        }
+        "prune" => {
+            let removed = registry.prune()?;
+            if removed.is_empty() {
+                println!("nothing to prune");
+            } else {
+                for p in removed {
+                    println!("pruned: {}", p.display());
+                }
+            }
+        }
+        "add" | "init" => {
+            let root = supplied
+                .canonicalize()
+                .map_err(|_| format!("error: no such directory: {}", supplied.display()))?;
+            let conf = root.join(".manul.conf");
+            if action == "init" && !conf.is_file() {
+                fs::write(&conf, PROJECT_CONFIG_TEMPLATE).map_err(|e| e.to_string())?;
+                println!("created: {}", conf.display());
+            }
+            if !conf.is_file() {
+                return Err(format!("error: {} has no .manul.conf", root.display()));
+            }
+            registry.add(&root)?;
+            println!("registered: {}", root.display());
+        }
+        "remove" => {
+            let root = if supplied.exists() {
+                supplied.canonicalize().map_err(|e| e.to_string())?
+            } else if supplied.is_absolute() {
+                supplied
+            } else {
+                env::current_dir()
+                    .map_err(|e| e.to_string())?
+                    .join(supplied)
+            };
+            if registry.remove(&root)? {
+                println!("removed: {}", root.display());
+            } else {
+                return Ok(1);
+            }
+        }
+        "refresh" => {
+            let start = supplied
+                .canonicalize()
+                .map_err(|_| format!("error: no such directory: {}", supplied.display()))?;
+            let root = projects::find_root(&start)
+                .ok_or_else(|| "error: no surrounding .manul.conf".to_owned())?;
+            let mut app = App {
+                config: config.clone(),
+                runner: Runner::new(false),
+                brew_checked: false,
+            };
+            let p = projects::load(&root)?;
+            app.install_skills(false, Some((&root, &p)));
+            app.runner.summary();
+            return Ok(i32::from(app.runner.failed));
+        }
+        _ => return Err("usage: manul project add|remove|list|prune|init|refresh [PATH]".into()),
+    }
+    Ok(0)
+}
+fn usage(config: &Config) {
+    println!(
+        "Usage: manul [options] [step-id ...]\n\nOptions:\n  -h, --help\n  -V, --version\n  -n, --dry-run\n  -l, --list\n  -o, --only IDS\n  -s, --skip IDS\n\nSubcommands:\n  init\n  project add|remove|list|prune|init|refresh [PATH]\n  brew install|uninstall PACKAGE\n  config [--path]\n\nAvailable steps:"
+    );
+    list_steps(config);
+}
+fn list_steps(config: &Config) {
+    for step in STEPS {
+        println!(
+            "{:<14} {}{}",
+            step.id,
+            step.title,
+            if config.skip_steps.iter().any(|x| x == step.id) {
+                " (skipped by config)"
+            } else {
+                ""
+            }
+        );
+    }
+}
+fn home() -> PathBuf {
+    env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+fn append_line_once(path: &Path, line: &str) -> Result<(), String> {
+    let existing = fs::read_to_string(path).unwrap_or_default();
+    if existing.lines().any(|candidate| candidate == line) {
+        return Ok(());
+    }
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    writeln!(file, "{line}").map_err(|e| e.to_string())
+}
+fn print_auth_reminder() {
+    println!(
+        "\n⚠ Manual authentication still required\n  gh             gh auth login\n  Claude Code    claude → /login\n  Codex          sign in on first run\n  Antigravity    sign in on first run\n  Cursor         cursor-agent login\n  Kiro           sign in on first run\n  Copilot        GitHub sign-in on first run\n  OpenCode       opencode auth login\n  Kilo           sign in on first run\n  Picsart        gen-ai login"
+    );
+}
+pub fn verify_sha(label: &str, bytes: &[u8], pins: &[String]) -> Result<(), String> {
+    let Some(expected) = pins.iter().find_map(|x| {
+        x.split_once('|')
+            .filter(|(l, _)| *l == label)
+            .map(|(_, h)| h)
+    }) else {
+        return Ok(());
+    };
+    let actual = format!("{:x}", Sha256::digest(bytes));
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(format!(
+            "{label} installer checksum mismatch (expected {expected}, got {actual})"
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn selection_rules() {
+        assert!(should_run("rust", &[], &[], &[]));
+        assert!(!should_run("rust", &[], &[], &["rust".into()]));
+        assert!(should_run("rust", &["rust".into()], &[], &["rust".into()]));
+        assert!(!should_run("rust", &["rust".into()], &["rust".into()], &[]));
+    }
+    #[test]
+    fn sha_pins() {
+        let hash = format!("{:x}", Sha256::digest(b"x"));
+        assert!(verify_sha("x", b"x", &[format!("x|{hash}")]).is_ok());
+        assert!(verify_sha("x", b"y", &[format!("x|{hash}")]).is_err());
+    }
+}

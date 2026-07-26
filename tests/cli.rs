@@ -6,6 +6,12 @@ fn manul() -> Command {
     Command::new(env!("CARGO_BIN_EXE_manul"))
 }
 
+#[cfg(unix)]
+fn make_executable(path: &std::path::Path, contents: &str) {
+    fs::write(path, contents).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 #[test]
 fn reports_cargo_package_version() {
     let output = manul().arg("--version").output().unwrap();
@@ -26,6 +32,9 @@ fn lists_split_brew_steps() {
         "brew-update",
         "brew-upgrade",
         "brew-casks",
+        "brew-mas",
+        "brew-vscode",
+        "brew-whalebrew",
         "brew-cleanup",
         "brew-doctor",
     ] {
@@ -326,4 +335,249 @@ fn brew_uninstall_reports_package_not_in_config() {
         "not in {}: jq",
         config.join("config.toml").display()
     )));
+}
+
+#[cfg(unix)]
+#[test]
+fn brew_install_installs_configured_mas_vscode_and_whalebrew_packages() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let log = dir.path().join("commands.log");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(&bin.join("brew"), "#!/bin/sh\nexit 1\n");
+    make_executable(
+        &bin.join("mas"),
+        "#!/bin/sh\nif [ \"$1\" = list ]; then exit 1; fi\nprintf 'mas %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+    make_executable(
+        &bin.join("code"),
+        "#!/bin/sh\nif [ \"$1\" = --list-extensions ]; then exit 0; fi\nprintf 'code %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+    make_executable(
+        &bin.join("whalebrew"),
+        "#!/bin/sh\nif [ \"$1\" = list ]; then printf 'COMMAND IMAGE\\n'; exit 0; fi\nprintf 'whalebrew %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+    fs::write(
+        config.join("config.toml"),
+        "[brew]\ntaps=[]\nbrews=[]\ncasks=[]\nmas=[\"497799835\"]\nvscode=[\"editorconfig.editorconfig\"]\nwhalebrew=[\"whalebrew/wget\"]\n",
+    )
+    .unwrap();
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("PATH", &bin)
+        .args(["--only", "brew-install"])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let commands = fs::read_to_string(log).unwrap();
+    assert!(commands.contains("mas install 497799835"));
+    assert!(commands.contains("code --install-extension editorconfig.editorconfig"));
+    assert!(commands.contains("whalebrew install whalebrew/wget"));
+}
+
+#[cfg(unix)]
+#[test]
+fn typed_brew_commands_accept_package_types_with_and_without_dashes() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(
+        &bin.join("brew"),
+        "#!/bin/sh\nif [ \"$1\" = list ]; then exit 1; fi\nexit 0\n",
+    );
+    make_executable(
+        &bin.join("mas"),
+        "#!/bin/sh\nif [ \"$1\" = list ]; then exit 1; fi\nexit 0\n",
+    );
+    make_executable(
+        &bin.join("code"),
+        "#!/bin/sh\nif [ \"$1\" = --list-extensions ]; then exit 0; fi\nexit 0\n",
+    );
+    make_executable(
+        &bin.join("whalebrew"),
+        "#!/bin/sh\nif [ \"$1\" = list ]; then printf 'COMMAND IMAGE\\n'; exit 0; fi\nexit 0\n",
+    );
+    fs::write(
+        config.join("config.toml"),
+        "[brew]\ntaps=[]\nbrews=[]\ncasks=[]\nmas=[]\nvscode=[]\nwhalebrew=[]\n",
+    )
+    .unwrap();
+
+    for args in [
+        ["brew", "install", "cask", "app-one"],
+        ["brew", "install", "--cask", "app-two"],
+        ["brew", "install", "mas", "497799835"],
+        ["brew", "install", "--mas", "497799836"],
+        ["brew", "install", "vscode", "publisher.one"],
+        ["brew", "install", "--vscode", "publisher.two"],
+        ["brew", "install", "whalebrew", "whalebrew/one"],
+        ["brew", "install", "--whalebrew", "whalebrew/two"],
+    ] {
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("PATH", &bin)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    let saved: toml::Table =
+        toml::from_str(&fs::read_to_string(config.join("config.toml")).unwrap()).unwrap();
+    let brew = saved["brew"].as_table().unwrap();
+    for (key, expected) in [
+        ("casks", ["app-one", "app-two"]),
+        ("mas", ["497799835", "497799836"]),
+        ("vscode", ["publisher.one", "publisher.two"]),
+        ("whalebrew", ["whalebrew/one", "whalebrew/two"]),
+    ] {
+        let values: Vec<_> = brew[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect();
+        assert_eq!(values, expected);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn dedicated_steps_update_configured_mas_vscode_and_whalebrew_packages() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let log = dir.path().join("commands.log");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(
+        &bin.join("mas"),
+        "#!/bin/sh\nif [ \"$1\" = list ]; then printf '497799835 Xcode\\n'; exit 0; fi\nprintf 'mas %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+    make_executable(
+        &bin.join("code"),
+        "#!/bin/sh\nif [ \"$1\" = --list-extensions ]; then printf 'editorconfig.editorconfig\\n'; exit 0; fi\nprintf 'code %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+    make_executable(
+        &bin.join("whalebrew"),
+        "#!/bin/sh\nif [ \"$1\" = list ]; then printf 'COMMAND IMAGE\\nwget whalebrew/wget\\n'; exit 0; fi\n",
+    );
+    make_executable(
+        &bin.join("docker"),
+        "#!/bin/sh\nprintf 'docker %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+    fs::write(
+        config.join("config.toml"),
+        "[brew]\ntaps=[]\nbrews=[]\ncasks=[]\nmas=[\"497799835\"]\nvscode=[\"editorconfig.editorconfig\"]\nwhalebrew=[\"whalebrew/wget\"]\n",
+    )
+    .unwrap();
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("PATH", &bin)
+        .args(["--only", "brew-mas,brew-vscode,brew-whalebrew"])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let commands = fs::read_to_string(log).unwrap();
+    assert!(commands.contains("mas update 497799835"));
+    assert!(commands.contains("code --install-extension editorconfig.editorconfig --force"));
+    assert!(commands.contains("docker pull whalebrew/wget"));
+}
+
+#[cfg(unix)]
+#[test]
+fn typed_uninstall_uses_native_tools_and_removes_config_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let log = dir.path().join("commands.log");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(
+        &bin.join("brew"),
+        "#!/bin/sh\nif [ \"$1 $2\" = \"list --cask\" ]; then exit 0; fi\nprintf 'brew %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+    make_executable(
+        &bin.join("mas"),
+        "#!/bin/sh\nif [ \"$1\" = list ]; then printf '%s App\\n' \"$2\"; exit 0; fi\nprintf 'mas %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+    make_executable(
+        &bin.join("code"),
+        "#!/bin/sh\nif [ \"$1\" = --list-extensions ]; then printf 'publisher.one\\npublisher.two\\n'; exit 0; fi\nprintf 'code %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+    make_executable(
+        &bin.join("whalebrew"),
+        "#!/bin/sh\nif [ \"$1\" = list ]; then printf 'COMMAND IMAGE\\none whalebrew/one\\ntwo whalebrew/two\\n'; exit 0; fi\nprintf 'whalebrew %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+    fs::write(
+        config.join("config.toml"),
+        "[brew]\ntaps=[]\nbrews=[]\ncasks=[\"app-one\", \"app-two\"]\nmas=[\"497799835\", \"497799836\"]\nvscode=[\"publisher.one\", \"publisher.two\"]\nwhalebrew=[\"whalebrew/one\", \"whalebrew/two\"]\n",
+    )
+    .unwrap();
+
+    for args in [
+        ["brew", "uninstall", "cask", "app-one"],
+        ["brew", "uninstall", "--cask", "app-two"],
+        ["brew", "uninstall", "mas", "497799835"],
+        ["brew", "uninstall", "--mas", "497799836"],
+        ["brew", "uninstall", "vscode", "publisher.one"],
+        ["brew", "uninstall", "--vscode", "publisher.two"],
+        ["brew", "uninstall", "whalebrew", "whalebrew/one"],
+        ["brew", "uninstall", "--whalebrew", "whalebrew/two"],
+    ] {
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("MANUL_TEST_LOG", &log)
+            .env("PATH", &bin)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    let commands = fs::read_to_string(log).unwrap();
+    assert!(commands.contains("brew uninstall --cask app-one"));
+    assert!(commands.contains("brew uninstall --cask app-two"));
+    assert!(commands.contains("mas uninstall 497799835"));
+    assert!(commands.contains("mas uninstall 497799836"));
+    assert!(commands.contains("code --uninstall-extension publisher.one"));
+    assert!(commands.contains("code --uninstall-extension publisher.two"));
+    assert!(commands.contains("whalebrew uninstall one"));
+    assert!(commands.contains("whalebrew uninstall two"));
+    let saved: toml::Table =
+        toml::from_str(&fs::read_to_string(config.join("config.toml")).unwrap()).unwrap();
+    let brew = saved["brew"].as_table().unwrap();
+    for key in ["casks", "mas", "vscode", "whalebrew"] {
+        assert!(
+            brew[key].as_array().unwrap().is_empty(),
+            "{key} was not empty"
+        );
+    }
 }

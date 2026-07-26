@@ -25,6 +25,9 @@ pub struct Config {
     pub brew_taps: Vec<String>,
     pub brew_brews: Vec<String>,
     pub brew_casks: Vec<String>,
+    pub brew_mas: Vec<String>,
+    pub brew_vscode: Vec<String>,
+    pub brew_whalebrew: Vec<String>,
     pub legacy_brew_packages: Vec<String>,
     pub config_dir: PathBuf,
 }
@@ -113,6 +116,9 @@ impl Default for Config {
             brew_taps: Vec::new(),
             brew_brews: Vec::new(),
             brew_casks: Vec::new(),
+            brew_mas: Vec::new(),
+            brew_vscode: Vec::new(),
+            brew_whalebrew: Vec::new(),
             legacy_brew_packages: Vec::new(),
             config_dir: env::var_os("MANUL_CONFIG_DIR")
                 .map(PathBuf::from)
@@ -234,6 +240,9 @@ impl Config {
                     self.legacy_brew_packages.clear();
                     self.brew_casks = values;
                 }
+                "mas" => self.brew_mas = values,
+                "vscode" => self.brew_vscode = values,
+                "whalebrew" => self.brew_whalebrew = values,
                 "packages" => {
                     self.brew_taps.clear();
                     self.brew_brews.clear();
@@ -287,7 +296,15 @@ fn normalize_legacy_brew_toml(text: &str) -> Option<String> {
         let rhs = rhs.trim();
         if !matches!(
             key,
-            "tap" | "taps" | "packages" | "brews" | "formulas" | "casks"
+            "tap"
+                | "taps"
+                | "packages"
+                | "brews"
+                | "formulas"
+                | "casks"
+                | "mas"
+                | "vscode"
+                | "whalebrew"
         ) || !rhs.starts_with('[')
         {
             lines.push(line.to_owned());
@@ -416,7 +433,7 @@ pub fn valid_brew_package(s: &str) -> bool {
     !s.is_empty()
         && !s.starts_with('-')
         && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || "@+._/-".contains(c))
+            .all(|c| c.is_ascii_alphanumeric() || "@+._/:-".contains(c))
 }
 fn expand_home(value: String) -> PathBuf {
     if value == "~" {
@@ -439,6 +456,9 @@ pub const USER_CONFIG_TEMPLATE: &str = r#"# manul user config (TOML)
 #taps = ["tw93/tap"]
 #brews = ["jq", "ffmpeg"]
 #casks = ["visual-studio-code"]
+#mas = ["497799835"]
+#vscode = ["editorconfig.editorconfig"]
+#whalebrew = ["whalebrew/wget"]
 
 #[skill_groups]
 #web = ["gh:owner/repo|skills/react-skill"]
@@ -488,13 +508,16 @@ mod tests {
     fn typed_brew_overrides_defaults() {
         let mut c = Config::default();
         c.apply_str(
-            "[brew]\ntaps=[]\nbrews=[\"jq\"]\ncasks=[\"visual-studio-code\"]",
+            "[brew]\ntaps=[]\nbrews=[\"jq\"]\ncasks=[\"visual-studio-code\"]\nmas=[\"497799835\"]\nvscode=[\"editorconfig.editorconfig\"]\nwhalebrew=[\"whalebrew/wget:latest\"]",
             "x",
         )
         .unwrap();
         assert!(c.brew_taps.is_empty());
         assert_eq!(c.brew_brews, vec!["jq"]);
         assert_eq!(c.brew_casks, vec!["visual-studio-code"]);
+        assert_eq!(c.brew_mas, vec!["497799835"]);
+        assert_eq!(c.brew_vscode, vec!["editorconfig.editorconfig"]);
+        assert_eq!(c.brew_whalebrew, vec!["whalebrew/wget:latest"]);
     }
     #[test]
     fn legacy_brew_list_clears_typed_defaults() {

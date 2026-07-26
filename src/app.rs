@@ -23,7 +23,7 @@ const STEPS: &[Step] = &[
     },
     Step {
         id: "brew-install",
-        title: "Homebrew: install configured taps, formulae, and casks",
+        title: "Packages: install all configured Homebrew and companion entries",
     },
     Step {
         id: "brew-update",
@@ -36,6 +36,18 @@ const STEPS: &[Step] = &[
     Step {
         id: "brew-casks",
         title: "Homebrew: upgrade casks",
+    },
+    Step {
+        id: "brew-mas",
+        title: "Mac App Store: update configured apps",
+    },
+    Step {
+        id: "brew-vscode",
+        title: "Visual Studio Code: update configured extensions",
+    },
+    Step {
+        id: "brew-whalebrew",
+        title: "Whalebrew: update configured images",
     },
     Step {
         id: "brew-cleanup",
@@ -125,7 +137,7 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
             "brew"
                 if matches!(
                     args.get(1).map(String::as_str),
-                    Some("install" | "uninstall")
+                    Some("install" | "update" | "uninstall")
                 ) =>
             {
                 return brew_command(&mut config, &args[1..]);
@@ -316,6 +328,9 @@ impl App {
             }
             "brew-upgrade" => self.brew_upgrade(false),
             "brew-casks" => self.brew_upgrade(true),
+            "brew-mas" => self.brew_extra_update("mas"),
+            "brew-vscode" => self.brew_extra_update("vscode"),
+            "brew-whalebrew" => self.brew_extra_update("whalebrew"),
             "brew-cleanup" => self.simple_if(
                 "brew",
                 "brew cleanup --prune",
@@ -425,10 +440,6 @@ impl App {
             return;
         }
         self.brew_checked = true;
-        if !have("brew") {
-            self.runner.skip("brew install", "Homebrew not installed");
-            return;
-        }
         let mut configured: Vec<(&str, String)> = Vec::new();
         configured.extend(self.config.brew_taps.iter().cloned().map(|x| ("tap", x)));
         configured.extend(self.config.brew_brews.iter().cloned().map(|x| ("brew", x)));
@@ -440,31 +451,114 @@ impl App {
                 .cloned()
                 .map(|x| ("package", x)),
         );
-        if configured.is_empty() {
-            self.runner.skip("brew install", "no packages configured");
-            return;
-        }
-        for (kind, package) in configured {
-            if brew_item_installed(kind, &package) {
+        if !configured.is_empty() && !have("brew") {
+            self.runner.skip("brew install", "Homebrew not installed");
+        } else {
+            for (kind, package) in configured {
+                if brew_item_installed(kind, &package) {
+                    self.runner
+                        .skip(format!("brew {kind} {package}"), "already installed");
+                    self.runner.group_last_brew_result(
+                        BrewSummaryKind::AlreadyInstalled,
+                        [brew_summary_item(kind, &package)],
+                    );
+                    continue;
+                }
+                let args: Vec<&str> = match kind {
+                    "tap" => vec!["tap", &package],
+                    "brew" => vec!["install", "--formula", &package],
+                    "cask" => vec!["install", "--cask", &package],
+                    _ => vec!["install", &package],
+                };
                 self.runner
-                    .skip(format!("brew {kind} {package}"), "already installed");
+                    .command(format!("brew {kind} {package}"), "brew", args);
                 self.runner.group_last_brew_result(
-                    BrewSummaryKind::AlreadyInstalled,
+                    BrewSummaryKind::Installed,
                     [brew_summary_item(kind, &package)],
                 );
-                continue;
             }
-            let args: Vec<&str> = match kind {
-                "tap" => vec!["tap", &package],
-                "brew" => vec!["install", "--formula", &package],
-                "cask" => vec!["install", "--cask", &package],
-                _ => vec!["install", &package],
-            };
+        }
+        self.install_mas_apps();
+        self.install_vscode_extensions();
+        self.install_whalebrew_images();
+    }
+    fn install_mas_apps(&mut self) {
+        if self.config.brew_mas.is_empty() {
+            return;
+        }
+        if !have("mas") {
+            self.runner.skip("mas apps", "mas CLI not installed");
+            return;
+        }
+        for app in self.config.brew_mas.clone() {
+            self.install_extra_item(
+                "mas",
+                &app,
+                mas_app_installed(&app),
+                "mas",
+                ["install", app.as_str()],
+            );
+        }
+    }
+    fn install_vscode_extensions(&mut self) {
+        if self.config.brew_vscode.is_empty() {
+            return;
+        }
+        if !have("code") {
             self.runner
-                .command(format!("brew {kind} {package}"), "brew", args);
+                .skip("VS Code extensions", "code CLI not installed");
+            return;
+        }
+        for extension in self.config.brew_vscode.clone() {
+            self.install_extra_item(
+                "vscode",
+                &extension,
+                vscode_extension_installed(&extension),
+                "code",
+                ["--install-extension", extension.as_str()],
+            );
+        }
+    }
+    fn install_whalebrew_images(&mut self) {
+        if self.config.brew_whalebrew.is_empty() {
+            return;
+        }
+        if !have("whalebrew") {
+            self.runner
+                .skip("Whalebrew images", "whalebrew CLI not installed");
+            return;
+        }
+        for image in self.config.brew_whalebrew.clone() {
+            self.install_extra_item(
+                "whalebrew",
+                &image,
+                whalebrew_installed_command(&image).is_some(),
+                "whalebrew",
+                ["install", image.as_str()],
+            );
+        }
+    }
+    fn install_extra_item<const N: usize>(
+        &mut self,
+        kind: &str,
+        package: &str,
+        installed: bool,
+        program: &str,
+        args: [&str; N],
+    ) {
+        if installed {
+            self.runner
+                .skip(format!("{kind} {package}"), "already installed");
+            self.runner.group_last_brew_result(
+                BrewSummaryKind::AlreadyInstalled,
+                [brew_summary_item(kind, package)],
+            );
+        } else {
+            self.runner
+                .command(format!("{kind} {package}"), program, args);
             self.runner.group_last_brew_result(
                 BrewSummaryKind::Installed,
-                [brew_summary_item(kind, &package)],
+                [brew_summary_item(kind, package)],
             );
         }
     }
@@ -507,6 +601,75 @@ impl App {
         );
         self.runner
             .group_last_brew_result(BrewSummaryKind::Upgraded, outdated);
+    }
+    fn brew_extra_update(&mut self, kind: &str) {
+        let packages = match kind {
+            "mas" => self.config.brew_mas.clone(),
+            "vscode" => self.config.brew_vscode.clone(),
+            "whalebrew" => self.config.brew_whalebrew.clone(),
+            _ => return,
+        };
+        if packages.is_empty() {
+            self.runner
+                .skip(format!("{kind} update"), "no packages configured");
+            return;
+        }
+        let required = if kind == "vscode" { "code" } else { kind };
+        if !have(required) {
+            self.runner.skip(
+                format!("{kind} update"),
+                format!("{required} CLI not installed"),
+            );
+            return;
+        }
+        if kind == "whalebrew" && !have("docker") {
+            self.runner
+                .skip("whalebrew update", "docker CLI not installed");
+            return;
+        }
+        for package in packages {
+            let installed = match kind {
+                "mas" => mas_app_installed(&package),
+                "vscode" => vscode_extension_installed(&package),
+                "whalebrew" => whalebrew_installed_command(&package).is_some(),
+                _ => false,
+            };
+            if !installed {
+                self.runner.skip(
+                    format!("{kind} {package}"),
+                    "not installed (run brew-install)",
+                );
+                continue;
+            }
+            match kind {
+                "mas" => {
+                    self.runner.command(
+                        format!("mas update {package}"),
+                        "mas",
+                        ["update", package.as_str()],
+                    );
+                }
+                "vscode" => {
+                    self.runner.command(
+                        format!("vscode update {package}"),
+                        "code",
+                        ["--install-extension", package.as_str(), "--force"],
+                    );
+                }
+                "whalebrew" => {
+                    self.runner.command(
+                        format!("whalebrew update {package}"),
+                        "docker",
+                        ["pull", package.as_str()],
+                    );
+                }
+                _ => unreachable!(),
+            }
+            self.runner.group_last_brew_result(
+                BrewSummaryKind::Upgraded,
+                [brew_summary_item(kind, &package)],
+            );
+        }
     }
     fn self_update(&mut self) {
         let current = env::current_exe().unwrap_or_default();
@@ -1137,10 +1300,51 @@ fn brew_item_installed(kind: &str, package: &str) -> bool {
     }
 }
 
+fn mas_app_installed(package: &str) -> bool {
+    Command::new("mas")
+        .args(["list", package])
+        .output()
+        .ok()
+        .is_some_and(|output| output.status.success() && !output.stdout.is_empty())
+}
+
+fn vscode_extension_installed(extension: &str) -> bool {
+    let extension = extension.split_once('@').map_or(extension, |(id, _)| id);
+    Command::new("code")
+        .arg("--list-extensions")
+        .output()
+        .ok()
+        .is_some_and(|output| {
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .any(|installed| installed.trim().eq_ignore_ascii_case(extension))
+        })
+}
+
+fn whalebrew_installed_command(image: &str) -> Option<String> {
+    let output = Command::new("whalebrew").arg("list").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            Some((fields.next()?, fields.next()?))
+        })
+        .find_map(|(command, installed_image)| {
+            (installed_image == image).then(|| command.to_owned())
+        })
+}
+
 fn brew_summary_item(kind: &str, package: &str) -> String {
     let kind = match kind {
         "tap" => "tap",
         "cask" => "cask",
+        "mas" => "mas",
+        "vscode" => "vscode",
+        "whalebrew" => "whalebrew",
         _ => "formula",
     };
     format!("{package} ({kind})")
@@ -1199,69 +1403,260 @@ fn config_command(config: &Config, args: &[String]) -> Result<i32, String> {
         .unwrap_or(1))
 }
 fn brew_command(config: &mut Config, args: &[String]) -> Result<i32, String> {
-    if args.len() != 2 {
-        return Err("usage: manul brew install|uninstall PACKAGE".into());
+    let usage = "usage: manul brew install|update|uninstall [--]TYPE PACKAGE\n\
+                 TYPE: brew|formula|cask|mas|vscode|whalebrew\n\
+                 the TYPE argument may omit --; formulae and casks also support the legacy PACKAGE-only form";
+    let (action, kind, package) = match args {
+        [action, package] => (action.as_str(), "auto", package),
+        [action, kind, package] => {
+            let kind = kind.strip_prefix("--").unwrap_or(kind);
+            if !matches!(
+                kind,
+                "brew" | "formula" | "cask" | "mas" | "vscode" | "whalebrew"
+            ) {
+                return Err(usage.into());
+            }
+            (action.as_str(), kind, package)
+        }
+        _ => return Err(usage.into()),
+    };
+    if !matches!(action, "install" | "update" | "uninstall") {
+        return Err(usage.into());
     }
-    let (action, package) = (&args[0], &args[1]);
     if !valid_brew_package(package) {
-        return Err(format!("error: invalid Homebrew package name: {package}"));
+        return Err(format!("error: invalid package name: {package}"));
     }
-    if !have("brew") {
-        return Err("error: Homebrew is not installed".into());
+    let kind = if kind == "formula" { "brew" } else { kind };
+    if kind == "whalebrew" && !have("whalebrew") {
+        return Err("error: whalebrew is not installed".into());
     }
-    let installed = brew_item_installed("package", package);
+    let required = match (kind, action) {
+        ("auto" | "brew" | "cask", _) => "brew",
+        ("vscode", _) => "code",
+        ("whalebrew", "update") => "docker",
+        (other, _) => other,
+    };
+    if !have(required) {
+        return Err(format!("error: {required} is not installed"));
+    }
+    let installed = managed_item_installed(kind, package);
     if action == "install" {
-        if !installed
-            && !Command::new("brew")
-                .args(["install", package])
-                .status()
-                .map_err(|e| e.to_string())?
-                .success()
-        {
+        if !installed && !managed_item_command("install", kind, package)? {
             return Ok(1);
         }
-        if config.brew_brews.contains(package)
-            || config.brew_casks.contains(package)
-            || config.legacy_brew_packages.contains(package)
-        {
+        let saved_kind = if kind == "auto" {
+            if brew_item_installed("cask", package) {
+                "cask"
+            } else {
+                "brew"
+            }
+        } else {
+            kind
+        };
+        if config_contains(config, saved_kind, package) {
             println!("already in {}: {package}", config.user_config().display());
         } else {
-            if brew_item_installed("cask", package) {
-                config.brew_casks.push(package.clone());
-            } else {
-                config.brew_brews.push(package.clone());
-            }
+            config_add(config, saved_kind, package.clone());
             save_brew(config)?;
             println!("added to {}: {package}", config.user_config().display());
         }
-    } else if action == "uninstall" {
-        if installed
-            && !Command::new("brew")
-                .args(["uninstall", package])
-                .status()
-                .map_err(|e| e.to_string())?
-                .success()
-        {
+    } else if action == "update" {
+        if !installed {
+            return Err(format!("error: {package} is not installed"));
+        }
+        let update_kind = if kind == "auto" && brew_item_installed("cask", package) {
+            "cask"
+        } else {
+            kind
+        };
+        if !managed_item_command("update", update_kind, package)? {
             return Ok(1);
         }
-        let before =
-            config.brew_brews.len() + config.brew_casks.len() + config.legacy_brew_packages.len();
-        config.brew_brews.retain(|x| x != package);
-        config.brew_casks.retain(|x| x != package);
-        config.legacy_brew_packages.retain(|x| x != package);
-        if before
-            != config.brew_brews.len() + config.brew_casks.len() + config.legacy_brew_packages.len()
-        {
+    } else if action == "uninstall" {
+        if installed && !managed_item_command("uninstall", kind, package)? {
+            return Ok(1);
+        }
+        if config_remove(config, kind, package) {
             save_brew(config)?;
             println!("removed from {}: {package}", config.user_config().display());
         } else {
             println!("not in {}: {package}", config.user_config().display());
         }
-    } else {
-        return Err("usage: manul brew install|uninstall PACKAGE".into());
     }
     Ok(0)
 }
+
+fn managed_item_installed(kind: &str, package: &str) -> bool {
+    match kind {
+        "auto" => brew_item_installed("package", package),
+        "brew" | "cask" => brew_item_installed(kind, package),
+        "mas" => mas_app_installed(package),
+        "vscode" => vscode_extension_installed(package),
+        "whalebrew" => whalebrew_installed_command(package).is_some(),
+        _ => false,
+    }
+}
+
+fn managed_item_command(action: &str, kind: &str, package: &str) -> Result<bool, String> {
+    let mut command = match (action, kind) {
+        ("install", "auto") => {
+            let mut command = Command::new("brew");
+            command.args(["install", package]);
+            command
+        }
+        ("install", "brew") => {
+            let mut command = Command::new("brew");
+            command.args(["install", "--formula", package]);
+            command
+        }
+        ("install", "cask") => {
+            let mut command = Command::new("brew");
+            command.args(["install", "--cask", package]);
+            command
+        }
+        ("install", "mas") => {
+            let mut command = Command::new("mas");
+            command.args(["install", package]);
+            command
+        }
+        ("install", "vscode") => {
+            let mut command = Command::new("code");
+            command.args(["--install-extension", package]);
+            command
+        }
+        ("install", "whalebrew") => {
+            let mut command = Command::new("whalebrew");
+            command.args(["install", package]);
+            command
+        }
+        ("update", "auto" | "brew") => {
+            let mut command = Command::new("brew");
+            command.args(["upgrade", "--formula", package]);
+            command
+        }
+        ("update", "cask") => {
+            let mut command = Command::new("brew");
+            command.args(["upgrade", "--cask", "--yes", "--no-quit", package]);
+            command
+        }
+        ("update", "mas") => {
+            let mut command = Command::new("mas");
+            command.args(["update", package]);
+            command
+        }
+        ("update", "vscode") => {
+            let mut command = Command::new("code");
+            command.args(["--install-extension", package, "--force"]);
+            command
+        }
+        ("update", "whalebrew") => {
+            let mut command = Command::new("docker");
+            command.args(["pull", package]);
+            command
+        }
+        ("uninstall", "auto") => {
+            let mut command = Command::new("brew");
+            command.args(["uninstall", package]);
+            command
+        }
+        ("uninstall", "brew") => {
+            let mut command = Command::new("brew");
+            command.args(["uninstall", "--formula", package]);
+            command
+        }
+        ("uninstall", "cask") => {
+            let mut command = Command::new("brew");
+            command.args(["uninstall", "--cask", package]);
+            command
+        }
+        ("uninstall", "mas") => {
+            let mut command = Command::new("mas");
+            command.args(["uninstall", package]);
+            command
+        }
+        ("uninstall", "vscode") => {
+            let mut command = Command::new("code");
+            command.args(["--uninstall-extension", package]);
+            command
+        }
+        ("uninstall", "whalebrew") => {
+            let installed_command = whalebrew_installed_command(package)
+                .ok_or_else(|| format!("error: Whalebrew image is not installed: {package}"))?;
+            let mut command = Command::new("whalebrew");
+            command.args(["uninstall", &installed_command]);
+            command
+        }
+        _ => return Err("error: unsupported package operation".into()),
+    };
+    command
+        .status()
+        .map(|status| status.success())
+        .map_err(|error| error.to_string())
+}
+
+fn config_contains(config: &Config, kind: &str, package: &str) -> bool {
+    match kind {
+        "brew" => {
+            config.brew_brews.iter().any(|item| item == package)
+                || config
+                    .legacy_brew_packages
+                    .iter()
+                    .any(|item| item == package)
+        }
+        "cask" => {
+            config.brew_casks.iter().any(|item| item == package)
+                || config
+                    .legacy_brew_packages
+                    .iter()
+                    .any(|item| item == package)
+        }
+        "mas" => config.brew_mas.iter().any(|item| item == package),
+        "vscode" => config.brew_vscode.iter().any(|item| item == package),
+        "whalebrew" => config.brew_whalebrew.iter().any(|item| item == package),
+        _ => false,
+    }
+}
+
+fn config_add(config: &mut Config, kind: &str, package: String) {
+    match kind {
+        "brew" => config.brew_brews.push(package),
+        "cask" => config.brew_casks.push(package),
+        "mas" => config.brew_mas.push(package),
+        "vscode" => config.brew_vscode.push(package),
+        "whalebrew" => config.brew_whalebrew.push(package),
+        _ => {}
+    }
+}
+
+fn config_remove(config: &mut Config, kind: &str, package: &str) -> bool {
+    let before = config.brew_brews.len()
+        + config.brew_casks.len()
+        + config.brew_mas.len()
+        + config.brew_vscode.len()
+        + config.brew_whalebrew.len()
+        + config.legacy_brew_packages.len();
+    match kind {
+        "brew" => config.brew_brews.retain(|item| item != package),
+        "cask" => config.brew_casks.retain(|item| item != package),
+        "mas" => config.brew_mas.retain(|item| item != package),
+        "vscode" => config.brew_vscode.retain(|item| item != package),
+        "whalebrew" => config.brew_whalebrew.retain(|item| item != package),
+        "auto" => {
+            config.brew_brews.retain(|item| item != package);
+            config.brew_casks.retain(|item| item != package);
+            config.legacy_brew_packages.retain(|item| item != package);
+        }
+        _ => {}
+    }
+    before
+        != config.brew_brews.len()
+            + config.brew_casks.len()
+            + config.brew_mas.len()
+            + config.brew_vscode.len()
+            + config.brew_whalebrew.len()
+            + config.legacy_brew_packages.len()
+}
+
 fn save_brew(config: &mut Config) -> Result<(), String> {
     for p in std::mem::take(&mut config.legacy_brew_packages) {
         if brew_item_installed("cask", &p) {
@@ -1296,6 +1691,9 @@ fn save_brew(config: &mut Config) -> Result<(), String> {
         ("taps", &config.brew_taps),
         ("brews", &config.brew_brews),
         ("casks", &config.brew_casks),
+        ("mas", &config.brew_mas),
+        ("vscode", &config.brew_vscode),
+        ("whalebrew", &config.brew_whalebrew),
     ] {
         out.push(format!("{key} = ["));
         out.extend(values.iter().map(|v| format!("  \"{v}\",")));
@@ -1393,7 +1791,7 @@ fn project_command(config: &Config, args: &[String]) -> Result<i32, String> {
 }
 fn usage(config: &Config) {
     println!(
-        "Usage: manul [options] [step-id ...]\n\nOptions:\n  -h, --help\n  -V, --version\n  -n, --dry-run\n  -l, --list\n  -o, --only IDS\n  -s, --skip IDS\n\nSubcommands:\n  init\n  project add|remove|list|prune|init|refresh [PATH]\n  brew install|uninstall PACKAGE\n  config [--path]\n\nAvailable steps:"
+        "Usage: manul [options] [step-id ...]\n\nOptions:\n  -h, --help\n  -V, --version\n  -n, --dry-run\n  -l, --list\n  -o, --only IDS\n  -s, --skip IDS\n\nSubcommands:\n  init\n  project add|remove|list|prune|init|refresh [PATH]\n  brew install|update|uninstall [--]TYPE PACKAGE\n    TYPE: brew|formula|cask|mas|vscode|whalebrew\n  config [--path]\n\nAvailable steps:"
     );
     list_steps(config);
 }

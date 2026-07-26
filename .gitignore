@@ -1,2 +1,4 @@
 .serena/
 CODE_AUDIT_*.md
+.DS_Store
+/target/

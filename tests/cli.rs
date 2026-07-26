@@ -43,6 +43,88 @@ fn lists_split_brew_steps() {
 }
 
 #[test]
+fn lists_opt_in_mole_steps() {
+    let output = manul().arg("--list").output().unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for id in ["mo-purge", "mo-installer"] {
+        assert!(stdout.contains(id), "missing {id}");
+        let line = stdout.lines().find(|line| line.starts_with(id)).unwrap();
+        assert!(
+            line.contains("(skipped by config)"),
+            "{id} should be opt-in"
+        );
+    }
+}
+
+#[test]
+fn uses_recommended_steps_with_no_config_or_without_steps() {
+    let no_config = tempfile::tempdir().unwrap();
+    let without_steps = tempfile::tempdir().unwrap();
+    std::fs::write(
+        without_steps.path().join("config.toml"),
+        "enabled_groups = []\n",
+    )
+    .unwrap();
+
+    let outputs = [no_config.path(), without_steps.path()].map(|config_dir| {
+        manul()
+            .env("MANUL_CONFIG_DIR", config_dir)
+            .arg("--list")
+            .output()
+            .unwrap()
+    });
+    for output in &outputs {
+        assert!(output.status.success());
+    }
+    assert_eq!(outputs[0].stdout, outputs[1].stdout);
+
+    let stdout = String::from_utf8_lossy(&outputs[0].stdout);
+    let lines = stdout.lines().collect::<Vec<_>>();
+    assert!(lines.first().unwrap().starts_with("self"));
+    let macos = lines
+        .iter()
+        .position(|line| line.starts_with("macos"))
+        .unwrap();
+    let brew_cleanup = lines
+        .iter()
+        .position(|line| line.starts_with("brew-cleanup"))
+        .unwrap();
+    assert!(macos < brew_cleanup);
+    assert!(lines[brew_cleanup].contains("(skipped by config)"));
+}
+
+#[cfg(unix)]
+#[test]
+fn runs_explicit_mole_maintenance_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let log = dir.path().join("commands.log");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(
+        &bin.join("mo"),
+        "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("PATH", &bin)
+        .args(["--only", "mo-purge,mo-installer"])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read_to_string(log).unwrap(), "purge\ninstaller\n");
+}
+
+#[test]
 fn rejects_unknown_steps() {
     let output = manul()
         .arg("--only")
@@ -51,6 +133,85 @@ fn rejects_unknown_steps() {
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("unknown step id"));
+}
+
+#[test]
+fn lists_steps_in_configured_order_and_enablement() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path()).unwrap();
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "steps = [\n  { id = \"pipx\", enabled = true },\n  { id = \"rust\", enabled = false },\n]\n",
+    )
+    .unwrap();
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", dir.path())
+        .arg("--list")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut lines = stdout.lines();
+    assert!(lines.next().unwrap().starts_with("pipx"));
+    let rust = lines.next().unwrap();
+    assert!(rust.starts_with("rust"));
+    assert!(rust.contains("(skipped by config)"));
+    assert!(
+        stdout
+            .lines()
+            .find(|line| line.starts_with("mo-purge"))
+            .unwrap()
+            .contains("(skipped by config)")
+    );
+}
+
+#[test]
+fn accepts_the_recommended_example_config() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("config.toml"),
+        include_str!("../config.example.toml"),
+    )
+    .unwrap();
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", dir.path())
+        .arg("--list")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.lines().next().unwrap().starts_with("self"));
+    assert!(
+        stdout
+            .lines()
+            .find(|line| line.starts_with("cleanup"))
+            .unwrap()
+            .contains("(skipped by config)")
+    );
+}
+
+#[test]
+fn rejects_unknown_or_duplicate_configured_steps() {
+    for steps in [
+        "steps = [{ id = \"does-not-exist\", enabled = true }]\n",
+        "steps = [{ id = \"rust\", enabled = true }, { id = \"rust\", enabled = false }]\n",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), steps).unwrap();
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", dir.path())
+            .arg("--list")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("step id"));
+    }
 }
 
 #[test]

@@ -39,6 +39,7 @@ pub struct Runner {
     pub results: Vec<RunResult>,
     pub last_status: i32,
     brew_summary: Vec<BrewSummaryEntry>,
+    hidden_summary_indexes: Vec<usize>,
     color: bool,
     step: usize,
 }
@@ -51,6 +52,7 @@ impl Runner {
             results: Vec::new(),
             last_status: 0,
             brew_summary: Vec::new(),
+            hidden_summary_indexes: Vec::new(),
             color: io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none(),
             step: 0,
         }
@@ -72,6 +74,10 @@ impl Runner {
             label,
             detail: reason,
         });
+    }
+    pub fn skip_without_summary(&mut self, label: impl Into<String>, reason: impl Into<String>) {
+        self.skip(label, reason);
+        self.hidden_summary_indexes.push(self.results.len() - 1);
     }
     pub fn command<I, S>(
         &mut self,
@@ -206,7 +212,6 @@ impl Runner {
             BrewSummaryKind::Installed,
             BrewSummaryKind::Upgraded,
             BrewSummaryKind::Update,
-            BrewSummaryKind::AlreadyInstalled,
         ] {
             for result_kind in [
                 ResultKind::Ok,
@@ -247,7 +252,7 @@ impl Runner {
             }
         }
         for (index, r) in self.results.iter().enumerate() {
-            if grouped_indexes.contains(&index) {
+            if grouped_indexes.contains(&index) || self.hidden_summary_indexes.contains(&index) {
                 continue;
             }
             let (mark, color) = result_style(r.kind);

@@ -362,7 +362,7 @@ exit 0
     assert!(summary.contains("Brew installed: fresh (formula)"));
     assert!(summary.contains("Brew upgraded: old, old-app"));
     assert!(summary.contains("Brew update: metadata, outdated packages checked"));
-    assert!(summary.contains("Brew already installed: old (formula), installed-app (cask)"));
+    assert!(!summary.contains("Brew already installed:"));
     for old_line in [
         "brew brew fresh (",
         "brew brew old (",
@@ -666,6 +666,32 @@ fn dedicated_steps_update_configured_mas_vscode_and_whalebrew_packages() {
     assert!(commands.contains("mas update 497799835"));
     assert!(commands.contains("code --install-extension editorconfig.editorconfig --force"));
     assert!(commands.contains("docker pull whalebrew/wget"));
+}
+
+#[test]
+fn empty_companion_updates_are_omitted_from_the_final_summary() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        "[brew]\ntaps=[]\nbrews=[]\ncasks=[]\nmas=[]\nvscode=[]\nwhalebrew=[]\n",
+    )
+    .unwrap();
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .args(["--only", "brew-mas,brew-vscode,brew-whalebrew"])
+        .output()
+        .unwrap();
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let summary = stdout.split("\nSummary\n").nth(1).unwrap();
+    for kind in ["mas", "vscode", "whalebrew"] {
+        assert!(stdout.contains(&format!("{kind} update — no packages configured")));
+        assert!(!summary.contains(&format!("{kind} update (no packages configured)")));
+    }
 }
 
 #[cfg(unix)]

@@ -652,7 +652,7 @@ impl App {
         };
         if packages.is_empty() {
             self.runner
-                .skip(format!("{kind} update"), "no packages configured");
+                .skip_without_summary(format!("{kind} update"), "no packages configured");
             return;
         }
         let required = if kind == "vscode" { "code" } else { kind };

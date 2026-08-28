@@ -44,7 +44,12 @@ fn lists_split_brew_steps() {
 
 #[test]
 fn lists_opt_in_mole_steps() {
-    let output = manul().arg("--list").output().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", config.path())
+        .arg("--list")
+        .output()
+        .unwrap();
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     for id in ["mo-purge", "mo-installer"] {
@@ -55,6 +60,35 @@ fn lists_opt_in_mole_steps() {
             "{id} should be opt-in"
         );
     }
+}
+
+#[test]
+fn lists_cleanmymac_steps_with_safe_defaults() {
+    let config = tempfile::tempdir().unwrap();
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", config.path())
+        .arg("--list")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+
+    for id in ["cleanmymac-clean", "cleanmymac-optimize"] {
+        let line = stdout.lines().find(|line| line.starts_with(id)).unwrap();
+        assert!(
+            !line.contains("(skipped by config)"),
+            "{id} should run by default"
+        );
+    }
+
+    let purge = stdout
+        .lines()
+        .find(|line| line.starts_with("cleanmymac-purge"))
+        .unwrap();
+    assert!(
+        purge.contains("(skipped by config)"),
+        "cleanmymac-purge should be opt-in"
+    );
 }
 
 #[test]
@@ -122,6 +156,39 @@ fn runs_explicit_mole_maintenance_steps() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(fs::read_to_string(log).unwrap(), "purge\ninstaller\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn runs_explicit_cleanmymac_maintenance_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let log = dir.path().join("commands.log");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(
+        &bin.join("cleanmymac"),
+        "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("PATH", &bin)
+        .args([
+            "--only",
+            "cleanmymac-clean,cleanmymac-purge,cleanmymac-optimize",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read_to_string(log).unwrap(), "clean\noptimize\npurge\n");
 }
 
 #[test]

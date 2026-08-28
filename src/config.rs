@@ -67,11 +67,14 @@ fn default_steps() -> Vec<StepConfig> {
         ("claude-md", true),
         ("mo-clean", true),
         ("mo-optimize", true),
+        ("cleanmymac-clean", true),
+        ("cleanmymac-optimize", true),
         ("macos", true),
         ("brew-cleanup", false),
         ("brew-doctor", false),
         ("cleanup", false),
         ("mo-purge", false),
+        ("cleanmymac-purge", false),
         ("mo-installer", false),
     ]
     .into_iter()

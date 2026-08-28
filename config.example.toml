@@ -41,11 +41,14 @@ steps = [
   { id = "claude-md", enabled = true }, # Sync the global CLAUDE.md instructions.
   { id = "mo-clean", enabled = true }, # Clean application and development caches with Mole.
   { id = "mo-optimize", enabled = true }, # Apply Mole system optimization tasks.
+  { id = "cleanmymac-clean", enabled = true }, # Scan and review system and developer junk with CleanMyMac CLI.
+  { id = "cleanmymac-optimize", enabled = true }, # Run all CleanMyMac CLI maintenance tasks.
   { id = "macos", enabled = true }, # Check for available macOS system updates.
   { id = "brew-cleanup", enabled = false }, # Remove all cached Homebrew downloads.
   { id = "brew-doctor", enabled = false }, # Run Homebrew diagnostic checks.
   { id = "cleanup", enabled = false }, # Clean package-manager and developer caches.
   { id = "mo-purge", enabled = false }, # Remove project build artifacts with Mole.
+  { id = "cleanmymac-purge", enabled = false }, # Scan and review project build artifacts with CleanMyMac CLI.
   { id = "mo-installer", enabled = false }, # Find and remove downloaded installer files with Mole.
 ]
 

@@ -114,8 +114,20 @@ const STEPS: &[Step] = &[
         title: "mo: optimize",
     },
     Step {
+        id: "cleanmymac-clean",
+        title: "CleanMyMac CLI: clean",
+    },
+    Step {
+        id: "cleanmymac-optimize",
+        title: "CleanMyMac CLI: optimize",
+    },
+    Step {
         id: "mo-purge",
         title: "mo: purge project build artifacts",
+    },
+    Step {
+        id: "cleanmymac-purge",
+        title: "CleanMyMac CLI: purge project build artifacts",
     },
     Step {
         id: "mo-installer",
@@ -441,7 +453,31 @@ impl App {
                 "not installed",
                 true,
             ),
+            "cleanmymac-clean" => self.simple_if(
+                "cleanmymac",
+                "cleanmymac clean",
+                "cleanmymac",
+                &["clean"],
+                "not installed",
+                true,
+            ),
+            "cleanmymac-optimize" => self.simple_if(
+                "cleanmymac",
+                "cleanmymac optimize",
+                "cleanmymac",
+                &["optimize"],
+                "not installed",
+                true,
+            ),
             "mo-purge" => self.simple_if("mo", "mo purge", "mo", &["purge"], "not installed", true),
+            "cleanmymac-purge" => self.simple_if(
+                "cleanmymac",
+                "cleanmymac purge",
+                "cleanmymac",
+                &["purge"],
+                "not installed",
+                true,
+            ),
             "mo-installer" => self.simple_if(
                 "mo",
                 "mo installer",
@@ -1839,7 +1875,7 @@ fn usage(config: &Config) {
 fn list_steps(config: &Config) {
     for step in ordered_steps(config) {
         println!(
-            "{:<14} {}{}",
+            "{:<20} {}{}",
             step.id,
             step.title,
             if configured_step_disabled(config, step.id) {

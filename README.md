@@ -126,6 +126,18 @@ Configure project scan directories with `mo purge --paths` and preview either
 operation with `mo purge --dry-run` or `mo installer --dry-run` before enabling
 the corresponding Manul step.
 
+CleanMyMac CLI cleanup and optimization are also available as independent
+steps. Install the CLI with `brew install --cask macpaw/taps/cleanmymac-cli`.
+
+| Step | Default | Behavior |
+|---|---|---|
+| `cleanmymac-clean` | yes | Scans and reviews system and developer junk. |
+| `cleanmymac-optimize` | yes | Runs all CleanMyMac CLI maintenance tasks. |
+| `cleanmymac-purge` | opt-in | Scans and reviews project build artifacts. |
+
+Both cleanup commands retain CleanMyMac CLI's interactive review and
+confirmation; Manul does not pass `--force`.
+
 ## Project skills
 
 Projects declare their skill requirements in a safe, literal-only

@@ -787,7 +787,7 @@ impl App {
         ) && !self.runner.dry_run
         {
             let built = temp.path().join("bin/manul");
-            if let Err(e) = fs::copy(&built, &self.config.manul_install_path) {
+            if let Err(e) = replace_executable(&built, &self.config.manul_install_path) {
                 self.runner.failed = true;
                 eprintln!("self-update install failed: {e}");
             }
@@ -1903,6 +1903,30 @@ fn append_line_once(path: &Path, line: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     writeln!(file, "{line}").map_err(|e| e.to_string())
 }
+fn replace_executable(source: &Path, destination: &Path) -> Result<(), String> {
+    let parent = destination
+        .parent()
+        .ok_or_else(|| format!("{} has no parent directory", destination.display()))?;
+    let mut source_file = fs::File::open(source).map_err(|e| e.to_string())?;
+    let mut replacement = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    std::io::copy(&mut source_file, replacement.as_file_mut()).map_err(|e| e.to_string())?;
+    replacement
+        .as_file()
+        .set_permissions(
+            fs::metadata(source)
+                .map_err(|e| e.to_string())?
+                .permissions(),
+        )
+        .map_err(|e| e.to_string())?;
+    replacement
+        .as_file()
+        .sync_all()
+        .map_err(|e| e.to_string())?;
+    replacement
+        .persist(destination)
+        .map_err(|e| e.error.to_string())?;
+    Ok(())
+}
 fn print_auth_reminder() {
     println!(
         "\n⚠ Manual authentication still required\n  gh             gh auth login\n  Claude Code    claude → /login\n  Codex          sign in on first run\n  Antigravity    sign in on first run\n  Cursor         cursor-agent login\n  Kiro           sign in on first run\n  Copilot        GitHub sign-in on first run\n  OpenCode       opencode auth login\n  Kilo           sign in on first run\n  Picsart        gen-ai login"
@@ -1929,6 +1953,8 @@ pub fn verify_sha(label: &str, bytes: &[u8], pins: &[String]) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     #[test]
     fn selection_rules() {
         assert!(should_run("rust", &[], &[], false));
@@ -1946,5 +1972,23 @@ mod tests {
         let hash = format!("{:x}", Sha256::digest(b"x"));
         assert!(verify_sha("x", b"x", &[format!("x|{hash}")]).is_ok());
         assert!(verify_sha("x", b"y", &[format!("x|{hash}")]).is_err());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn executable_replacement_uses_a_new_inode_and_preserves_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        let destination = dir.path().join("destination");
+        fs::write(&source, b"new executable").unwrap();
+        fs::write(&destination, b"old executable").unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o755)).unwrap();
+        let old_inode = fs::metadata(&destination).unwrap().ino();
+
+        replace_executable(&source, &destination).unwrap();
+
+        let metadata = fs::metadata(&destination).unwrap();
+        assert_eq!(fs::read(&destination).unwrap(), b"new executable");
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o755);
+        assert_ne!(metadata.ino(), old_inode);
     }
 }

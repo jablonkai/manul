@@ -140,7 +140,7 @@ const STEPS: &[Step] = &[
 ];
 const BREW_ALIAS: &[&str] = &["brew-update", "brew-upgrade", "brew-casks", "brew-cleanup"];
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Options {
     dry_run: bool,
     init: bool,
@@ -228,10 +228,11 @@ fn parse_options(args: &[String], config: &Config) -> Result<Options, String> {
                         &mut o.only
                     },
                     value,
-                );
+                    &flag,
+                )?;
             }
-            x if x.starts_with("--only=") => add_csv(&mut o.only, &x[7..]),
-            x if x.starts_with("--skip=") => add_csv(&mut o.skip, &x[7..]),
+            x if x.starts_with("--only=") => add_csv(&mut o.only, &x[7..], "--only")?,
+            x if x.starts_with("--skip=") => add_csv(&mut o.skip, &x[7..], "--skip")?,
             "--" => {
                 o.only.extend_from_slice(&args[i + 1..]);
                 break;
@@ -258,13 +259,14 @@ fn parse_options(args: &[String], config: &Config) -> Result<Options, String> {
     }
     Ok(o)
 }
-fn add_csv(out: &mut Vec<String>, value: &str) {
-    out.extend(
-        value
-            .split(',')
-            .filter(|x| !x.is_empty())
-            .map(str::to_owned),
-    );
+fn add_csv(out: &mut Vec<String>, value: &str, flag: &str) -> Result<(), String> {
+    if value.split(',').any(str::is_empty) {
+        return Err(format!(
+            "error: {flag} requires a non-empty value (no empty comma-separated elements)"
+        ));
+    }
+    out.extend(value.split(',').map(str::to_owned));
+    Ok(())
 }
 fn expand_alias(items: Vec<String>) -> Vec<String> {
     items
@@ -2028,6 +2030,48 @@ mod tests {
             &["rust".into()],
             false
         ));
+    }
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+    #[test]
+    fn explicit_empty_only_equals_form_is_rejected() {
+        let config = Config::default();
+        let err = parse_options(&args(&["--only="]), &config).unwrap_err();
+        assert!(err.contains("--only"), "unexpected error: {err}");
+    }
+    #[test]
+    fn explicit_empty_only_via_variable_is_rejected() {
+        let empty = String::new();
+        let config = Config::default();
+        let err = parse_options(&args(&["--only", &empty]), &config).unwrap_err();
+        assert!(err.contains("--only"), "unexpected error: {err}");
+    }
+    #[test]
+    fn explicit_empty_skip_is_rejected() {
+        let config = Config::default();
+        let err = parse_options(&args(&["--skip="]), &config).unwrap_err();
+        assert!(err.contains("--skip"), "unexpected error: {err}");
+
+        let err = parse_options(&args(&["-s", ""]), &config).unwrap_err();
+        assert!(err.contains("-s"), "unexpected error: {err}");
+    }
+    #[test]
+    fn leading_and_trailing_commas_are_rejected() {
+        let config = Config::default();
+        assert!(parse_options(&args(&["--only=,rust"]), &config).is_err());
+        assert!(parse_options(&args(&["--only=rust,"]), &config).is_err());
+        assert!(parse_options(&args(&["--only=rust,,sdk"]), &config).is_err());
+    }
+    #[test]
+    fn non_empty_only_and_skip_still_parse() {
+        let config = Config::default();
+        let options = parse_options(&args(&["--only=rust,sdk", "--skip=sdk"]), &config).unwrap();
+        assert_eq!(options.only, vec!["rust".to_string(), "sdk".to_string()]);
+        assert_eq!(options.skip, vec!["sdk".to_string()]);
+        // --skip still wins over --only for a step present in both.
+        assert!(!should_run("sdk", &options.only, &options.skip, false));
+        assert!(should_run("rust", &options.only, &options.skip, false));
     }
     #[test]
     fn sha_pins() {

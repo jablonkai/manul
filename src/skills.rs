@@ -47,11 +47,7 @@ pub fn resolve(
                 Some((path, version)) => (path, Some(version)),
                 None => (rest, None),
             };
-            if !valid_repo(repo)
-                || path.is_empty()
-                || path.starts_with('-')
-                || !version.is_none_or(valid_version)
-            {
+            if !valid_repo(repo) || !valid_skill_path(path) || !version.is_none_or(valid_version) {
                 out.warnings
                     .push(format!("skipping malformed gh: skill entry: {entry}"));
             } else {
@@ -62,7 +58,7 @@ pub fn resolve(
                 });
             }
         } else if let Some(name) = entry.strip_prefix("android:") {
-            if name.is_empty() || name.starts_with('-') {
+            if !valid_android_name(name) {
                 out.warnings
                     .push(format!("skipping malformed android: skill entry: {entry}"));
             } else {
@@ -81,6 +77,26 @@ fn valid_version(s: &str) -> bool {
         && !s.starts_with('-')
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || "._-+".contains(c))
+}
+
+/// A `gh:` skill path is forwarded to `gh skill install` as a single
+/// argument (safe even with embedded dashes), but its basename — see
+/// `skill_name` — is later forwarded on its own to `gh skill update`. Reject
+/// the whole path unless every `/`-separated segment is non-empty and does
+/// not start with `-`, so no reduction of it can ever look like a flag.
+fn valid_skill_path(path: &str) -> bool {
+    !path.is_empty()
+        && path
+            .split('/')
+            .all(|segment| !segment.is_empty() && !segment.starts_with('-'))
+}
+
+/// An `android:` entry is a bare skill name (never a path) that is used
+/// directly as a positional argument to `gh skill install`/`gh skill
+/// update`, so it must be non-empty, not flag-shaped, and free of path
+/// separators.
+fn valid_android_name(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('-') && !name.contains('/')
 }
 
 fn valid_repo(s: &str) -> bool {
@@ -217,6 +233,50 @@ mod tests {
         assert_eq!(r.github.len(), 2);
         assert!(r.android.is_empty());
         assert_eq!(r.warnings.len(), 5);
+    }
+    #[test]
+    fn rejects_gh_paths_with_flag_shaped_basename() {
+        // `path` itself doesn't start with `-`, but its basename (the part
+        // reduced via `skill_name` and later forwarded on its own to
+        // `gh skill update`) does — issue #114.
+        let r = resolve(
+            &BTreeMap::new(),
+            &[],
+            &[
+                "gh:owner/repo|skills/--help".into(),
+                "gh:owner/repo|nested/deep/--global".into(),
+                "gh:owner/repo|skills/ok".into(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            r.github,
+            vec![GithubSkill {
+                repo: "owner/repo".into(),
+                path: "skills/ok".into(),
+                version: None
+            }]
+        );
+        assert_eq!(r.warnings.len(), 2);
+        for warning in &r.warnings {
+            assert!(warning.contains("skipping malformed gh: skill entry"));
+        }
+    }
+    #[test]
+    fn rejects_android_names_shaped_as_options_or_paths() {
+        let r = resolve(
+            &BTreeMap::new(),
+            &[],
+            &[
+                "android:--help".into(),
+                "android:-x".into(),
+                "android:foo/--bad".into(),
+                "android:good-name".into(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(r.android, vec!["good-name"]);
+        assert_eq!(r.warnings.len(), 3);
     }
     #[test]
     fn extracts_skill_name_from_path() {

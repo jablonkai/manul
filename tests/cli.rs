@@ -1292,3 +1292,134 @@ fn typed_uninstall_uses_native_tools_and_removes_config_entries() {
         );
     }
 }
+
+/// Runs the `self` step from a copy of the binary configured as the installed
+/// `manul_install_path`, with fake `curl` (answering GitHub's latest-release
+/// API with `release_json`, or failing when it is `None`) and fake `cargo`
+/// (logging its argv and "building" a replacement binary).
+#[cfg(unix)]
+fn run_self_step(
+    release_json: Option<&str>,
+    extra_args: &[&str],
+) -> (std::process::Output, String, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let bin = root.join("bin");
+    let config = root.join("config");
+    let install = root.join("install");
+    let log = root.join("commands.log");
+    for d in [&bin, &config, &install] {
+        fs::create_dir_all(d).unwrap();
+    }
+    let installed = install.join("manul");
+    fs::copy(env!("CARGO_BIN_EXE_manul"), &installed).unwrap();
+    let original = fs::read(&installed).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        format!(
+            "manul_repo = \"example/manul\"\nmanul_install_path = \"{}\"\n",
+            installed.display()
+        ),
+    )
+    .unwrap();
+    make_executable(
+        &bin.join("curl"),
+        "#!/bin/sh\nprintf 'curl %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n\
+         [ -n \"$FAKE_RELEASE\" ] || exit 22\nprintf '%s' \"$FAKE_RELEASE\"\n",
+    );
+    make_executable(
+        &bin.join("cargo"),
+        "#!/bin/sh\nprintf 'cargo %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n\
+         while [ \"$#\" -gt 0 ]; do\n\
+           if [ \"$1\" = --root ]; then /bin/mkdir -p \"$2/bin\" && printf 'new' > \"$2/bin/manul\"; fi\n\
+           shift\n\
+         done\n",
+    );
+    let mut cmd = Command::new(&installed);
+    cmd.env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("PATH", &bin)
+        .args(["--only", "self"])
+        .args(extra_args);
+    if let Some(json) = release_json {
+        cmd.env("FAKE_RELEASE", json);
+    }
+    let output = cmd.output().unwrap();
+    let log = fs::read_to_string(log).unwrap_or_default();
+    let after = fs::read(&installed).unwrap();
+    let changed = if after == original {
+        "unchanged".to_owned()
+    } else {
+        String::from_utf8_lossy(&after).into_owned()
+    };
+    (output, log, changed)
+}
+
+#[cfg(unix)]
+fn release_json(tag: &str) -> String {
+    format!(r#"{{"tag_name":"{tag}","draft":false,"prerelease":false,"assets":[]}}"#)
+}
+
+#[cfg(unix)]
+#[test]
+fn self_update_skips_build_when_latest_release_is_not_newer() {
+    for tag in [format!("v{}", env!("CARGO_PKG_VERSION")), "v0.0.1".into()] {
+        let (output, log, installed) = run_self_step(Some(&release_json(&tag)), &[]);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{stdout}");
+        assert!(stdout.contains("up to date"), "{stdout}");
+        assert!(
+            log.contains("https://api.github.com/repos/example/manul/releases/latest"),
+            "{log}"
+        );
+        assert!(!log.contains("cargo"), "{log}");
+        assert_eq!(installed, "unchanged");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn self_update_builds_newer_stable_release_tag() {
+    let (output, log, installed) = run_self_step(Some(&release_json("v999.10.0")), &[]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(
+        log.contains("cargo install --git https://github.com/example/manul.git --tag v999.10.0"),
+        "{log}"
+    );
+    assert_eq!(installed, "new");
+}
+
+#[cfg(unix)]
+#[test]
+fn self_update_fails_without_touching_install_on_bad_release_metadata() {
+    let draft = r#"{"tag_name":"v999.0.0","draft":true,"prerelease":false}"#;
+    let prerelease = r#"{"tag_name":"v999.0.0","draft":false,"prerelease":true}"#;
+    let malformed = release_json("v999.0.0-rc.1");
+    for release in [
+        None,
+        Some(draft),
+        Some(prerelease),
+        Some(malformed.as_str()),
+        Some("not json"),
+    ] {
+        let (output, log, installed) = run_self_step(release, &[]);
+        assert!(!output.status.success(), "{release:?}");
+        assert!(!log.contains("cargo"), "{log}");
+        assert_eq!(installed, "unchanged");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn self_update_dry_run_does_not_query_releases() {
+    let (output, log, installed) = run_self_step(Some(&release_json("v999.0.0")), &["--dry-run"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(stdout.contains("--tag <latest-release-tag>"), "{stdout}");
+    assert!(log.is_empty(), "{log}");
+    assert_eq!(installed, "unchanged");
+}

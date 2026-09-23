@@ -819,14 +819,55 @@ impl App {
                 return;
             }
         };
+        // Compare with the latest stable GitHub Release before building
+        // anything. A dry run never touches the network, so it only shows the
+        // build command for the (unresolved) latest release tag.
+        let tag = if self.runner.dry_run {
+            "<latest-release-tag>".to_owned()
+        } else {
+            let api = format!(
+                "https://api.github.com/repos/{}/releases/latest",
+                self.config.manul_repo
+            );
+            let installed = env!("CARGO_PKG_VERSION");
+            let newer = fetch_text(
+                &api,
+                "manul release metadata",
+                &["Accept: application/vnd.github+json"],
+            )
+            .and_then(|metadata| select_manul_release(&metadata))
+            .and_then(|latest| {
+                let tag = latest.tag.clone();
+                newer_manul_release(installed, latest).map(|newer| (tag, newer))
+            });
+            match newer {
+                Ok((_, Some(release))) => {
+                    println!("manul {installed} → {}", release.tag);
+                    release.tag
+                }
+                Ok((latest, None)) => {
+                    self.runner.skip(
+                        "manul self-update",
+                        format!("up to date ({installed}; latest release {latest})"),
+                    );
+                    return;
+                }
+                Err(e) => {
+                    self.runner.fail("manul self-update", e);
+                    return;
+                }
+            }
+        };
         let url = format!("https://github.com/{}.git", self.config.manul_repo);
         if self.runner.command(
-            "build latest manul",
+            format!("build manul {tag}"),
             "cargo",
             [
                 "install",
                 "--git",
                 &url,
+                "--tag",
+                &tag,
                 "--root",
                 temp.path().to_str().unwrap(),
                 "--force",
@@ -1520,14 +1561,15 @@ mkdir -p "$MANUL_PARENT"
         let release = if self.runner.dry_run {
             FlutterRelease::default()
         } else {
-            let selected = fetch_text(&manifest_url).and_then(|manifest| {
-                select_flutter_release(
-                    &manifest,
-                    &self.config.flutter_version,
-                    arch,
-                    platform.archive_ext,
-                )
-            });
+            let selected =
+                fetch_text(&manifest_url, "Flutter release manifest", &[]).and_then(|manifest| {
+                    select_flutter_release(
+                        &manifest,
+                        &self.config.flutter_version,
+                        arch,
+                        platform.archive_ext,
+                    )
+                });
             match selected {
                 Ok(release) => release,
                 Err(e) => {
@@ -1561,21 +1603,86 @@ mkdir -p "$MANUL_PARENT"
     }
 }
 
-/// Downloads a small text document (the Flutter release manifest) into memory.
-fn fetch_text(url: &str) -> Result<String, String> {
-    let output = Command::new("curl")
-        .args(["-fsSL", url])
+/// Downloads a small text document (a release manifest or release metadata)
+/// into memory; `what` names it in error messages.
+fn fetch_text(url: &str, what: &str, headers: &[&str]) -> Result<String, String> {
+    let mut command = Command::new("curl");
+    command.arg("-fsSL");
+    for header in headers {
+        command.args(["-H", header]);
+    }
+    let output = command
+        .arg(url)
         .stdin(Stdio::null())
         .output()
-        .map_err(|e| format!("could not download Flutter release manifest: {e}"))?;
+        .map_err(|e| format!("could not download {what}: {e}"))?;
     if !output.status.success() {
-        return Err(format!(
-            "could not download Flutter release manifest ({})",
-            output.status
-        ));
+        return Err(format!("could not download {what} ({})", output.status));
     }
-    String::from_utf8(output.stdout)
-        .map_err(|_| "Flutter release manifest is not valid UTF-8".to_owned())
+    String::from_utf8(output.stdout).map_err(|_| format!("{what} is not valid UTF-8"))
+}
+
+/// A stable `MAJOR.MINOR.PATCH` version, ordered numerically per component.
+type StableVersion = (u64, u64, u64);
+
+/// Parses a plain `MAJOR.MINOR.PATCH` version (no prefix, pre-release or
+/// build suffix). Components are decimal digits without leading zeros, as in
+/// SemVer, so `0.10.0` sorts after `0.9.0`.
+fn parse_stable_version(text: &str) -> Option<StableVersion> {
+    let mut parts = text.split('.');
+    let mut next = || {
+        let part = parts.next()?;
+        let valid = !part.is_empty()
+            && part.bytes().all(|b| b.is_ascii_digit())
+            && (part == "0" || !part.starts_with('0'));
+        if valid { part.parse().ok() } else { None }
+    };
+    let version = (next()?, next()?, next()?);
+    parts.next().is_none().then_some(version)
+}
+
+/// Parses a release tag; only `vMAJOR.MINOR.PATCH` is accepted.
+fn parse_release_tag(tag: &str) -> Option<StableVersion> {
+    parse_stable_version(tag.strip_prefix('v')?)
+}
+
+/// The latest stable manul release, from GitHub's latest-release metadata.
+#[derive(Debug, PartialEq, Eq)]
+struct ManulRelease {
+    tag: String,
+    version: StableVersion,
+}
+
+/// Validates GitHub `releases/latest` metadata: drafts, prereleases and tags
+/// other than `vMAJOR.MINOR.PATCH` are rejected.
+fn select_manul_release(metadata: &str) -> Result<ManulRelease, String> {
+    let value: serde_json::Value = serde_json::from_str(metadata)
+        .map_err(|e| format!("invalid manul release metadata: {e}"))?;
+    let flag = |key: &str| value.get(key).and_then(serde_json::Value::as_bool);
+    if flag("draft") != Some(false) || flag("prerelease") != Some(false) {
+        return Err("latest manul release is not a published stable release".into());
+    }
+    let tag = value
+        .get("tag_name")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("manul release metadata has no tag_name")?;
+    let version = parse_release_tag(tag)
+        .ok_or_else(|| format!("manul release tag {tag:?} is not vMAJOR.MINOR.PATCH"))?;
+    Ok(ManulRelease {
+        tag: tag.to_owned(),
+        version,
+    })
+}
+
+/// Returns the release to install, or `None` when `installed` is already as
+/// new as (or newer than) the latest stable release.
+fn newer_manul_release(
+    installed: &str,
+    latest: ManulRelease,
+) -> Result<Option<ManulRelease>, String> {
+    let installed = parse_stable_version(installed)
+        .ok_or_else(|| format!("installed manul version {installed:?} is not MAJOR.MINOR.PATCH"))?;
+    Ok((latest.version > installed).then_some(latest))
 }
 
 fn is_sha256_hex(value: &str) -> bool {
@@ -2839,6 +2946,74 @@ mod tests {
         assert!(
             select_flutter_release(FLUTTER_MANIFEST, "v1.12.13+hotfix.9", "arm64", "zip").is_err()
         );
+    }
+    #[test]
+    fn release_tags_accept_only_stable_semver() {
+        assert_eq!(parse_release_tag("v1.2.3"), Some((1, 2, 3)));
+        assert_eq!(parse_release_tag("v0.10.120"), Some((0, 10, 120)));
+        for tag in [
+            "1.2.3",
+            "V1.2.3",
+            "v1.2",
+            "v1.2.3.4",
+            "v1.2.3-rc.1",
+            "v1.2.3+build",
+            "v01.2.3",
+            "v1..3",
+            "v1.2.x",
+            "v+1.2.3",
+            "v1.2.3 ",
+            "",
+        ] {
+            assert_eq!(parse_release_tag(tag), None, "{tag:?}");
+        }
+        assert!(parse_stable_version(env!("CARGO_PKG_VERSION")).is_some());
+    }
+    #[test]
+    fn stable_versions_compare_numerically() {
+        let v = |s| parse_stable_version(s).unwrap();
+        assert!(v("0.10.0") > v("0.9.9"));
+        assert!(v("0.3.10") > v("0.3.9"));
+        assert!(v("10.0.0") > v("9.99.99"));
+        assert!(v("1.0.0") == v("1.0.0"));
+    }
+    fn manul_release(tag: &str) -> ManulRelease {
+        ManulRelease {
+            tag: tag.into(),
+            version: parse_release_tag(tag).unwrap(),
+        }
+    }
+    #[test]
+    fn newer_release_is_selected_only_when_strictly_newer() {
+        let newer = |installed, tag| newer_manul_release(installed, manul_release(tag)).unwrap();
+        assert_eq!(newer("0.3.9", "v0.3.10"), Some(manul_release("v0.3.10")));
+        assert_eq!(newer("0.3.9", "v0.3.9"), None);
+        assert_eq!(newer("0.10.0", "v0.9.0"), None);
+        assert!(newer_manul_release("0.3.9-dev", manul_release("v1.0.0")).is_err());
+    }
+    #[test]
+    fn manul_release_metadata_is_validated() {
+        let meta = |tag: &str, draft: bool, pre: bool| {
+            format!(r#"{{"tag_name":"{tag}","draft":{draft},"prerelease":{pre},"assets":[]}}"#)
+        };
+        assert_eq!(
+            select_manul_release(&meta("v1.20.3", false, false)).unwrap(),
+            manul_release("v1.20.3")
+        );
+        assert!(select_manul_release(&meta("v1.2.3", true, false)).is_err());
+        assert!(select_manul_release(&meta("v1.2.3", false, true)).is_err());
+        assert!(select_manul_release(&meta("v1.2.3-rc.1", false, false)).is_err());
+        assert!(select_manul_release(&meta("latest", false, false)).is_err());
+        for bad in [
+            "",
+            "not json",
+            "[]",
+            r#"{"message":"Not Found"}"#,
+            r#"{"tag_name":"v1.2.3"}"#,
+            r#"{"tag_name":1,"draft":false,"prerelease":false}"#,
+        ] {
+            assert!(select_manul_release(bad).is_err(), "{bad:?}");
+        }
     }
     #[test]
     fn flutter_release_unknown_version_is_rejected() {

@@ -362,9 +362,24 @@ on each successful update) and the staged binary is activated with an atomic
 rename. Temporary files are removed on every path. Missing or malformed release
 metadata, API errors, build or verification failures, and staging, backup, or
 activation errors fail the step and leave the installed binary untouched. To
-roll back, move the `.bak` file over `manul_install_path`. Running from a
-checkout never overwrites the installed binary, and `--dry-run` does not query
-GitHub, build, back up, or install anything.
+roll back manually, move the `.bak` file over `manul_install_path`. Running
+from a checkout never overwrites the installed binary, and `--dry-run` does not
+query GitHub, build, back up, install, or restart anything.
+
+After a successful update the same invocation continues under the new binary:
+manul starts it as a child process with the original arguments unchanged and
+exits with the child's exit code. The child resumes after the `self` step — it
+skips `init` and every step ordered up to and including `self`, which the
+previous version already ran — so it never updates or restarts again. The new
+binary signals a successful startup (configuration loaded and arguments
+validated) through a private marker file that is removed on every path. If it
+exits before that marker exists, manul restores `<manul_install_path>.bak`
+atomically, runs the restored previous version once (also resuming after
+`self`, so there is no update/restart loop), and the invocation fails. Ordinary
+step failures after a successful startup are reported normally and never roll
+the update back. The private `MANUL_SELF_UPDATE_GUARD` and
+`MANUL_SELF_UPDATE_MARKER` environment variables implement this handoff and
+are not meant to be set by hand.
 
 ## Development
 

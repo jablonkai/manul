@@ -154,6 +154,12 @@ const STEPS: &[Step] = &[
         title: "macOS system updates (check only)",
     },
 ];
+/// Private handoff contract after a self-update (not user settings): the
+/// guard makes a process resume after the `self` step without updating again,
+/// and the marker path is created by the new binary once its startup
+/// (config loading and argument validation) has succeeded.
+const SELF_UPDATE_GUARD_ENV: &str = "MANUL_SELF_UPDATE_GUARD";
+const SELF_UPDATE_MARKER_ENV: &str = "MANUL_SELF_UPDATE_MARKER";
 const BREW_ALIAS: &[&str] = &["brew-update", "brew-upgrade", "brew-casks", "brew-cleanup"];
 
 #[derive(Debug, Default)]
@@ -200,18 +206,31 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
         }
     }
     let options = parse_options(&args, &config)?;
+    // Startup (config loading and argument validation) succeeded: tell a
+    // parent that handed this invocation over after a self-update not to roll
+    // this binary back.
+    if let Some(marker) = env::var_os(SELF_UPDATE_MARKER_ENV) {
+        fs::write(&marker, b"")
+            .map_err(|e| format!("error: could not write self-update startup marker: {e}"))?;
+    }
+    let resuming = env::var_os(SELF_UPDATE_GUARD_ENV).is_some();
     let mut app = App {
         config,
         runner: Runner::new(options.dry_run),
         brew_checked: false,
+        self_updated: false,
     };
     app.auto_register()?;
-    if options.init {
+    // A process resuming after a self-update handoff (or rollback) continues
+    // after the `self` step: the parent already ran `init` and every step
+    // ordered up to and including `self`, and skipping `self` prevents loops.
+    if options.init && !resuming {
         app.runner
             .step("Init: install the full toolchain from scratch");
         app.init();
     }
-    for step in ordered_steps(&app.config) {
+    let steps = ordered_steps(&app.config);
+    for step in &steps[resume_index(&steps, resuming)..] {
         if should_run(
             step.id,
             &options.only,
@@ -220,6 +239,13 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
         ) {
             app.runner.step(step.title);
             app.run_step(step.id);
+            if app.self_updated {
+                if app.runner.failed {
+                    app.runner.summary();
+                }
+                let code = hand_off_after_self_update(&app.config.manul_install_path, &args);
+                return Ok(combine_exit_code(app.runner.failed, code));
+            }
         }
     }
     app.runner.summary();
@@ -361,6 +387,9 @@ struct App {
     config: Config,
     runner: Runner,
     brew_checked: bool,
+    /// Set once the `self` step activated a new binary, so the invocation is
+    /// handed off to it instead of continuing in this (now outdated) process.
+    self_updated: bool,
 }
 impl App {
     fn auto_register(&mut self) -> Result<(), String> {
@@ -1081,11 +1110,13 @@ impl App {
         {
             let built = temp.path().join("bin/manul");
             let expected = tag.strip_prefix('v').unwrap_or(&tag).to_owned();
-            if let Err(e) = install_executable(&built, &self.config.manul_install_path, |staged| {
+            match install_executable(&built, &self.config.manul_install_path, |staged| {
                 verify_manul_binary(staged, &expected)
             }) {
-                self.runner
-                    .fail("manul self-update", format!("install failed: {e}"));
+                Ok(()) => self.self_updated = true,
+                Err(e) => self
+                    .runner
+                    .fail("manul self-update", format!("install failed: {e}")),
             }
         }
     }
@@ -2899,6 +2930,7 @@ fn project_command(config: &Config, args: &[String]) -> Result<i32, String> {
                 config: config.clone(),
                 runner: Runner::new(false),
                 brew_checked: false,
+                self_updated: false,
             };
             let p = projects::load(&root)?;
             app.install_skills(false, Some((&root, &p)));
@@ -3156,6 +3188,125 @@ fn install_executable(
         .persist(destination)
         .map_err(|e| format!("activation failed: {}", e.error))?;
     Ok(())
+}
+/// Index of the first step a process should run: everything up to and
+/// including `self` when resuming after a self-update handoff, else all.
+fn resume_index(steps: &[&Step], resuming: bool) -> usize {
+    if !resuming {
+        return 0;
+    }
+    steps
+        .iter()
+        .position(|step| step.id == "self")
+        .map_or(0, |index| index + 1)
+}
+/// The final exit code once a handed-off process exited with `code`: failures
+/// recorded before the handoff still make the invocation fail.
+fn combine_exit_code(failed_before: bool, code: i32) -> i32 {
+    if failed_before && code == 0 { 1 } else { code }
+}
+/// What the parent does once the handed-off process exited.
+#[derive(Debug, PartialEq, Eq)]
+enum HandoffOutcome {
+    /// Startup succeeded: keep the new binary and exit with this code.
+    Propagate(i32),
+    /// The new binary failed before its startup marker: roll back.
+    Rollback,
+}
+fn handoff_outcome(started: bool, code: Option<i32>) -> HandoffOutcome {
+    if started {
+        // Killed by a signal after startup still counts as a failure.
+        HandoffOutcome::Propagate(code.unwrap_or(1))
+    } else {
+        HandoffOutcome::Rollback
+    }
+}
+/// Runs `command` to completion, retrying briefly while a freshly written
+/// executable is still busy (ETXTBSY) from a concurrently forked descriptor.
+fn status_retrying_busy(command: &mut Command) -> std::io::Result<std::process::ExitStatus> {
+    let mut attempts = 0;
+    loop {
+        match command.status() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 20 => {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+}
+/// Continues this invocation under the freshly installed binary with the same
+/// arguments. The child runs with the private guard (it resumes after the
+/// `self` step and never updates again) and a private startup-marker path. If
+/// it exits without creating the marker, `<install>.bak` is restored and the
+/// previous version is run once with the same guard. Returns the exit code to
+/// propagate; the marker directory is removed on every path.
+fn hand_off_after_self_update(install: &Path, args: &[String]) -> i32 {
+    let marker_dir = match tempfile::tempdir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!(
+                "error: manul was updated but could not restart ({e}); rerun manul to continue"
+            );
+            return 1;
+        }
+    };
+    let marker = marker_dir.path().join("started");
+    println!(
+        "\nmanul: restarting the updated binary to continue this run: {}",
+        install.display()
+    );
+    let status = status_retrying_busy(
+        Command::new(install)
+            .args(args)
+            .env(SELF_UPDATE_GUARD_ENV, "1")
+            .env(SELF_UPDATE_MARKER_ENV, &marker),
+    );
+    let started = marker.exists();
+    let code = status.as_ref().ok().and_then(|status| status.code());
+    let detail = match &status {
+        Ok(status) => status.to_string(),
+        Err(e) => e.to_string(),
+    };
+    drop(marker_dir);
+    match handoff_outcome(started, code) {
+        HandoffOutcome::Propagate(code) => code,
+        HandoffOutcome::Rollback => {
+            let backup = backup_path(install);
+            eprintln!(
+                "error: updated manul failed to start ({detail}); restoring the previous version from {}",
+                backup.display()
+            );
+            if let Err(e) = restore_backup(install) {
+                eprintln!("error: rollback failed: {e}");
+                return 1;
+            }
+            println!("manul: continuing this run with the restored previous version");
+            match status_retrying_busy(
+                Command::new(install)
+                    .args(args)
+                    .env(SELF_UPDATE_GUARD_ENV, "1")
+                    .env_remove(SELF_UPDATE_MARKER_ENV),
+            ) {
+                // The self-update itself failed, so even a clean run of the
+                // restored version exits non-zero.
+                Ok(status) => status.code().filter(|&code| code != 0).unwrap_or(1),
+                Err(e) => {
+                    eprintln!("error: could not run the restored manul: {e}");
+                    1
+                }
+            }
+        }
+    }
+}
+/// Atomically restores `<install>.bak` over `install`, keeping the backup.
+fn restore_backup(install: &Path) -> Result<(), String> {
+    let parent = install
+        .parent()
+        .ok_or_else(|| format!("{} has no parent directory", install.display()))?;
+    stage_copy(&backup_path(install), parent, ".manul-rollback-")?
+        .persist(install)
+        .map_err(|e| e.error.to_string())
 }
 fn print_auth_reminder() {
     println!(
@@ -3815,6 +3966,43 @@ mod tests {
         assert_eq!(fs::read(backup_path(&destination)).unwrap(), old);
         assert_eq!(dir_entries(dir.path()), ["manul", "manul.bak"]);
     }
+    #[test]
+    fn resuming_after_a_self_update_skips_steps_through_self() {
+        let mut config = Config::default();
+        config.steps.clear();
+        let steps = ordered_steps(&config);
+        assert_eq!(resume_index(&steps, false), 0);
+        assert_eq!(steps[resume_index(&steps, true)].id, "brew-install");
+        let reordered = [steps[2], steps[0], steps[1]];
+        assert_eq!(resume_index(&reordered, true), 2);
+        assert_eq!(resume_index(&[steps[1]], true), 0);
+    }
+    #[test]
+    fn handoff_rolls_back_only_without_the_startup_marker() {
+        assert_eq!(handoff_outcome(false, Some(0)), HandoffOutcome::Rollback);
+        assert_eq!(handoff_outcome(false, Some(2)), HandoffOutcome::Rollback);
+        assert_eq!(handoff_outcome(false, None), HandoffOutcome::Rollback);
+        assert_eq!(handoff_outcome(true, Some(0)), HandoffOutcome::Propagate(0));
+        assert_eq!(handoff_outcome(true, Some(7)), HandoffOutcome::Propagate(7));
+        assert_eq!(handoff_outcome(true, None), HandoffOutcome::Propagate(1));
+        assert_eq!(combine_exit_code(false, 0), 0);
+        assert_eq!(combine_exit_code(true, 0), 1);
+        assert_eq!(combine_exit_code(true, 7), 7);
+        assert_eq!(combine_exit_code(false, 7), 7);
+    }
+    #[test]
+    fn restoring_the_backup_replaces_the_install_and_keeps_the_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let install = dir.path().join("manul");
+        fs::write(&install, "new").unwrap();
+        assert!(restore_backup(&install).is_err());
+        assert_eq!(fs::read_to_string(&install).unwrap(), "new");
+        fs::write(backup_path(&install), "old").unwrap();
+        restore_backup(&install).unwrap();
+        assert_eq!(fs::read_to_string(&install).unwrap(), "old");
+        assert_eq!(fs::read_to_string(backup_path(&install)).unwrap(), "old");
+        assert_eq!(dir_entries(dir.path()), ["manul", "manul.bak"]);
+    }
     #[cfg(unix)]
     #[test]
     fn executable_replacement_keeps_exactly_one_backup_of_the_previous_version() {
@@ -4083,6 +4271,7 @@ esac
             // inventory-loading calls.
             runner: Runner::new(true),
             brew_checked: false,
+            self_updated: false,
         };
         app.brew_install();
 
@@ -4148,6 +4337,7 @@ esac
             },
             runner: Runner::new(true),
             brew_checked: false,
+            self_updated: false,
         };
         app.brew_install();
 
@@ -4316,6 +4506,7 @@ echo "${MANUL_TEST_ACTUAL_SHA:-0000000000000000000000000000000000000000000000000
                 config,
                 runner: Runner::new(false),
                 brew_checked: false,
+                self_updated: false,
             }
         }
 

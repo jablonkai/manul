@@ -1,5 +1,5 @@
 use crate::VERSION;
-use crate::config::{Config, USER_CONFIG_TEMPLATE, valid_brew_package};
+use crate::config::{Config, USER_CONFIG_TEMPLATE, home_dir, valid_brew_package};
 use crate::projects::{self, PROJECT_CONFIG_TEMPLATE, Registry};
 use crate::runner::{BrewSummaryKind, ResultKind, RunResult, Runner, have};
 use crate::skills;
@@ -824,7 +824,13 @@ impl App {
         }
         let base = match project {
             Some((root, _)) => root.to_path_buf(),
-            None => home(),
+            None => match home_dir() {
+                Ok(h) => h,
+                Err(e) => {
+                    self.runner.skip("skills", e);
+                    return;
+                }
+            },
         };
         let cwd = project.map(|(root, _)| root);
         let (targets, warnings) = skills::skill_targets(targets, &base);
@@ -964,7 +970,14 @@ impl App {
         }
     }
     fn sdk(&mut self) {
-        let init = home().join(".sdkman/bin/sdkman-init.sh");
+        let home = match home_dir() {
+            Ok(h) => h,
+            Err(e) => {
+                self.runner.skip("sdk", e);
+                return;
+            }
+        };
+        let init = home.join(".sdkman/bin/sdkman-init.sh");
         if !init.is_file() {
             self.runner.skip("sdk", "SDKMAN not installed");
             return;
@@ -997,6 +1010,13 @@ impl App {
             self.runner.skip("custom agents", "gh not installed");
             return;
         }
+        let home = match home_dir() {
+            Ok(h) => h,
+            Err(e) => {
+                self.runner.skip("custom agents", e);
+                return;
+            }
+        };
         for name in self.config.agents.clone() {
             let api = format!(
                 "repos/{}/contents/{}/{}.agent.md",
@@ -1004,7 +1024,7 @@ impl App {
             );
             self.fetch_raw(
                 &api,
-                &home().join(".claude/agents").join(format!("{name}.md")),
+                &home.join(".claude/agents").join(format!("{name}.md")),
                 format!("agent {name}"),
             );
         }
@@ -1014,13 +1034,20 @@ impl App {
             self.runner.skip("global CLAUDE.md", "gh not installed");
             return;
         }
+        let home = match home_dir() {
+            Ok(h) => h,
+            Err(e) => {
+                self.runner.skip("global CLAUDE.md", e);
+                return;
+            }
+        };
         let api = format!(
             "repos/{}/contents/{}",
             self.config.source_repo, self.config.claude_md_path
         );
         self.fetch_raw(
             &api,
-            &home().join(".claude/CLAUDE.md"),
+            &home.join(".claude/CLAUDE.md"),
             "global CLAUDE.md".into(),
         );
     }
@@ -1094,6 +1121,13 @@ impl App {
             self.runner
                 .command("pip3 cache purge", "pip3", ["cache", "purge"]);
         }
+        let home = match home_dir() {
+            Ok(h) => h,
+            Err(e) => {
+                self.runner.skip("developer cache cleanup", e);
+                return;
+            }
+        };
         let dirs = [
             "Library/Caches/deno",
             ".bun/install/cache",
@@ -1110,49 +1144,78 @@ impl App {
             ".cache/pants",
         ];
         for rel in dirs {
-            let path = home().join(rel);
-            if path.is_dir() {
-                self.runner.command(
-                    format!("rm -rf ~/{}", rel),
-                    "rm",
-                    [OsString::from("-rf"), path.into_os_string()],
+            let path = home.join(rel);
+            if !path.is_dir() {
+                continue;
+            }
+            let label = format!("rm -rf ~/{}", rel);
+            if is_strictly_within_home(&home, &path) {
+                self.runner
+                    .command(label, "rm", [OsString::from("-rf"), path.into_os_string()]);
+            } else {
+                self.runner.skip(
+                    label,
+                    "refusing: target is not a verified descendant of $HOME",
                 );
             }
         }
-        let google_caches = home().join("Library/Caches/Google");
+        let google_caches = home.join("Library/Caches/Google");
         if let Ok(entries) = fs::read_dir(&google_caches) {
             for path in entries.flatten().map(|e| e.path()).filter(|p| {
                 p.file_name()
                     .is_some_and(|n| n.to_string_lossy().starts_with("AndroidStudio"))
             }) {
-                self.runner.command(
-                    format!(
-                        "rm -rf ~/{path}",
-                        path = path.strip_prefix(home()).unwrap_or(&path).display()
-                    ),
-                    "rm",
-                    [OsString::from("-rf"), path.into_os_string()],
+                let label = format!(
+                    "rm -rf ~/{path}",
+                    path = path.strip_prefix(&home).unwrap_or(&path).display()
                 );
+                if is_strictly_within_home(&home, &path) {
+                    self.runner.command(
+                        label,
+                        "rm",
+                        [OsString::from("-rf"), path.into_os_string()],
+                    );
+                } else {
+                    self.runner.skip(
+                        label,
+                        "refusing: target is not a verified descendant of $HOME",
+                    );
+                }
             }
         }
-        let library_caches = home().join("Library/Caches");
+        let library_caches = home.join("Library/Caches");
         if let Ok(entries) = fs::read_dir(&library_caches) {
             for path in entries.flatten().map(|e| e.path()) {
-                self.runner.command(
-                    format!(
-                        "rm -rf ~/Library/Caches/{}",
-                        path.file_name().unwrap_or_default().to_string_lossy()
-                    ),
-                    "rm",
-                    [OsString::from("-rf"), path.into_os_string()],
+                let label = format!(
+                    "rm -rf ~/Library/Caches/{}",
+                    path.file_name().unwrap_or_default().to_string_lossy()
                 );
+                if is_strictly_within_home(&home, &path) {
+                    self.runner.command(
+                        label,
+                        "rm",
+                        [OsString::from("-rf"), path.into_os_string()],
+                    );
+                } else {
+                    self.runner.skip(
+                        label,
+                        "refusing: target is not a verified descendant of $HOME",
+                    );
+                }
             }
         }
     }
     fn init(&mut self) {
+        let home = match home_dir() {
+            Ok(h) => h,
+            Err(e) => {
+                self.runner.skip("init", e);
+                return;
+            }
+        };
         let mut paths = vec![
-            home().join(".local/bin"),
-            home().join(".cargo/bin"),
+            home.join(".local/bin"),
+            home.join(".cargo/bin"),
             PathBuf::from("/opt/homebrew/bin"),
             PathBuf::from("/usr/local/bin"),
             self.config.flutter_dir.join("bin"),
@@ -1283,12 +1346,12 @@ impl App {
                 "export PATH=\"{}/bin:$PATH\"",
                 self.config.flutter_dir.display()
             );
-            if let Err(e) = append_line_once(&home().join(".zprofile"), &line) {
+            if let Err(e) = append_line_once(&home.join(".zprofile"), &line) {
                 self.runner.failed = true;
                 eprintln!("failed to update ~/.zprofile: {e}");
             }
         }
-        if home().join(".sdkman/bin/sdkman-init.sh").is_file() {
+        if home.join(".sdkman/bin/sdkman-init.sh").is_file() {
             self.runner.skip("install SDKMAN", "already installed");
         } else {
             self.install_script("sdkman", "SDKMAN", "https://get.sdkman.io");
@@ -2027,10 +2090,22 @@ fn list_steps(config: &Config) {
         );
     }
 }
-fn home() -> PathBuf {
-    env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/"))
+/// True only when `target`, once canonicalized, is strictly inside the
+/// canonicalized `home` directory: never equal to it, never outside it, and
+/// never `/`. Defense in depth for destructive cleanup commands — `home`
+/// itself is already validated by [`home_dir`], but every individual
+/// deletion target is re-verified before it can be handed to `rm -rf`.
+fn is_strictly_within_home(home: &Path, target: &Path) -> bool {
+    let Ok(canonical_home) = home.canonicalize() else {
+        return false;
+    };
+    if canonical_home == Path::new("/") || canonical_home.as_os_str().is_empty() {
+        return false;
+    }
+    let Ok(canonical_target) = target.canonicalize() else {
+        return false;
+    };
+    canonical_target != canonical_home && canonical_target.starts_with(&canonical_home)
 }
 fn append_line_once(path: &Path, line: &str) -> Result<(), String> {
     let existing = fs::read_to_string(path).unwrap_or_default();

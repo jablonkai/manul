@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::env;
+use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -38,10 +39,31 @@ pub struct Config {
     pub config_dir: PathBuf,
 }
 
-fn home() -> PathBuf {
-    env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/"))
+/// Resolves `$HOME` to a trustworthy, absolute, non-root directory.
+///
+/// Never falls back to `/`: an unset, empty, relative, or root `HOME`
+/// returns an error instead, so callers can refuse user-scoped
+/// configuration, sync, init, and cleanup operations rather than silently
+/// deriving destructive paths from the filesystem root.
+pub fn home_dir() -> Result<PathBuf, String> {
+    validate_home(env::var_os("HOME"))
+}
+
+/// Pure validation core of [`home_dir`], separated out so tests can exercise
+/// every rejection case without mutating the process-wide `$HOME` variable
+/// (which would race with other tests running in the same process).
+fn validate_home(raw: Option<OsString>) -> Result<PathBuf, String> {
+    let raw = raw
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| "manul: $HOME is not set; refusing user-scoped operations".to_string())?;
+    let path = PathBuf::from(raw);
+    if !path.is_absolute() || path == Path::new("/") {
+        return Err(format!(
+            "manul: $HOME ('{}') is not a trustworthy home directory; refusing user-scoped operations",
+            path.display()
+        ));
+    }
+    Ok(path)
 }
 
 fn default_steps() -> Vec<StepConfig> {
@@ -150,7 +172,7 @@ impl Default for Config {
             .map(str::to_owned)
             .collect(),
             pin_sha256: Vec::new(),
-            flutter_dir: home().join("Utils/flutter"),
+            flutter_dir: home_dir().unwrap_or_default().join("Utils/flutter"),
             source_repo: "jablonkai/agent-tools".into(),
             agents_path: "agents".into(),
             claude_md_path: "instructions/CLAUDE.md".into(),
@@ -166,7 +188,7 @@ impl Default for Config {
             legacy_brew_packages: Vec::new(),
             config_dir: env::var_os("MANUL_CONFIG_DIR")
                 .map(PathBuf::from)
-                .unwrap_or_else(|| home().join(".config/manul")),
+                .unwrap_or_else(|| home_dir().unwrap_or_default().join(".config/manul")),
         };
         c.apply_str(
             include_str!("../config.local.toml"),
@@ -179,6 +201,12 @@ impl Default for Config {
 
 impl Config {
     pub fn load() -> Result<Self, String> {
+        if env::var_os("MANUL_CONFIG_DIR").is_none() {
+            // config_dir is derived from $HOME below; refuse to load
+            // user-scoped configuration from an unresolved home directory
+            // instead of silently falling back to a path under `/`.
+            home_dir()?;
+        }
         let mut c = Self::default();
         let path = c.user_config();
         if path.is_file() {
@@ -555,9 +583,9 @@ pub fn valid_brew_package(s: &str) -> bool {
 }
 fn expand_home(value: String) -> PathBuf {
     if value == "~" {
-        home()
+        home_dir().unwrap_or_default()
     } else if let Some(rest) = value.strip_prefix("~/") {
-        home().join(rest)
+        home_dir().unwrap_or_default().join(rest)
     } else {
         PathBuf::from(value)
     }
@@ -591,6 +619,20 @@ pub const USER_CONFIG_TEMPLATE: &str = r#"# manul user config (TOML)
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn home_dir_rejects_missing_empty_relative_and_root_home() {
+        assert!(validate_home(None).is_err());
+        assert!(validate_home(Some(OsString::from(""))).is_err());
+        assert!(validate_home(Some(OsString::from("relative/path"))).is_err());
+        assert!(validate_home(Some(OsString::from("/"))).is_err());
+    }
+    #[test]
+    fn home_dir_accepts_trustworthy_absolute_path() {
+        assert_eq!(
+            validate_home(Some(OsString::from("/Users/demo"))).unwrap(),
+            PathBuf::from("/Users/demo")
+        );
+    }
     #[test]
     fn rejects_unknown_key() {
         assert!(Config::default().apply_str("wat = []", "x").is_err());

@@ -490,8 +490,10 @@ The crate is split by responsibility:
 
 | Module | Responsibility |
 |---|---|
-| `app.rs` | CLI dispatch, step registry, operations, init and sync |
-| `config.rs` | embedded defaults, strict TOML layering, brew validation |
+| `app/` | CLI dispatch (`mod.rs`), argument parsing (`cli.rs`), `init` bootstrap and the pinned installer trust boundary |
+| `app/steps/` | ordered step registry and selection (`mod.rs`), one file per step family (brew, flutter, xcode, cargo, npm, uv, chezmoi, self-update, …) |
+| `app/commands/` | `config`, `brew` and `project` subcommands |
+| `config/` | embedded defaults, strict TOML layering (`load.rs`, `sections.rs`), legacy recovery, value validation, user template |
 | `projects.rs` | safe `.manul.conf` parser and project registry |
 | `runner.rs` | dry-run, command execution, failure collection, summary |
 | `skills.rs` | skill validation, resolution, grouping and target mapping |

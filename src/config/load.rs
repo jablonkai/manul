@@ -1,0 +1,504 @@
+use crate::config::legacy::parse_recovering;
+use crate::config::validate::{validate_flutter_channel, validate_flutter_version};
+use crate::config::{Config, FlutterUpgradeMode, StepConfig, expand_home, home_dir};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::{env, fs};
+
+/// Labels the pinned-installer path (`install_script`/`install_script_args`
+/// and the Flutter SDK zip pin) in src/app/bootstrap.rs and src/app/installer.rs actually recognizes for
+/// `pin_sha256` entries ("label|sha256"). Keep in sync with the pin_label
+/// literals used there so documentation and runtime support cannot drift.
+const PIN_SHA256_LABELS: &[&str] = &["android", "gen-ai", "sdkman", "rustup", "flutter"];
+
+fn pin_sha256_entries(value: toml::Value, source: &str, key: &str) -> Result<Vec<String>, String> {
+    let entries = strings(value, source, key)?;
+    for entry in &entries {
+        match entry.split_once('|') {
+            Some((label, _)) if PIN_SHA256_LABELS.contains(&label) => {}
+            _ => {
+                return Err(format!(
+                    "manul: {source}: '{key}' entry '{entry}' must be 'label|sha256' with label one of: {}",
+                    PIN_SHA256_LABELS.join(", ")
+                ));
+            }
+        }
+    }
+    Ok(entries)
+}
+
+pub(crate) fn strings(value: toml::Value, source: &str, key: &str) -> Result<Vec<String>, String> {
+    value
+        .as_array()
+        .ok_or_else(|| format!("manul: {source}: '{key}' expects an array"))?
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| format!("manul: {source}: '{key}' accepts only strings"))
+        })
+        .collect()
+}
+
+pub(crate) fn steps(value: toml::Value, source: &str) -> Result<Vec<StepConfig>, String> {
+    value
+        .as_array()
+        .ok_or_else(|| format!("manul: {source}: 'steps' expects an array"))?
+        .iter()
+        .enumerate()
+        .map(|(index, value)| {
+            let table = value.as_table().ok_or_else(|| {
+                format!("manul: {source}: steps[{index}] must be an inline table")
+            })?;
+            for key in table.keys() {
+                if key != "id" && key != "enabled" {
+                    return Err(format!(
+                        "manul: {source}: unknown key '{key}' in steps[{index}]"
+                    ));
+                }
+            }
+            let id = table
+                .get("id")
+                .and_then(toml::Value::as_str)
+                .ok_or_else(|| format!("manul: {source}: steps[{index}].id must be a string"))?;
+            let enabled = table
+                .get("enabled")
+                .and_then(toml::Value::as_bool)
+                .ok_or_else(|| format!("manul: {source}: steps[{index}].enabled must be a bool"))?;
+            Ok(StepConfig {
+                id: id.to_owned(),
+                enabled,
+            })
+        })
+        .collect()
+}
+
+fn merge_steps(configured: Vec<StepConfig>, fallback: &[StepConfig]) -> Vec<StepConfig> {
+    let configured_ids = configured
+        .iter()
+        .map(|step| step.id.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut merged = configured;
+    merged.extend(
+        fallback
+            .iter()
+            .filter(|step| !configured_ids.contains(&step.id))
+            .cloned(),
+    );
+    merged
+}
+
+pub(crate) fn string(value: toml::Value, source: &str, key: &str) -> Result<String, String> {
+    value
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| format!("manul: {source}: '{key}' expects a string"))
+}
+
+fn apply_groups(
+    groups: &mut BTreeMap<String, Vec<String>>,
+    value: toml::Value,
+    append: bool,
+    source: &str,
+) -> Result<(), String> {
+    let table = value
+        .as_table()
+        .ok_or_else(|| format!("manul: {source}: skill groups must be a table"))?;
+    for (name, value) in table {
+        if !valid_group(name) {
+            return Err(format!("manul: {source}: invalid skill group '{name}'"));
+        }
+        let entries = strings(value.clone(), source, name)?;
+        if append {
+            groups.entry(name.clone()).or_default().extend(entries);
+        } else {
+            groups.insert(name.clone(), entries);
+        }
+    }
+    Ok(())
+}
+
+fn valid_group(s: &str) -> bool {
+    let mut c = s.chars();
+    matches!(c.next(), Some('a'..='z'))
+        && c.all(|x| x.is_ascii_lowercase() || x.is_ascii_digit() || x == '_')
+}
+
+pub(crate) fn is_root_key(key: &str) -> bool {
+    matches!(
+        key,
+        "steps"
+            | "skill_targets"
+            | "agents"
+            | "enabled_groups"
+            | "extra_skills"
+            | "android_sdk_packages"
+            | "init_brew_formulas"
+            | "init_brew_casks"
+            | "rtk_agents"
+            | "pin_sha256"
+            | "flutter_dir"
+            | "flutter_upgrade_mode"
+            | "flutter_channel"
+            | "flutter_version"
+            | "source_repo"
+            | "agents_path"
+            | "claude_md_path"
+            | "manul_repo"
+            | "manul_install_path"
+    )
+}
+
+impl Config {
+    pub fn load() -> Result<Self, String> {
+        if env::var_os("MANUL_CONFIG_DIR").is_none() {
+            // config_dir is derived from $HOME below; refuse to load
+            // user-scoped configuration from an unresolved home directory
+            // instead of silently falling back to a path under `/`.
+            home_dir()?;
+        }
+        Self::load_in(Self::default().config_dir)
+    }
+    /// Loads the built-in defaults layered with the user config in
+    /// `config_dir`. Used by [`Config::load`] and to reload the configuration
+    /// after `manul init` applied chezmoi-managed dotfiles.
+    pub fn load_in(config_dir: PathBuf) -> Result<Self, String> {
+        let mut c = Self {
+            config_dir,
+            ..Self::default()
+        };
+        let path = c.user_config();
+        if path.is_file() {
+            c.apply_file(&path)?;
+        } else if c.config_dir.join("config.sh").is_file() {
+            eprintln!(
+                "manul: WARNING: legacy config at {} is no longer loaded — migrate it to {} ('manul config' creates a template)",
+                c.config_dir.join("config.sh").display(),
+                path.display()
+            );
+        }
+        Ok(c)
+    }
+    pub fn user_config(&self) -> PathBuf {
+        self.config_dir.join("config.toml")
+    }
+    /// Resolves the user config directory exactly as [`Config::load`] does
+    /// (via `MANUL_CONFIG_DIR`, else `$HOME/.config/manul`), without parsing
+    /// or strictly validating the config file itself. Used by commands that
+    /// must keep working even when `config.toml` contains invalid TOML or an
+    /// unknown key — `config` and `config --path` — so they don't depend on
+    /// [`Config::load`]'s strict validation succeeding.
+    pub fn resolve_config_dir() -> Result<PathBuf, String> {
+        match env::var_os("MANUL_CONFIG_DIR") {
+            Some(dir) => Ok(PathBuf::from(dir)),
+            None => Ok(home_dir()?.join(".config/manul")),
+        }
+    }
+    pub fn registry_file(&self) -> PathBuf {
+        self.config_dir.join("projects")
+    }
+    pub fn apply_file(&mut self, path: &Path) -> Result<(), String> {
+        let text =
+            fs::read_to_string(path).map_err(|e| format!("manul: {}: {e}", path.display()))?;
+        self.apply_str(&text, &path.display().to_string())
+    }
+    pub fn apply_str(&mut self, text: &str, source: &str) -> Result<(), String> {
+        let (mut root, misplaced) =
+            parse_recovering(text).map_err(|e| format!("manul: {source}: {e}"))?;
+        for (key, value) in misplaced {
+            root.insert(key, value);
+        }
+        for (key, value) in root {
+            match key.as_str() {
+                "steps" => {
+                    let configured = steps(value, source)?;
+                    self.steps = merge_steps(configured, &self.steps);
+                }
+                "skill_targets" => self.skill_targets = strings(value, source, &key)?,
+                "agents" => self.agents = strings(value, source, &key)?,
+                "enabled_groups" => self.enabled_groups = strings(value, source, &key)?,
+                "extra_skills" => self.extra_skills = strings(value, source, &key)?,
+                "android_sdk_packages" => self.android_sdk_packages = strings(value, source, &key)?,
+                "init_brew_formulas" => self.init_brew_formulas = strings(value, source, &key)?,
+                "init_brew_casks" => self.init_brew_casks = strings(value, source, &key)?,
+                "rtk_agents" => self.rtk_agents = strings(value, source, &key)?,
+                "pin_sha256" => self.pin_sha256 = pin_sha256_entries(value, source, &key)?,
+                "flutter_dir" => self.flutter_dir = expand_home(string(value, source, &key)?),
+                "flutter_upgrade_mode" => {
+                    self.flutter_upgrade_mode =
+                        FlutterUpgradeMode::parse(&string(value, source, &key)?)
+                            .map_err(|e| format!("manul: {source}: {e}"))?
+                }
+                "flutter_channel" => {
+                    let channel = string(value, source, &key)?;
+                    validate_flutter_channel(&channel)
+                        .map_err(|e| format!("manul: {source}: {e}"))?;
+                    self.flutter_channel = channel;
+                }
+                "flutter_version" => {
+                    let version = string(value, source, &key)?;
+                    validate_flutter_version(&version)
+                        .map_err(|e| format!("manul: {source}: {e}"))?;
+                    self.flutter_version = version;
+                }
+                "source_repo" => self.source_repo = string(value, source, &key)?,
+                "agents_path" => self.agents_path = string(value, source, &key)?,
+                "claude_md_path" => self.claude_md_path = string(value, source, &key)?,
+                "manul_repo" => self.manul_repo = string(value, source, &key)?,
+                "manul_install_path" => {
+                    self.manul_install_path = expand_home(string(value, source, &key)?)
+                }
+                "skill_groups" => apply_groups(&mut self.groups, value, false, source)?,
+                "skill_groups_extra" => apply_groups(&mut self.groups, value, true, source)?,
+                "brew" => self.apply_brew(value, source)?,
+                "cargo" => self.apply_cargo(value, source)?,
+                "npm" => self.apply_npm(value, source)?,
+                "uv" => self.apply_uv(value, source)?,
+                "xcode" => self.apply_xcode(value, source)?,
+                "chezmoi" => self.apply_chezmoi(value, source)?,
+                _ => return Err(format!("manul: {source}: unknown key '{key}'")),
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_unknown_key() {
+        assert!(Config::default().apply_str("wat = []", "x").is_err());
+        assert!(Config::default().apply_str("skip_steps = []", "x").is_err());
+    }
+
+    #[test]
+    fn flutter_upgrade_mode_defaults_to_safe() {
+        let c = Config::default();
+        assert_eq!(c.flutter_upgrade_mode, FlutterUpgradeMode::Safe);
+        assert_eq!(c.flutter_upgrade_mode.upgrade_args(), ["upgrade"]);
+    }
+
+    #[test]
+    fn parses_flutter_upgrade_mode() {
+        let mut c = Config::default();
+        c.apply_str("flutter_upgrade_mode = \"force\"", "x")
+            .unwrap();
+        assert_eq!(c.flutter_upgrade_mode, FlutterUpgradeMode::Force);
+        assert_eq!(
+            c.flutter_upgrade_mode.upgrade_args(),
+            ["upgrade", "--force"]
+        );
+        c.apply_str("flutter_upgrade_mode = \"safe\"", "x").unwrap();
+        assert_eq!(c.flutter_upgrade_mode, FlutterUpgradeMode::Safe);
+    }
+
+    #[test]
+    fn rejects_invalid_flutter_upgrade_mode() {
+        for bad in ["\"Force\"", "\"\"", "\"unsafe\"", "true", "[\"force\"]"] {
+            let err = Config::default()
+                .apply_str(&format!("flutter_upgrade_mode = {bad}"), "x")
+                .unwrap_err();
+            assert!(err.contains("flutter_upgrade_mode"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn flutter_channel_defaults_to_empty() {
+        assert!(Config::default().flutter_channel.is_empty());
+    }
+
+    #[test]
+    fn parses_flutter_channel() {
+        let mut c = Config::default();
+        c.apply_str("flutter_channel = \"beta\"", "x").unwrap();
+        assert_eq!(c.flutter_channel, "beta");
+        c.apply_str("flutter_channel = \"release-3.24_x.y\"", "x")
+            .unwrap();
+        assert_eq!(c.flutter_channel, "release-3.24_x.y");
+        c.apply_str("flutter_channel = \"\"", "x").unwrap();
+        assert!(c.flutter_channel.is_empty());
+    }
+
+    #[test]
+    fn rejects_invalid_flutter_channel() {
+        for bad in [
+            "\"-beta\"",
+            "\"--help\"",
+            "\"be ta\"",
+            "\" beta\"",
+            "\"beta\\n\"",
+            "\"beta;rm\"",
+            "\"beta/x\"",
+            "\"béta\"",
+            "true",
+            "[\"beta\"]",
+        ] {
+            let err = Config::default()
+                .apply_str(&format!("flutter_channel = {bad}"), "x")
+                .unwrap_err();
+            assert!(err.contains("flutter_channel"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn flutter_version_defaults_to_empty() {
+        assert!(Config::default().flutter_version.is_empty());
+    }
+
+    #[test]
+    fn parses_flutter_version() {
+        let mut c = Config::default();
+        for ok in ["3.24.3", "3.27.0-0.1.pre", "v1.12.13+hotfix.9"] {
+            c.apply_str(&format!("flutter_version = \"{ok}\""), "x")
+                .unwrap();
+            assert_eq!(c.flutter_version, ok);
+        }
+        c.apply_str("flutter_version = \"\"", "x").unwrap();
+        assert!(c.flutter_version.is_empty());
+    }
+
+    #[test]
+    fn rejects_invalid_flutter_version() {
+        let too_long = format!("\"{}\"", "1".repeat(65));
+        for bad in [
+            "\"-3.24.3\"",
+            "\"--help\"",
+            "\"3.24 .3\"",
+            "\" 3.24.3\"",
+            "\"3.24.3\\n\"",
+            "\"3.24.3;rm\"",
+            "\"3.24/3\"",
+            "\"$(id)\"",
+            "\"3.24.3é\"",
+            too_long.as_str(),
+            "3",
+            "[\"3.24.3\"]",
+        ] {
+            let err = Config::default()
+                .apply_str(&format!("flutter_version = {bad}"), "x")
+                .unwrap_err();
+            assert!(err.contains("flutter_version"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn load_in_reads_user_config_from_given_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("config.toml"),
+            "[chezmoi]\nrepo = \"user\"\n",
+        )
+        .unwrap();
+        let c = Config::load_in(dir.path().to_path_buf()).unwrap();
+        assert_eq!(c.config_dir, dir.path());
+        assert_eq!(c.chezmoi_repo, "user");
+    }
+
+    #[test]
+    fn layers_groups() {
+        let mut c = Config::default();
+        c.apply_str("[skill_groups_extra]\nbase=[\"gh:a/b|x\"]", "x")
+            .unwrap();
+        assert!(c.groups["base"].contains(&"gh:a/b|x".into()));
+    }
+
+    #[test]
+    fn accepts_known_pin_sha256_labels() {
+        let mut c = Config::default();
+        c.apply_str(
+            "pin_sha256 = [\"android|abc\", \"gen-ai|abc\", \"sdkman|abc\", \"rustup|abc\", \"flutter|abc\"]",
+            "x",
+        )
+        .unwrap();
+        assert_eq!(c.pin_sha256.len(), 5);
+    }
+
+    #[test]
+    fn rejects_unknown_or_malformed_pin_sha256_labels() {
+        assert!(
+            Config::default()
+                .apply_str("pin_sha256 = [\"bogus|abc\"]", "x")
+                .is_err()
+        );
+        assert!(
+            Config::default()
+                .apply_str("pin_sha256 = [\"no-pipe\"]", "x")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn overrides_scalars_and_expands_home() {
+        let mut c = Config::default();
+        c.apply_str(
+            "source_repo = \"other/repo\"\nflutter_dir = \"~/sdk/flutter\"",
+            "x",
+        )
+        .unwrap();
+        assert_eq!(c.source_repo, "other/repo");
+        assert!(c.flutter_dir.ends_with("sdk/flutter"));
+    }
+
+    #[test]
+    fn parses_multiline_arrays_and_hashes_in_strings() {
+        let mut c = Config::default();
+        c.apply_str(
+            "agents = [\n \"one\", # comment\n \"two#literal\",\n]\n",
+            "x",
+        )
+        .unwrap();
+        assert_eq!(c.agents, vec!["one", "two#literal"]);
+    }
+
+    #[test]
+    fn parses_ordered_step_configuration() {
+        let mut c = Config::default();
+        c.apply_str(
+            "steps = [\n  { id = \"pipx\", enabled = true },\n  { id = \"rust\", enabled = false },\n]",
+            "x",
+        )
+        .unwrap();
+        assert_eq!(c.steps[0].id, "pipx");
+        assert!(c.steps[0].enabled);
+        assert_eq!(c.steps[1].id, "rust");
+        assert!(!c.steps[1].enabled);
+        assert!(
+            !c.steps
+                .iter()
+                .find(|step| step.id == "mo-purge")
+                .unwrap()
+                .enabled
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_step_configuration_shape() {
+        assert!(
+            Config::default()
+                .apply_str("steps = [{ id = \"rust\", run = true }]", "x")
+                .is_err()
+        );
+        assert!(
+            Config::default()
+                .apply_str("steps = [{ id = \"rust\", enabled = \"yes\" }]", "x")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn rejects_wrong_types_unknown_sections_and_unsafe_packages() {
+        assert!(
+            Config::default()
+                .apply_str("agents = \"one\"", "x")
+                .is_err()
+        );
+        assert!(Config::default().apply_str("[unknown]\nx=[]", "x").is_err());
+        assert!(
+            Config::default()
+                .apply_str("[brew]\nbrews=[\"--force\"]", "x")
+                .is_err()
+        );
+    }
+}

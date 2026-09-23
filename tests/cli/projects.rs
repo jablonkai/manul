@@ -1,0 +1,284 @@
+use super::*;
+
+#[cfg(unix)]
+#[test]
+fn unknown_skill_group_in_project_config_fails_the_projects_step() {
+    // Regression test for #119: an unknown skill group used to be recorded
+    // as a Skipped RunResult, so `manul --only projects` could exit 0 even
+    // though the requested project skill sync never actually ran.
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let project = dir.path().join("project");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(&project).unwrap();
+    make_executable(&bin.join("gh"), "#!/bin/sh\nexit 0\n");
+    fs::write(
+        project.join(".manul.conf"),
+        "SKILL_GROUPS=(totally-bogus-group)\n",
+    )
+    .unwrap();
+    fs::write(
+        config.join("projects"),
+        format!("{}\n", project.canonicalize().unwrap().display()),
+    )
+    .unwrap();
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("PATH", &bin)
+        .args(["--only", "projects"])
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("unknown skill group: totally-bogus-group"),
+        "stdout: {stdout}"
+    );
+    let summary = stdout.split("\nSummary\n").nth(1).unwrap();
+    assert!(
+        summary.contains("0 ok · 1 failed · 0 skipped"),
+        "expected the failure to be tallied: {summary}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn malformed_registered_project_config_fails_the_projects_step() {
+    // Regression test for #119: a malformed .manul.conf for a registered
+    // project used to be recorded as Skipped, hiding a real error behind a
+    // zero exit code.
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    let project = dir.path().join("project");
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join(".manul.conf"), "NOT_A_REAL_VARIABLE=(x)\n").unwrap();
+    fs::write(
+        config.join("projects"),
+        format!("{}\n", project.canonicalize().unwrap().display()),
+    )
+    .unwrap();
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("PATH", "")
+        .args(["--only", "projects"])
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("is not a literal SKILL_GROUPS/EXTRA_SKILLS/TARGETS assignment"),
+        "stdout: {stdout}"
+    );
+    let summary = stdout.split("\nSummary\n").nth(1).unwrap();
+    assert!(
+        summary.contains("0 ok · 1 failed · 0 skipped"),
+        "expected the failure to be tallied: {summary}"
+    );
+}
+
+#[test]
+fn missing_gh_cli_still_reports_a_clean_skip_not_a_failure() {
+    // Legitimate "tool not installed" skips must stay Skipped/exit-0 — this
+    // guards against over-correcting #119 into treating every skip as an
+    // error.
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    fs::create_dir_all(&config).unwrap();
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("PATH", "")
+        .args(["--only", "skills"])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("skills — gh CLI not installed"));
+    let summary = stdout.split("\nSummary\n").nth(1).unwrap();
+    assert!(
+        summary.contains("0 ok · 0 failed · 1 skipped"),
+        "summary: {summary}"
+    );
+}
+
+/// Sets up a config dir, a fake `pre-commit` that logs its argv and working
+/// directory, and two registered projects: `with` (has a pre-commit config)
+/// and `without` (does not). Returns (tempdir, bin, config, log, with, without).
+#[cfg(unix)]
+fn hooks_fixture() -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let log = dir.path().join("commands.log");
+    let with = dir.path().join("with");
+    let without = dir.path().join("without");
+    for d in [&bin, &config, &with, &without] {
+        fs::create_dir_all(d).unwrap();
+    }
+    make_executable(
+        &bin.join("pre-commit"),
+        "#!/bin/sh\nprintf 'pre-commit %s @ %s\\n' \"$*\" \"$(pwd -P)\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+    fs::write(with.join(".pre-commit-config.yaml"), "repos: []\n").unwrap();
+    let (with, without) = (
+        with.canonicalize().unwrap(),
+        without.canonicalize().unwrap(),
+    );
+    fs::write(
+        config.join("projects"),
+        format!("{}\n{}\n", with.display(), without.display()),
+    )
+    .unwrap();
+    (dir, bin, config, log, with, without)
+}
+
+#[cfg(unix)]
+#[test]
+fn project_hooks_installs_pre_commit_hooks_in_the_project() {
+    let (_dir, bin, config, log, with, _) = hooks_fixture();
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("PATH", &bin)
+        .args(["project", "hooks"])
+        .arg(&with)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        fs::read_to_string(&log).unwrap(),
+        format!("pre-commit install --install-hooks @ {}\n", with.display())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn project_hooks_all_skips_projects_without_pre_commit_config() {
+    let (_dir, bin, config, log, with, without) = hooks_fixture();
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("PATH", &bin)
+        .args(["project", "hooks", "--all"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains(&format!(
+        "pre-commit hooks {} — no .pre-commit-config.yaml",
+        without.display()
+    )));
+    assert_eq!(
+        fs::read_to_string(&log).unwrap(),
+        format!("pre-commit install --install-hooks @ {}\n", with.display())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn project_hooks_dry_run_runs_nothing() {
+    let (_dir, bin, config, log, with, _) = hooks_fixture();
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("PATH", &bin)
+        .current_dir(&with)
+        .args(["project", "hooks", "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .contains("[dry-run] $ pre-commit install --install-hooks")
+    );
+    assert!(!log.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn project_hooks_requires_a_registered_project() {
+    let (dir, bin, config, log, _, _) = hooks_fixture();
+    let other = dir.path().join("other");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join(".pre-commit-config.yaml"), "repos: []\n").unwrap();
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("PATH", &bin)
+        .args(["project", "hooks"])
+        .arg(&other)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("is not a registered project"));
+    assert!(!log.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn project_hooks_fails_with_hint_when_pre_commit_is_missing() {
+    let (dir, _bin, config, log, with, _) = hooks_fixture();
+    let empty = dir.path().join("empty-bin");
+    fs::create_dir(&empty).unwrap();
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("PATH", &empty)
+        .args(["project", "hooks"])
+        .arg(&with)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("[uv] tools"));
+    assert!(!log.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn project_hooks_reports_pre_commit_failure() {
+    let (_dir, bin, config, log, with, _) = hooks_fixture();
+    make_executable(&bin.join("pre-commit"), "#!/bin/sh\nexit 1\n");
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("PATH", &bin)
+        .args(["project", "hooks", "--all"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .contains(&format!("✗ pre-commit hooks {}", with.display()))
+    );
+}

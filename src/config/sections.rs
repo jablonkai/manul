@@ -1,0 +1,527 @@
+use crate::config::Config;
+use crate::config::load::{string, strings};
+use crate::config::validate::{
+    XCODE_RUNTIME_PLATFORMS, normalize_python_name, npm_package_name, uv_tool_name,
+    valid_brew_package, valid_cargo_crate, validate_chezmoi_repo, validate_xcode_version,
+    xcode_runtime_key,
+};
+
+impl Config {
+    pub(crate) fn apply_brew(&mut self, value: toml::Value, source: &str) -> Result<(), String> {
+        let table = value
+            .as_table()
+            .ok_or_else(|| format!("manul: {source}: [brew] must be a table"))?;
+        for (key, value) in table {
+            let values = strings(value.clone(), source, key)?;
+            if values.iter().any(|v| !valid_brew_package(v)) {
+                let bad = values.iter().find(|v| !valid_brew_package(v)).unwrap();
+                return Err(format!(
+                    "manul: {source}: invalid Homebrew package name '{bad}'"
+                ));
+            }
+            match key.as_str() {
+                "tap" | "taps" => self.brew_taps = values,
+                "brews" | "formulas" => {
+                    self.legacy_brew_packages.clear();
+                    self.brew_brews = values;
+                }
+                "casks" => {
+                    self.legacy_brew_packages.clear();
+                    self.brew_casks = values;
+                }
+                "mas" => self.brew_mas = values,
+                "vscode" => self.brew_vscode = values,
+                "whalebrew" => self.brew_whalebrew = values,
+                "packages" => {
+                    self.brew_taps.clear();
+                    self.brew_brews.clear();
+                    self.brew_casks.clear();
+                    self.legacy_brew_packages = values;
+                }
+                // Written by `save_brew` (src/app/commands/brew.rs) for legacy `packages`
+                // entries whose Homebrew type (formula vs. cask) could not
+                // be resolved from `brew info`. Unlike `packages`, this key
+                // coexists with typed `brews`/`casks`/`taps` in the same
+                // table and must not clear them — the whole point is to
+                // retain an unresolved entry alongside already-typed ones
+                // instead of guessing its type.
+                "unresolved_packages" => {
+                    self.legacy_brew_packages = values;
+                }
+                _ => return Err(format!("manul: {source}: unknown key '{key}' in [brew]")),
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn apply_cargo(&mut self, value: toml::Value, source: &str) -> Result<(), String> {
+        let table = value
+            .as_table()
+            .ok_or_else(|| format!("manul: {source}: [cargo] must be a table"))?;
+        for (key, value) in table {
+            match key.as_str() {
+                "tools" => {
+                    let tools = strings(value.clone(), source, key)?;
+                    let mut seen = std::collections::BTreeSet::new();
+                    for tool in &tools {
+                        if !valid_cargo_crate(tool) {
+                            return Err(format!(
+                                "manul: {source}: invalid Cargo crate name '{tool}' in [cargo].tools (must start with A-Z a-z 0-9; allowed characters: A-Z a-z 0-9 _ -; max 64)"
+                            ));
+                        }
+                        if !seen.insert(tool.as_str()) {
+                            return Err(format!(
+                                "manul: {source}: duplicate Cargo crate '{tool}' in [cargo].tools"
+                            ));
+                        }
+                    }
+                    self.cargo_tools = tools;
+                }
+                "update_all" => {
+                    self.cargo_update_all = value.as_bool().ok_or_else(|| {
+                        format!("manul: {source}: 'update_all' in [cargo] expects a bool")
+                    })?;
+                }
+                _ => return Err(format!("manul: {source}: unknown key '{key}' in [cargo]")),
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn apply_npm(&mut self, value: toml::Value, source: &str) -> Result<(), String> {
+        let table = value
+            .as_table()
+            .ok_or_else(|| format!("manul: {source}: [npm] must be a table"))?;
+        for (key, value) in table {
+            match key.as_str() {
+                "tools" => {
+                    let tools = strings(value.clone(), source, key)?;
+                    let mut seen = std::collections::BTreeSet::new();
+                    for tool in &tools {
+                        let name = npm_package_name(tool).ok_or_else(|| {
+                            format!(
+                                "manul: {source}: invalid npm package spec '{tool}' in [npm].tools (expected name, @scope/name, optionally followed by @version-or-tag; no leading '-', whitespace or control characters)"
+                            )
+                        })?;
+                        if !seen.insert(name) {
+                            return Err(format!(
+                                "manul: {source}: duplicate npm package '{name}' in [npm].tools"
+                            ));
+                        }
+                    }
+                    self.npm_tools = tools;
+                }
+                _ => return Err(format!("manul: {source}: unknown key '{key}' in [npm]")),
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn apply_uv(&mut self, value: toml::Value, source: &str) -> Result<(), String> {
+        let table = value
+            .as_table()
+            .ok_or_else(|| format!("manul: {source}: [uv] must be a table"))?;
+        for (key, value) in table {
+            match key.as_str() {
+                "tools" => {
+                    let tools = strings(value.clone(), source, key)?;
+                    let mut seen = std::collections::BTreeSet::new();
+                    for tool in &tools {
+                        let name = uv_tool_name(tool).ok_or_else(|| {
+                            format!(
+                                "manul: {source}: invalid uv tool spec '{tool}' in [uv].tools (expected name, optionally name[extra,...], optionally followed by comma-separated version constraints such as ==1.2 or >=1,<2; no leading '-', whitespace, control characters, URLs or paths)"
+                            )
+                        })?;
+                        let normalized = normalize_python_name(name);
+                        if !seen.insert(normalized) {
+                            return Err(format!(
+                                "manul: {source}: duplicate uv tool '{name}' in [uv].tools"
+                            ));
+                        }
+                    }
+                    self.uv_tools = tools;
+                }
+                _ => return Err(format!("manul: {source}: unknown key '{key}' in [uv]")),
+            }
+        }
+        Ok(())
+    }
+    /// Applies the strictly validated `[xcode]` table. Apple credentials are
+    /// deliberately not configurable here; xcodes prompts for them itself.
+    pub(crate) fn apply_xcode(&mut self, value: toml::Value, source: &str) -> Result<(), String> {
+        let table = value
+            .as_table()
+            .ok_or_else(|| format!("manul: {source}: [xcode] must be a table"))?;
+        for (key, value) in table {
+            match key.as_str() {
+                "version" => {
+                    let version = string(value.clone(), source, key)?;
+                    if !version.is_empty() {
+                        validate_xcode_version(&version)
+                            .map_err(|e| format!("manul: {source}: [xcode].version: {e}"))?;
+                    }
+                    self.xcode_version = version;
+                }
+                "select" => {
+                    self.xcode_select = value.as_bool().ok_or_else(|| {
+                        format!("manul: {source}: 'select' in [xcode] expects a bool")
+                    })?;
+                }
+                "runtimes" => {
+                    let runtimes = strings(value.clone(), source, key)?;
+                    let mut seen = std::collections::BTreeSet::new();
+                    for runtime in &runtimes {
+                        let parsed = xcode_runtime_key(runtime).ok_or_else(|| {
+                            format!(
+                                "manul: {source}: invalid runtime '{runtime}' in [xcode].runtimes (expected \"<Platform> <version>\" with one space, Platform one of {}, and an exact stable version such as \"iOS 26.0\")",
+                                XCODE_RUNTIME_PLATFORMS.join(", ")
+                            )
+                        })?;
+                        if !seen.insert(parsed) {
+                            return Err(format!(
+                                "manul: {source}: duplicate runtime '{runtime}' in [xcode].runtimes"
+                            ));
+                        }
+                    }
+                    self.xcode_runtimes = runtimes;
+                }
+                _ => return Err(format!("manul: {source}: unknown key '{key}' in [xcode]")),
+            }
+        }
+        Ok(())
+    }
+    /// Applies the strictly validated `[chezmoi]` table. Only the repository
+    /// and two booleans are configurable; arbitrary chezmoi arguments are
+    /// deliberately not exposed.
+    pub(crate) fn apply_chezmoi(&mut self, value: toml::Value, source: &str) -> Result<(), String> {
+        let table = value
+            .as_table()
+            .ok_or_else(|| format!("manul: {source}: [chezmoi] must be a table"))?;
+        for (key, value) in table {
+            match key.as_str() {
+                "repo" => {
+                    let repo = string(value.clone(), source, key)?;
+                    if !repo.is_empty() {
+                        validate_chezmoi_repo(&repo)
+                            .map_err(|e| format!("manul: {source}: [chezmoi].repo: {e}"))?;
+                    }
+                    self.chezmoi_repo = repo;
+                }
+                "apply_on_init" => {
+                    self.chezmoi_apply_on_init = value.as_bool().ok_or_else(|| {
+                        format!("manul: {source}: 'apply_on_init' in [chezmoi] expects a bool")
+                    })?;
+                }
+                "run_scripts" => {
+                    self.chezmoi_run_scripts = value.as_bool().ok_or_else(|| {
+                        format!("manul: {source}: 'run_scripts' in [chezmoi] expects a bool")
+                    })?;
+                }
+                _ => return Err(format!("manul: {source}: unknown key '{key}' in [chezmoi]")),
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cargo_defaults_to_no_tools_and_no_update_all() {
+        let c = Config::default();
+        assert!(c.cargo_tools.is_empty());
+        assert!(!c.cargo_update_all);
+        assert!(
+            !c.steps
+                .iter()
+                .find(|step| step.id == "cargo-tools")
+                .unwrap()
+                .enabled
+        );
+    }
+
+    #[test]
+    fn parses_cargo_table() {
+        let mut c = Config::default();
+        c.apply_str(
+            "[cargo]\ntools = [\"cargo-edit\", \"cargo_nextest\", \"ripgrep\"]\nupdate_all = true",
+            "x",
+        )
+        .unwrap();
+        assert_eq!(
+            c.cargo_tools,
+            vec!["cargo-edit", "cargo_nextest", "ripgrep"]
+        );
+        assert!(c.cargo_update_all);
+        c.apply_str("[cargo]\ntools = []", "x").unwrap();
+        assert!(c.cargo_tools.is_empty());
+        assert!(c.cargo_update_all, "unset update_all keeps the prior layer");
+    }
+
+    #[test]
+    fn rejects_invalid_cargo_table() {
+        let long = format!("[cargo]\ntools = [\"{}\"]", "a".repeat(65));
+        for bad in [
+            "cargo = []",
+            "[cargo]\nunknown = []",
+            "[cargo]\ntools = \"cargo-edit\"",
+            "[cargo]\ntools = [1]",
+            "[cargo]\nupdate_all = \"yes\"",
+            "[cargo]\ntools = [\"--git\"]",
+            "[cargo]\ntools = [\"-f\"]",
+            "[cargo]\ntools = [\"_x\"]",
+            "[cargo]\ntools = [\"\"]",
+            "[cargo]\ntools = [\"a b\"]",
+            "[cargo]\ntools = [\"a@1.0\"]",
+            "[cargo]\ntools = [\"a/b\"]",
+            "[cargo]\ntools = [\"a;rm\"]",
+            "[cargo]\ntools = [\"é\"]",
+            "[cargo]\ntools = [\"dup\", \"dup\"]",
+            long.as_str(),
+        ] {
+            assert!(Config::default().apply_str(bad, "x").is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn npm_defaults_migrate_init_tools() {
+        let c = Config::default();
+        assert_eq!(c.npm_tools, vec!["ctx7@latest", "@playwright/cli@latest"]);
+        assert!(
+            c.steps
+                .iter()
+                .find(|step| step.id == "npm-tools")
+                .unwrap()
+                .enabled
+        );
+    }
+
+    #[test]
+    fn parses_npm_table_and_replaces_defaults() {
+        let mut c = Config::default();
+        c.apply_str(
+            "[npm]\ntools = [\"typescript@^5.4.0\", \"@scope/pkg\", \"eslint@>=9\"]",
+            "x",
+        )
+        .unwrap();
+        assert_eq!(
+            c.npm_tools,
+            vec!["typescript@^5.4.0", "@scope/pkg", "eslint@>=9"]
+        );
+        c.apply_str("[npm]\ntools = []", "x").unwrap();
+        assert!(c.npm_tools.is_empty());
+    }
+
+    #[test]
+    fn rejects_invalid_npm_table() {
+        let long = format!("[npm]\ntools = [\"{}\"]", "a".repeat(215));
+        for bad in [
+            "npm = []",
+            "[npm]\nunknown = []",
+            "[npm]\ntools = \"ctx7\"",
+            "[npm]\ntools = [1]",
+            "[npm]\ntools = [\"--global\"]",
+            "[npm]\ntools = [\"-g\"]",
+            "[npm]\ntools = [\"a b\"]",
+            "[npm]\ntools = [\"a@1 || 2\"]",
+            "[npm]\ntools = [\"a\\tb\"]",
+            "[npm]\ntools = [\"a\\u0007\"]",
+            "[npm]\ntools = [\"ctx7\", \"ctx7@latest\"]",
+            long.as_str(),
+        ] {
+            assert!(Config::default().apply_str(bad, "x").is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn uv_defaults_to_no_tools() {
+        let c = Config::default();
+        assert!(c.uv_tools.is_empty());
+        assert!(
+            c.steps
+                .iter()
+                .find(|step| step.id == "uv-tools")
+                .unwrap()
+                .enabled
+        );
+    }
+
+    #[test]
+    fn parses_uv_table() {
+        let mut c = Config::default();
+        c.apply_str(
+            "[uv]\ntools = [\"ruff\", \"pre-commit==3.8.0\", \"mkdocs[i18n]>=1.6,<2\"]",
+            "x",
+        )
+        .unwrap();
+        assert_eq!(
+            c.uv_tools,
+            vec!["ruff", "pre-commit==3.8.0", "mkdocs[i18n]>=1.6,<2"]
+        );
+        c.apply_str("[uv]\ntools = []", "x").unwrap();
+        assert!(c.uv_tools.is_empty());
+    }
+
+    #[test]
+    fn rejects_invalid_uv_table() {
+        for bad in [
+            "uv = []",
+            "[uv]\nunknown = []",
+            "[uv]\ntools = \"ruff\"",
+            "[uv]\ntools = [1]",
+            "[uv]\ntools = [\"--force\"]",
+            "[uv]\ntools = [\"-p\"]",
+            "[uv]\ntools = [\"ruff --force\"]",
+            "[uv]\ntools = [\"ruff\\tx\"]",
+            "[uv]\ntools = [\"ruff\", \"Ruff>=0.5\"]",
+            "[uv]\ntools = [\"pre_commit\", \"pre-commit\"]",
+        ] {
+            assert!(Config::default().apply_str(bad, "x").is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn xcode_defaults_to_disabled_opt_in_step() {
+        let c = Config::default();
+        assert!(c.xcode_version.is_empty());
+        assert!(!c.xcode_select);
+        assert!(c.xcode_runtimes.is_empty());
+        assert!(
+            !c.steps
+                .iter()
+                .find(|step| step.id == "xcode")
+                .unwrap()
+                .enabled
+        );
+    }
+
+    #[test]
+    fn parses_xcode_table() {
+        let mut c = Config::default();
+        c.apply_str(
+            "[xcode]\nversion = \"26.0\"\nselect = true\nruntimes = [\"iOS 26.0\", \"visionOS 26.0\", \"watchOS 26.0.1\"]",
+            "x",
+        )
+        .unwrap();
+        assert_eq!(c.xcode_version, "26.0");
+        assert!(c.xcode_select);
+        assert_eq!(
+            c.xcode_runtimes,
+            vec!["iOS 26.0", "visionOS 26.0", "watchOS 26.0.1"]
+        );
+        c.apply_str("[xcode]\nversion = \"16.4.1\"\nruntimes = []", "x")
+            .unwrap();
+        assert_eq!(c.xcode_version, "16.4.1");
+        assert!(c.xcode_runtimes.is_empty());
+    }
+
+    #[test]
+    fn rejects_invalid_xcode_table() {
+        for bad in [
+            "[xcode]\nversion = \"26.0 Beta 3\"",
+            "[xcode]\nversion = \"26.1-rc\"",
+            "[xcode]\nversion = \"26.0b3\"",
+            "[xcode]\nversion = \"-26.0\"",
+            "[xcode]\nversion = \"--latest\"",
+            "[xcode]\nversion = \" 26.0\"",
+            "[xcode]\nversion = \"26\"",
+            "[xcode]\nversion = \"26.0.0.1\"",
+            "[xcode]\nversion = \"26..0\"",
+            "[xcode]\nversion = \"26.0\\n\"",
+            "[xcode]\nversion = 26.0",
+            "[xcode]\nselect = \"yes\"",
+            "[xcode]\nruntimes = \"iOS 26.0\"",
+            "[xcode]\nruntimes = [\"iOS\"]",
+            "[xcode]\nruntimes = [\"ios 26.0\"]",
+            "[xcode]\nruntimes = [\"macOS 26.0\"]",
+            "[xcode]\nruntimes = [\"iOS  26.0\"]",
+            "[xcode]\nruntimes = [\"iOS 26.0-beta1\"]",
+            "[xcode]\nruntimes = [\"-iOS 26.0\"]",
+            "[xcode]\nruntimes = [\"iOS 26.0\", \"iOS 26.0.0\"]",
+            "[xcode]\napple_id = \"me@example.com\"",
+            "[xcode]\npassword = \"secret\"",
+            "xcode = \"26.0\"",
+        ] {
+            let err = Config::default().apply_str(bad, "x").unwrap_err();
+            assert!(
+                err.contains("xcode") || err.contains("Xcode") || err.contains("expects"),
+                "{bad}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn chezmoi_defaults_to_unconfigured_opt_in_step() {
+        let c = Config::default();
+        assert!(c.chezmoi_repo.is_empty());
+        assert!(c.chezmoi_apply_on_init);
+        assert!(!c.chezmoi_run_scripts);
+        assert!(
+            !c.steps
+                .iter()
+                .find(|step| step.id == "chezmoi")
+                .unwrap()
+                .enabled
+        );
+    }
+
+    #[test]
+    fn parses_chezmoi_table() {
+        let mut c = Config::default();
+        c.apply_str(
+            "[chezmoi]\nrepo = \"git@github.com:user/dotfiles.git\"\napply_on_init = false\nrun_scripts = true",
+            "x",
+        )
+        .unwrap();
+        assert_eq!(c.chezmoi_repo, "git@github.com:user/dotfiles.git");
+        assert!(!c.chezmoi_apply_on_init);
+        assert!(c.chezmoi_run_scripts);
+        c.apply_str("[chezmoi]\nrepo = \"\"", "x").unwrap();
+        assert!(c.chezmoi_repo.is_empty());
+        assert!(c.chezmoi_run_scripts, "unset keys keep the prior layer");
+    }
+
+    #[test]
+    fn rejects_invalid_chezmoi_table() {
+        for bad in [
+            "chezmoi = \"user\"",
+            "[chezmoi]\nargs = [\"--force\"]",
+            "[chezmoi]\nsource = \"/tmp\"",
+            "[chezmoi]\nrepo = [\"user\"]",
+            "[chezmoi]\nrepo = \"--apply\"",
+            "[chezmoi]\nrepo = \"user name\"",
+            "[chezmoi]\napply_on_init = \"yes\"",
+            "[chezmoi]\nrun_scripts = 1",
+        ] {
+            let err = Config::default().apply_str(bad, "x").unwrap_err();
+            assert!(
+                err.contains("chezmoi") || err.contains("expects"),
+                "{bad}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn typed_brew_overrides_defaults() {
+        let mut c = Config::default();
+        c.apply_str(
+            "[brew]\ntaps=[]\nbrews=[\"jq\"]\ncasks=[\"visual-studio-code\"]\nmas=[\"497799835\"]\nvscode=[\"editorconfig.editorconfig\"]\nwhalebrew=[\"whalebrew/wget:latest\"]",
+            "x",
+        )
+        .unwrap();
+        assert!(c.brew_taps.is_empty());
+        assert_eq!(c.brew_brews, vec!["jq"]);
+        assert_eq!(c.brew_casks, vec!["visual-studio-code"]);
+        assert_eq!(c.brew_mas, vec!["497799835"]);
+        assert_eq!(c.brew_vscode, vec!["editorconfig.editorconfig"]);
+        assert_eq!(c.brew_whalebrew, vec!["whalebrew/wget:latest"]);
+    }
+
+    #[test]
+    fn legacy_brew_list_clears_typed_defaults() {
+        let mut c = Config::default();
+        c.apply_str("[brew]\npackages=[\"jq\"]", "x").unwrap();
+        assert!(c.brew_taps.is_empty());
+        assert!(c.brew_brews.is_empty());
+        assert_eq!(c.legacy_brew_packages, vec!["jq"]);
+    }
+}

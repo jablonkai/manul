@@ -1,0 +1,185 @@
+//! Compiled defaults layered with the user's strict TOML configuration.
+
+mod defaults;
+mod legacy;
+mod load;
+mod sections;
+mod template;
+mod validate;
+
+pub(crate) use legacy::misplaced_root_settings;
+use std::collections::BTreeMap;
+use std::env;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+pub use template::USER_CONFIG_TEMPLATE;
+pub use validate::{
+    XCODE_RUNTIME_PLATFORMS, normalize_python_name, npm_package_name, parse_xcode_version_file,
+    uv_tool_name, valid_brew_package, valid_cargo_crate, validate_chezmoi_repo,
+    validate_flutter_channel, validate_flutter_version, validate_xcode_version, xcode_runtime_key,
+    xcode_version_key,
+};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct StepConfig {
+    pub id: String,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub steps: Vec<StepConfig>,
+    pub skill_targets: Vec<String>,
+    pub agents: Vec<String>,
+    pub enabled_groups: Vec<String>,
+    pub extra_skills: Vec<String>,
+    pub android_sdk_packages: Vec<String>,
+    pub init_brew_formulas: Vec<String>,
+    pub init_brew_casks: Vec<String>,
+    pub rtk_agents: Vec<String>,
+    pub pin_sha256: Vec<String>,
+    pub flutter_dir: PathBuf,
+    pub flutter_upgrade_mode: FlutterUpgradeMode,
+    /// Optional Flutter channel selected before upgrading; empty leaves the
+    /// SDK's current channel unchanged.
+    pub flutter_channel: String,
+    /// Optional exact Flutter SDK version `manul init` installs; empty means
+    /// the manifest's latest stable release. Never used by the update step.
+    pub flutter_version: String,
+    pub source_repo: String,
+    pub agents_path: String,
+    pub claude_md_path: String,
+    pub manul_repo: String,
+    pub manul_install_path: PathBuf,
+    pub groups: BTreeMap<String, Vec<String>>,
+    pub brew_taps: Vec<String>,
+    pub brew_brews: Vec<String>,
+    pub brew_casks: Vec<String>,
+    pub brew_mas: Vec<String>,
+    pub brew_vscode: Vec<String>,
+    pub brew_whalebrew: Vec<String>,
+    pub legacy_brew_packages: Vec<String>,
+    /// Cargo-installed binaries (`[cargo].tools`) the opt-in `cargo-tools`
+    /// step installs and updates. Rustup components are out of scope.
+    pub cargo_tools: Vec<String>,
+    /// `[cargo].update_all`: also run `cargo install-update --all`.
+    pub cargo_update_all: bool,
+    /// Global npm packages (`[npm].tools`) the `npm-tools` step installs and
+    /// updates one by one. Each entry is a registry spec such as
+    /// `ctx7@latest` or `@playwright/cli@latest`.
+    pub npm_tools: Vec<String>,
+    /// Python CLI tools (`[uv].tools`) the `uv-tools` step installs with
+    /// `uv tool install <spec>` and upgrades with `uv tool upgrade <name>`.
+    /// Each entry is a PEP 508-style requirement such as `ruff` or
+    /// `mkdocs[i18n]>=1.6,<2`.
+    pub uv_tools: Vec<String>,
+    /// `[xcode].version`: exact stable Xcode version the opt-in `xcode` step
+    /// (and `manul init`) installs with xcodes. Empty disables Xcode
+    /// management entirely.
+    pub xcode_version: String,
+    /// `[xcode].select`: also run `xcodes select <version>` (needs sudo).
+    pub xcode_select: bool,
+    /// `[xcode].runtimes`: simulator runtimes such as `iOS 26.0`, installed
+    /// with `xcodes runtimes install "<runtime>"`.
+    pub xcode_runtimes: Vec<String>,
+    /// `[chezmoi].repo`: dotfiles repository `manul init` initializes with
+    /// chezmoi when no chezmoi source directory exists yet. Empty disables
+    /// the bootstrap (the opt-in `chezmoi` step still updates an existing
+    /// source directory).
+    pub chezmoi_repo: String,
+    /// `[chezmoi].apply_on_init`: apply the managed state right after
+    /// `manul init` initializes the repository (default true).
+    pub chezmoi_apply_on_init: bool,
+    /// `[chezmoi].run_scripts`: let chezmoi run the repository's scripts.
+    /// Off by default, so `--exclude=scripts` is passed to apply/update.
+    pub chezmoi_run_scripts: bool,
+    pub config_dir: PathBuf,
+}
+
+/// How the `flutter` step upgrades the SDK. `Safe` (the default) keeps local
+/// framework/engine changes; `Force` discards them via `--force`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum FlutterUpgradeMode {
+    #[default]
+    Safe,
+    Force,
+}
+
+impl FlutterUpgradeMode {
+    /// Parses a `flutter_upgrade_mode` value strictly: only `"safe"` and
+    /// `"force"` are accepted.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "safe" => Ok(Self::Safe),
+            "force" => Ok(Self::Force),
+            other => Err(format!(
+                "invalid flutter_upgrade_mode '{other}' (expected \"safe\" or \"force\")"
+            )),
+        }
+    }
+    /// Arguments passed to `flutter` for the upgrade step.
+    pub fn upgrade_args(self) -> &'static [&'static str] {
+        match self {
+            Self::Safe => &["upgrade"],
+            Self::Force => &["upgrade", "--force"],
+        }
+    }
+}
+
+/// Resolves `$HOME` to a trustworthy, absolute, non-root directory.
+///
+/// Never falls back to `/`: an unset, empty, relative, or root `HOME`
+/// returns an error instead, so callers can refuse user-scoped
+/// configuration, sync, init, and cleanup operations rather than silently
+/// deriving destructive paths from the filesystem root.
+pub fn home_dir() -> Result<PathBuf, String> {
+    validate_home(env::var_os("HOME"))
+}
+
+/// Pure validation core of [`home_dir`], separated out so tests can exercise
+/// every rejection case without mutating the process-wide `$HOME` variable
+/// (which would race with other tests running in the same process).
+fn validate_home(raw: Option<OsString>) -> Result<PathBuf, String> {
+    let raw = raw
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| "manul: $HOME is not set; refusing user-scoped operations".to_string())?;
+    let path = PathBuf::from(raw);
+    if !path.is_absolute() || path == Path::new("/") {
+        return Err(format!(
+            "manul: $HOME ('{}') is not a trustworthy home directory; refusing user-scoped operations",
+            path.display()
+        ));
+    }
+    Ok(path)
+}
+
+pub(crate) fn expand_home(value: String) -> PathBuf {
+    if value == "~" {
+        home_dir().unwrap_or_default()
+    } else if let Some(rest) = value.strip_prefix("~/") {
+        home_dir().unwrap_or_default().join(rest)
+    } else {
+        PathBuf::from(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn home_dir_rejects_missing_empty_relative_and_root_home() {
+        assert!(validate_home(None).is_err());
+        assert!(validate_home(Some(OsString::from(""))).is_err());
+        assert!(validate_home(Some(OsString::from("relative/path"))).is_err());
+        assert!(validate_home(Some(OsString::from("/"))).is_err());
+    }
+
+    #[test]
+    fn home_dir_accepts_trustworthy_absolute_path() {
+        assert_eq!(
+            validate_home(Some(OsString::from("/Users/demo"))).unwrap(),
+            PathBuf::from("/Users/demo")
+        );
+    }
+}

@@ -228,6 +228,39 @@ manager is still updated, with a warning. Each entry must be `name` or
 paths, git specs, duplicates and unknown `[npm]` keys are rejected.
 `--dry-run` only queries the global root.
 
+### uv-managed Python tools
+
+The `uv-tools` step (on by default, but a no-op until tools are configured)
+manages only the Python CLIs listed in `[uv].tools`:
+
+```toml
+[uv]
+tools = [
+  "ruff",
+  "pre-commit",
+  "mkdocs[i18n]>=1.6,<2",
+]
+```
+
+It is skipped when uv is unavailable or no tools are configured. The step
+reads `uv tool list` to detect installed tools (names are compared after
+PEP 503 normalization), runs `uv tool install <spec>` for each missing tool
+and `uv tool upgrade <name>` for each installed one, so every tool is reported
+separately. `uv tool upgrade` keeps the version constraints and extras recorded
+when the tool was installed; editing the constraint of an already installed
+tool is not re-applied automatically, so run `uv tool install '<new spec>'`
+once. `uv tool upgrade --all` is never run, so other uv tools are left alone.
+
+uv and pipx keep separate ownership: the `pipx` step upgrades pipx packages,
+and a configured tool that is not installed with uv is skipped with a warning
+when its executable already resolves into a pipx virtual environment. Specs
+must be `name`, optionally `name[extra,...]`, optionally followed by
+comma-separated constraints (`==`, `!=`, `<=`, `>=`, `<`, `>`, `~=`, `===`),
+with names and extras in `[A-Za-z0-9._-]` starting and ending with a letter
+or digit. Leading `-`, whitespace, control characters, URLs, paths,
+environment markers, duplicates (after normalization) and unknown `[uv]` keys
+are rejected. `--dry-run` only queries `uv tool list`.
+
 ## Project skills
 
 Projects declare their skill requirements in a safe, literal-only

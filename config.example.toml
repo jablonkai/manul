@@ -7,7 +7,7 @@
 # The config is loaded after the built-in defaults; an assignment here
 # REPLACES the default value (except [skill_groups_extra], which appends).
 # The file is parsed as standard TOML. Supported manul values are strings,
-# string arrays, booleans, and the [brew], [cargo], [npm], [skill_groups] /
+# string arrays, booleans, and the [brew], [cargo], [npm], [uv], [skill_groups] /
 # [skill_groups_extra] tables.
 # Unknown keys or sections are hard errors, so typos don't pass silently.
 #
@@ -36,6 +36,7 @@ steps = [
   { id = "rust", enabled = true }, # Update the Rust toolchain with rustup.
   { id = "cargo-tools", enabled = false }, # Install/update the [cargo] tools (native builds can be slow).
   { id = "npm-tools", enabled = true }, # Install/update only the [npm] tools, one package at a time.
+  { id = "uv-tools", enabled = true }, # Install/upgrade only the [uv] tools, one tool at a time.
   { id = "pipx", enabled = true }, # Upgrade all packages installed through pipx.
   { id = "gh-ext", enabled = true }, # Upgrade all installed GitHub CLI extensions.
   { id = "skills", enabled = true }, # Install or update globally configured agent skills.
@@ -205,6 +206,28 @@ steps = [
 #tools = [
 #  "ctx7@latest",
 #  "@playwright/cli@latest",
+#]
+
+# ---------------------------------------------------------------------------
+# uv-managed Python tools — used by the `uv-tools` step
+# ---------------------------------------------------------------------------
+
+# Only these tools are managed (default: none). Missing ones are installed with
+# `uv tool install <spec>`; installed ones are upgraded one by one with
+# `uv tool upgrade <name>`, which keeps the version constraints and extras
+# recorded at install time. `uv tool upgrade --all` is never run, so other uv
+# tools are left alone, and a tool whose executable is already provided by
+# pipx is not installed with uv (pipx tools stay with the `pipx` step).
+# Changing the constraint of an installed tool is not re-applied by upgrade;
+# run `uv tool install '<new spec>'` once.
+# Specs: `name`, optionally `[extra,...]`, optionally comma-separated
+# constraints (`==`, `!=`, `<=`, `>=`, `<`, `>`, `~=`, `===`); no leading '-',
+# whitespace, control characters, URLs, paths or environment markers.
+#[uv]
+#tools = [
+#  "ruff",
+#  "pre-commit",
+#  "mkdocs[i18n]>=1.6,<2",
 #]
 
 # ---------------------------------------------------------------------------

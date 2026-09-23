@@ -52,6 +52,11 @@ pub struct Config {
     /// updates one by one. Each entry is a registry spec such as
     /// `ctx7@latest` or `@playwright/cli@latest`.
     pub npm_tools: Vec<String>,
+    /// Python CLI tools (`[uv].tools`) the `uv-tools` step installs with
+    /// `uv tool install <spec>` and upgrades with `uv tool upgrade <name>`.
+    /// Each entry is a PEP 508-style requirement such as `ruff` or
+    /// `mkdocs[i18n]>=1.6,<2`.
+    pub uv_tools: Vec<String>,
     pub config_dir: PathBuf,
 }
 
@@ -178,6 +183,7 @@ fn default_steps() -> Vec<StepConfig> {
         ("rust", true),
         ("cargo-tools", false),
         ("npm-tools", true),
+        ("uv-tools", true),
         ("pipx", true),
         ("gh-ext", true),
         ("skills", true),
@@ -289,6 +295,7 @@ impl Default for Config {
             cargo_tools: Vec::new(),
             cargo_update_all: false,
             npm_tools: Vec::new(),
+            uv_tools: Vec::new(),
             config_dir: env::var_os("MANUL_CONFIG_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| home_dir().unwrap_or_default().join(".config/manul")),
@@ -400,6 +407,7 @@ impl Config {
                 "brew" => self.apply_brew(value, source)?,
                 "cargo" => self.apply_cargo(value, source)?,
                 "npm" => self.apply_npm(value, source)?,
+                "uv" => self.apply_uv(value, source)?,
                 _ => return Err(format!("manul: {source}: unknown key '{key}'")),
             }
         }
@@ -511,6 +519,36 @@ impl Config {
                     self.npm_tools = tools;
                 }
                 _ => return Err(format!("manul: {source}: unknown key '{key}' in [npm]")),
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_uv(&mut self, value: toml::Value, source: &str) -> Result<(), String> {
+        let table = value
+            .as_table()
+            .ok_or_else(|| format!("manul: {source}: [uv] must be a table"))?;
+        for (key, value) in table {
+            match key.as_str() {
+                "tools" => {
+                    let tools = strings(value.clone(), source, key)?;
+                    let mut seen = std::collections::BTreeSet::new();
+                    for tool in &tools {
+                        let name = uv_tool_name(tool).ok_or_else(|| {
+                            format!(
+                                "manul: {source}: invalid uv tool spec '{tool}' in [uv].tools (expected name, optionally name[extra,...], optionally followed by comma-separated version constraints such as ==1.2 or >=1,<2; no leading '-', whitespace, control characters, URLs or paths)"
+                            )
+                        })?;
+                        let normalized = normalize_python_name(name);
+                        if !seen.insert(normalized) {
+                            return Err(format!(
+                                "manul: {source}: duplicate uv tool '{name}' in [uv].tools"
+                            ));
+                        }
+                    }
+                    self.uv_tools = tools;
+                }
+                _ => return Err(format!("manul: {source}: unknown key '{key}' in [uv]")),
             }
         }
         Ok(())
@@ -865,6 +903,80 @@ pub fn npm_package_name(spec: &str) -> Option<&str> {
     }
     Some(name)
 }
+/// Returns the package name of a requirement passed to `uv tool install` as
+/// a single argument, or `None` when the spec is invalid.
+///
+/// Accepted form (a whitespace-free PEP 508 subset):
+/// `name[extra,...]<op><version>,<op><version>...` where `name` and extras
+/// start and end with an ASCII alphanumeric and contain only
+/// `[A-Za-z0-9._-]`, operators are `==`, `!=`, `<=`, `>=`, `<`, `>`, `~=` or
+/// `===`, and versions use `[A-Za-z0-9.*+!_-]`. Because the name must start
+/// with an alphanumeric and `@`, `/`, `:`, `;`, quotes and whitespace are
+/// never accepted, a spec can never be read as an option, a URL, a path or
+/// an environment marker.
+pub fn uv_tool_name(spec: &str) -> Option<&str> {
+    fn identifier(s: &str) -> bool {
+        s.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+            && s.chars().last().is_some_and(|c| c.is_ascii_alphanumeric())
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    }
+    fn clause(s: &str) -> bool {
+        let Some(version) = ["===", "==", "!=", "<=", ">=", "~=", "<", ">"]
+            .iter()
+            .find_map(|op| s.strip_prefix(op))
+        else {
+            return false;
+        };
+        !version.is_empty()
+            && version
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '*')
+            && version
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || ".*+!_-".contains(c))
+    }
+    if spec.len() > 256 {
+        return None;
+    }
+    let name_len = spec
+        .find(|c: char| !(c.is_ascii_alphanumeric() || "._-".contains(c)))
+        .unwrap_or(spec.len());
+    let (name, mut rest) = spec.split_at(name_len);
+    if name.len() > 128 || !identifier(name) {
+        return None;
+    }
+    if let Some(extras) = rest.strip_prefix('[') {
+        let (extras, tail) = extras.split_once(']')?;
+        if !extras.split(',').all(identifier) {
+            return None;
+        }
+        rest = tail;
+    }
+    if !rest.is_empty() && !rest.split(',').all(clause) {
+        return None;
+    }
+    Some(name)
+}
+/// Normalizes a Python package name as in PEP 503 (lowercase, runs of
+/// `-`, `_` and `.` collapsed to `-`), matching how uv records tool names.
+pub fn normalize_python_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut separator = false;
+    for c in name.chars() {
+        if "-_.".contains(c) {
+            separator = true;
+            continue;
+        }
+        if separator && !out.is_empty() {
+            out.push('-');
+        }
+        separator = false;
+        out.push(c.to_ascii_lowercase());
+    }
+    out
+}
 pub fn valid_brew_package(s: &str) -> bool {
     !s.is_empty()
         && !s.starts_with('-')
@@ -926,6 +1038,13 @@ pub const USER_CONFIG_TEMPLATE: &str = r#"# manul user config (TOML)
 # scoped names and version specs/dist-tags as you want npm to resolve them.
 #[npm]
 #tools = ["ctx7@latest", "@playwright/cli@latest"]
+
+# Python CLI tools managed by the `uv-tools` step. Missing tools are installed
+# with `uv tool install <spec>`; installed ones are upgraded one by one with
+# `uv tool upgrade <name>`, which keeps the version constraints recorded at
+# install time. Other uv tools and pipx-managed tools are left alone.
+#[uv]
+#tools = ["ruff", "pre-commit", "mkdocs>=1.6,<2"]
 
 #[skill_groups]
 #web = ["gh:owner/repo|skills/react-skill"]
@@ -1216,6 +1335,114 @@ mod tests {
         ] {
             assert_eq!(npm_package_name(bad), None, "{bad:?}");
         }
+    }
+    #[test]
+    fn uv_defaults_to_no_tools() {
+        let c = Config::default();
+        assert!(c.uv_tools.is_empty());
+        assert!(
+            c.steps
+                .iter()
+                .find(|step| step.id == "uv-tools")
+                .unwrap()
+                .enabled
+        );
+    }
+    #[test]
+    fn parses_uv_table() {
+        let mut c = Config::default();
+        c.apply_str(
+            "[uv]\ntools = [\"ruff\", \"pre-commit==3.8.0\", \"mkdocs[i18n]>=1.6,<2\"]",
+            "x",
+        )
+        .unwrap();
+        assert_eq!(
+            c.uv_tools,
+            vec!["ruff", "pre-commit==3.8.0", "mkdocs[i18n]>=1.6,<2"]
+        );
+        c.apply_str("[uv]\ntools = []", "x").unwrap();
+        assert!(c.uv_tools.is_empty());
+    }
+    #[test]
+    fn rejects_invalid_uv_table() {
+        for bad in [
+            "uv = []",
+            "[uv]\nunknown = []",
+            "[uv]\ntools = \"ruff\"",
+            "[uv]\ntools = [1]",
+            "[uv]\ntools = [\"--force\"]",
+            "[uv]\ntools = [\"-p\"]",
+            "[uv]\ntools = [\"ruff --force\"]",
+            "[uv]\ntools = [\"ruff\\tx\"]",
+            "[uv]\ntools = [\"ruff\", \"Ruff>=0.5\"]",
+            "[uv]\ntools = [\"pre_commit\", \"pre-commit\"]",
+        ] {
+            assert!(Config::default().apply_str(bad, "x").is_err(), "{bad}");
+        }
+    }
+    #[test]
+    fn validates_uv_tool_specs() {
+        for (spec, name) in [
+            ("ruff", "ruff"),
+            ("pre-commit", "pre-commit"),
+            ("black==24.8.0", "black"),
+            ("mkdocs>=1,<2", "mkdocs"),
+            ("httpie~=3.2", "httpie"),
+            ("pkg!=1.0,>=0.9", "pkg"),
+            ("pkg==1.2.*", "pkg"),
+            ("pkg===1.0-local", "pkg"),
+            ("mkdocs[i18n]", "mkdocs"),
+            ("markitdown[all]>=0.1", "markitdown"),
+            ("zope.interface", "zope.interface"),
+            ("A", "A"),
+        ] {
+            assert_eq!(uv_tool_name(spec), Some(name), "{spec}");
+        }
+        for bad in [
+            "",
+            "-p",
+            "--force",
+            "--with=evil",
+            "_x",
+            "x_",
+            ".hidden",
+            "./tool",
+            "../tool",
+            "/abs/tool",
+            "~/tool",
+            "a/b",
+            "https://example.com/x.whl",
+            "git+https://github.com/a/b",
+            "pkg @ https://example.com/x.whl",
+            "pkg@https://example.com/x.whl",
+            "pkg; python_version>'3'",
+            "pkg>=1 ,<2",
+            "a b",
+            "a\tb",
+            "a\nb",
+            "a\u{7}",
+            "pkg==",
+            "pkg=1",
+            "pkg>=1,",
+            "pkg[",
+            "pkg[]",
+            "pkg[a b]",
+            "pkg[-x]",
+            "pkg>=$(id)",
+            "é",
+        ] {
+            assert_eq!(uv_tool_name(bad), None, "{bad:?}");
+        }
+    }
+    #[test]
+    fn normalizes_python_names() {
+        assert_eq!(normalize_python_name("Pre_Commit"), "pre-commit");
+        assert_eq!(normalize_python_name("zope.interface"), "zope-interface");
+        assert_eq!(normalize_python_name("a--_b"), "a-b");
+    }
+    #[test]
+    fn user_template_documents_uv_table() {
+        assert!(USER_CONFIG_TEMPLATE.contains("#[uv]"));
     }
     #[test]
     fn user_template_documents_npm_table() {

@@ -220,3 +220,7 @@ tools = [
   "ctx7@latest",
   "@playwright/cli@latest",
 ]
+
+# Python CLIs managed with `uv tool` by the `uv-tools` step (none by default).
+[uv]
+tools = []

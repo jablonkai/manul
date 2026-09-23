@@ -154,7 +154,8 @@ steps = [
 # ---------------------------------------------------------------------------
 
 # Override a built-in group, or define a custom one (new group names are
-# registered automatically, so `manul --help` lists them):
+# registered automatically for use in `enabled_groups`, but are not listed by
+# `manul --help`/`--list`, which only show the fixed step registry):
 #[skill_groups]
 #web = [
 #  "gh:owner/repo|skills/react-skill",

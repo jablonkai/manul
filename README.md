@@ -72,7 +72,10 @@ from `config.example.toml` are used.
 
 See `config.example.toml` for every supported key. The legacy
 `[brew].packages` key remains readable and is migrated to typed `brews` and
-`casks` lists when a brew subcommand next saves the file.
+`casks` lists (using Homebrew metadata, not just current install state) when
+a brew subcommand next saves the file. Entries Homebrew can't resolve are
+kept under `[brew].unresolved_packages` instead of being guessed into the
+wrong list.
 
 Homebrew packages can be managed directly:
 

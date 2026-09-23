@@ -1942,16 +1942,106 @@ fn config_remove(config: &mut Config, kind: &str, package: &str) -> bool {
             + config.legacy_brew_packages.len()
 }
 
-fn save_brew(config: &mut Config) -> Result<(), String> {
+/// Homebrew's own classification of a package name, independent of whether
+/// it happens to be installed right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BrewKind {
+    Formula,
+    Cask,
+    /// Homebrew has no formula or cask by this name, claims both (a
+    /// same-named formula+cask pair), or could not be queried at all
+    /// (offline, `brew` missing, malformed output). The caller must not
+    /// guess in this case.
+    Unresolved,
+}
+
+/// Classifies `brew info --json=v2 PACKAGE`-shaped JSON: a legacy package
+/// name is a formula when only `formulae` is non-empty, a cask when only
+/// `casks` is non-empty, and unresolved otherwise (neither present, both
+/// present, or the JSON itself is not the expected shape).
+fn brew_info_kind(json: &str) -> BrewKind {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
+        return BrewKind::Unresolved;
+    };
+    let is_non_empty_array = |key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|a| !a.is_empty())
+    };
+    match (is_non_empty_array("formulae"), is_non_empty_array("casks")) {
+        (true, false) => BrewKind::Formula,
+        (false, true) => BrewKind::Cask,
+        _ => BrewKind::Unresolved,
+    }
+}
+
+/// Queries Homebrew metadata for `package`'s real type, regardless of
+/// whether it is currently installed.
+fn brew_lookup_kind(package: &str) -> BrewKind {
+    let Ok(output) = Command::new("brew")
+        .args(["info", "--json=v2", package])
+        .output()
+    else {
+        return BrewKind::Unresolved;
+    };
+    brew_info_kind(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Resolves a legacy `packages` entry to its real Homebrew type. Trusts a
+/// currently-installed state first (cheap and unambiguous), then falls back
+/// to querying Homebrew metadata so an absent cask is never misclassified as
+/// a formula (see GitHub issue #117).
+fn classify_legacy_brew_package(package: &str) -> BrewKind {
+    if brew_item_installed("cask", package) {
+        BrewKind::Cask
+    } else if brew_item_installed("brew", package) {
+        BrewKind::Formula
+    } else {
+        brew_lookup_kind(package)
+    }
+}
+
+/// Drains `config.legacy_brew_packages`, classifying each entry with
+/// `classify` and sorting it into `brew_casks`/`brew_brews`, or leaving it in
+/// `legacy_brew_packages` when unresolved so callers never guess. Takes the
+/// classifier as a parameter so this migration logic is unit-testable
+/// without shelling out to a real `brew` (see the tests module).
+fn migrate_legacy_brew_packages(config: &mut Config, classify: impl Fn(&str) -> BrewKind) {
     for p in std::mem::take(&mut config.legacy_brew_packages) {
-        if brew_item_installed("cask", &p) {
-            if !config.brew_casks.contains(&p) {
-                config.brew_casks.push(p);
+        match classify(&p) {
+            BrewKind::Cask => {
+                if !config.brew_casks.contains(&p) {
+                    config.brew_casks.push(p);
+                }
             }
-        } else if !config.brew_brews.contains(&p) {
-            config.brew_brews.push(p);
+            BrewKind::Formula => {
+                if !config.brew_brews.contains(&p) {
+                    config.brew_brews.push(p);
+                }
+            }
+            BrewKind::Unresolved => {
+                // Don't guess: keep it as an unresolved legacy entry (see
+                // the "unresolved_packages" key below) rather than writing
+                // it into `brews`/`casks` under an assumed type.
+                if !config.legacy_brew_packages.contains(&p) {
+                    config.legacy_brew_packages.push(p);
+                }
+            }
         }
     }
+}
+
+fn save_brew(config: &mut Config) -> Result<(), String> {
+    migrate_legacy_brew_packages(config, classify_legacy_brew_package);
+    write_brew_config(config)
+}
+
+/// Rewrites the user's `[brew]` table from `config`'s current in-memory
+/// state (no classification — that is `migrate_legacy_brew_packages`'s job).
+/// Split out from `save_brew` so the on-disk rendering/round-trip can be unit
+/// tested without invoking a real `brew` process.
+fn write_brew_config(config: &mut Config) -> Result<(), String> {
     fs::create_dir_all(&config.config_dir).map_err(|e| e.to_string())?;
     let path = config.user_config();
     let text = fs::read_to_string(&path).unwrap_or_else(|_| USER_CONFIG_TEMPLATE.into());
@@ -1998,6 +2088,7 @@ fn save_brew(config: &mut Config) -> Result<(), String> {
         ("mas", &config.brew_mas),
         ("vscode", &config.brew_vscode),
         ("whalebrew", &config.brew_whalebrew),
+        ("unresolved_packages", &config.legacy_brew_packages),
     ] {
         out.push(format!("{key} = ["));
         out.extend(values.iter().map(|v| format!("  \"{v}\",")));
@@ -2293,6 +2384,117 @@ mod tests {
         let hash = format!("{:x}", Sha256::digest(b"x"));
         assert!(verify_sha("x", b"x", &[format!("x|{hash}")]).is_ok());
         assert!(verify_sha("x", b"y", &[format!("x|{hash}")]).is_err());
+    }
+    // GitHub issue #117: an absent cask must never be classified as a
+    // formula. `brew_info_kind` parses `brew info --json=v2`-shaped JSON
+    // directly, so these cases run without invoking the real `brew` binary.
+    #[test]
+    fn brew_info_kind_recognizes_a_cask_only_package() {
+        let json = r#"{
+            "formulae": [],
+            "casks": [{"token": "visual-studio-code", "name": ["Visual Studio Code"]}]
+        }"#;
+        assert_eq!(brew_info_kind(json), BrewKind::Cask);
+    }
+    #[test]
+    fn brew_info_kind_recognizes_a_formula_only_package() {
+        let json = r#"{
+            "formulae": [{"name": "jq", "full_name": "jq"}],
+            "casks": []
+        }"#;
+        assert_eq!(brew_info_kind(json), BrewKind::Formula);
+    }
+    #[test]
+    fn brew_info_kind_is_unresolved_for_an_unknown_package() {
+        let json = r#"{"formulae": [], "casks": []}"#;
+        assert_eq!(brew_info_kind(json), BrewKind::Unresolved);
+    }
+    #[test]
+    fn brew_info_kind_is_unresolved_when_formula_and_cask_both_match() {
+        // A same-named formula+cask pair (e.g. some `brew tap` collisions):
+        // ambiguous, so the caller must not guess.
+        let json = r#"{
+            "formulae": [{"name": "ambiguous"}],
+            "casks": [{"token": "ambiguous"}]
+        }"#;
+        assert_eq!(brew_info_kind(json), BrewKind::Unresolved);
+    }
+    #[test]
+    fn brew_info_kind_is_unresolved_for_malformed_or_unexpected_json() {
+        assert_eq!(brew_info_kind("not json"), BrewKind::Unresolved);
+        assert_eq!(brew_info_kind(""), BrewKind::Unresolved);
+        assert_eq!(brew_info_kind("[]"), BrewKind::Unresolved);
+        assert_eq!(
+            brew_info_kind(r#"{"unrelated": true}"#),
+            BrewKind::Unresolved
+        );
+    }
+    #[test]
+    fn migrate_legacy_brew_packages_sorts_by_classification() {
+        // Reproduces GitHub issue #117 at the migration-logic level, with a
+        // fake classifier standing in for a real `brew info` query so this
+        // test is hermetic and needs no `brew` binary.
+        let mut config = Config {
+            brew_brews: Vec::new(),
+            legacy_brew_packages: vec![
+                "docker".to_string(),
+                "jq".to_string(),
+                "totally-unknown-package-xyz".to_string(),
+            ],
+            ..Config::default()
+        };
+        migrate_legacy_brew_packages(&mut config, |p| match p {
+            "docker" => BrewKind::Cask,
+            "jq" => BrewKind::Formula,
+            _ => BrewKind::Unresolved,
+        });
+        assert_eq!(config.brew_casks, vec!["docker".to_string()]);
+        assert_eq!(config.brew_brews, vec!["jq".to_string()]);
+        // An absent cask must never end up in `brews` (the bug in #117), nor
+        // must an unresolved entry be silently dropped.
+        assert_eq!(
+            config.legacy_brew_packages,
+            vec!["totally-unknown-package-xyz".to_string()]
+        );
+    }
+    #[test]
+    fn migrate_legacy_brew_packages_does_not_duplicate_existing_entries() {
+        let mut config = Config {
+            brew_casks: vec!["docker".to_string()],
+            legacy_brew_packages: vec!["docker".to_string()],
+            ..Config::default()
+        };
+        migrate_legacy_brew_packages(&mut config, |_| BrewKind::Cask);
+        assert_eq!(config.brew_casks, vec!["docker".to_string()]);
+    }
+    #[test]
+    fn write_brew_config_retains_unresolved_packages_alongside_typed_entries() {
+        // The rewritten file must round-trip an unresolved legacy entry
+        // together with already-typed brews/casks — and, critically, a
+        // reload must not let `unresolved_packages` clobber them (unlike
+        // the legacy full-override `packages` key; see config.rs
+        // apply_brew).
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config {
+            config_dir: dir.path().to_path_buf(),
+            brew_brews: vec!["jq".to_string()],
+            brew_casks: vec!["docker".to_string()],
+            legacy_brew_packages: vec!["totally-unknown-package-xyz".to_string()],
+            ..Config::default()
+        };
+        write_brew_config(&mut config).unwrap();
+
+        let mut reloaded = Config {
+            config_dir: dir.path().to_path_buf(),
+            ..Config::default()
+        };
+        reloaded.apply_file(&reloaded.user_config()).unwrap();
+        assert_eq!(reloaded.brew_brews, vec!["jq".to_string()]);
+        assert_eq!(reloaded.brew_casks, vec!["docker".to_string()]);
+        assert_eq!(
+            reloaded.legacy_brew_packages,
+            vec!["totally-unknown-package-xyz".to_string()]
+        );
     }
     #[test]
     fn flutter_platform_selects_macos_manifest_and_zip() {

@@ -303,6 +303,16 @@ impl Config {
                     self.brew_casks.clear();
                     self.legacy_brew_packages = values;
                 }
+                // Written by `save_brew` (src/app.rs) for legacy `packages`
+                // entries whose Homebrew type (formula vs. cask) could not
+                // be resolved from `brew info`. Unlike `packages`, this key
+                // coexists with typed `brews`/`casks`/`taps` in the same
+                // table and must not clear them — the whole point is to
+                // retain an unresolved entry alongside already-typed ones
+                // instead of guessing its type.
+                "unresolved_packages" => {
+                    self.legacy_brew_packages = values;
+                }
                 _ => return Err(format!("manul: {source}: unknown key '{key}' in [brew]")),
             }
         }

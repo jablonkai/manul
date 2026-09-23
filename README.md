@@ -204,6 +204,21 @@ temporary file, optionally checked against `pin_sha256`, syntax-checked, and
 only then executed. Flutter is always verified against the SHA-256 in the
 official release manifest, with an optional additional user pin.
 
+By default `manul init` installs the manifest's latest stable Flutter SDK. To
+install an exact version instead, set `flutter_version`; it is resolved from
+the official release manifest for the current platform and CPU architecture,
+and `init` fails before downloading anything if that version is not listed or
+has no compatible archive. Manifest checksum verification and the optional
+`flutter|<sha256>` pin still apply to the selected archive. The recurring
+`flutter` update step ignores this setting.
+
+```toml
+flutter_version = "3.24.3"  # "" (default) = latest stable
+```
+
+Values must match `[A-Za-z0-9._+-]` (at most 64 characters) and must not start
+with `-`; anything else is rejected as a configuration error.
+
 ```toml
 pin_sha256 = [
   "android|<sha256>",

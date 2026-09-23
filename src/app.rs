@@ -1656,13 +1656,33 @@ fn config_command(config: &Config, args: &[String]) -> Result<i32, String> {
         fs::write(&path, USER_CONFIG_TEMPLATE).map_err(|e| e.to_string())?;
         println!("created: {}", path.display());
     }
-    let editor = env::var("EDITOR").unwrap_or_else(|_| "vi".into());
-    Ok(Command::new(editor)
-        .arg(path)
+    let editor = resolve_editor(env::var("VISUAL").ok(), env::var("EDITOR").ok());
+    let argv = editor_argv(&editor, &path);
+    let (program, rest) = argv.split_first().ok_or("error: empty editor command")?;
+    Ok(Command::new(program)
+        .args(rest)
         .status()
         .map_err(|e| e.to_string())?
         .code()
         .unwrap_or(1))
+}
+/// Picks the editor command to use: `VISUAL`, then `EDITOR`, then `vi`.
+fn resolve_editor(visual: Option<String>, editor: Option<String>) -> String {
+    visual.or(editor).unwrap_or_else(|| "vi".to_owned())
+}
+/// Builds the argv vector to invoke the configured editor on `path`, without
+/// shell evaluation of the `VISUAL`/`EDITOR` value.
+///
+/// The editor string is split on whitespace only, so quoted arguments with
+/// embedded spaces (e.g. `EDITOR="my editor" --wait`) are not supported; this
+/// mirrors the limitation noted in the originating issue.
+fn editor_argv(editor: &str, path: &Path) -> Vec<String> {
+    let mut argv: Vec<String> = editor.split_whitespace().map(str::to_owned).collect();
+    if argv.is_empty() {
+        argv.push("vi".to_owned());
+    }
+    argv.push(path.display().to_string());
+    argv
 }
 fn brew_command(config: &mut Config, args: &[String]) -> Result<i32, String> {
     let usage = "usage: manul brew install|update|uninstall [--]TYPE PACKAGE\n\
@@ -2224,6 +2244,46 @@ mod tests {
         // --skip still wins over --only for a step present in both.
         assert!(!should_run("sdk", &options.only, &options.skip, false));
         assert!(should_run("rust", &options.only, &options.skip, false));
+    }
+    #[test]
+    fn editor_argv_splits_command_with_args() {
+        let path = Path::new("/home/user/.config/manul/config.toml");
+        let argv = editor_argv("code --wait", path);
+        assert_eq!(
+            argv,
+            vec![
+                "code".to_string(),
+                "--wait".to_string(),
+                path.display().to_string(),
+            ]
+        );
+    }
+    #[test]
+    fn editor_argv_handles_single_token_editor() {
+        let path = Path::new("/tmp/config.toml");
+        let argv = editor_argv("vim", path);
+        assert_eq!(argv, vec!["vim".to_string(), path.display().to_string()]);
+    }
+    #[test]
+    fn editor_argv_falls_back_to_vi_for_blank_editor() {
+        let path = Path::new("/tmp/config.toml");
+        let argv = editor_argv("   ", path);
+        assert_eq!(argv, vec!["vi".to_string(), path.display().to_string()]);
+    }
+    #[test]
+    fn resolve_editor_prefers_visual_over_editor() {
+        let editor = resolve_editor(Some("code --wait".to_string()), Some("vim".to_string()));
+        assert_eq!(editor, "code --wait");
+    }
+    #[test]
+    fn resolve_editor_falls_back_to_editor_when_visual_unset() {
+        let editor = resolve_editor(None, Some("code --wait".to_string()));
+        assert_eq!(editor, "code --wait");
+    }
+    #[test]
+    fn resolve_editor_falls_back_to_vi_when_neither_set() {
+        let editor = resolve_editor(None, None);
+        assert_eq!(editor, "vi");
     }
     #[test]
     fn sha_pins() {

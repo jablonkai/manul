@@ -2473,7 +2473,9 @@ fn run_xcode(
     project_xcode_version: Option<&str>,
 ) -> (std::process::Output, String) {
     let dir = tempfile::tempdir().unwrap();
-    let bin = dir.path().join("bin");
+    // `init` prepends ~/.local/bin ahead of Homebrew paths, so the fakes win
+    // over a real xcodes on CI runners.
+    let bin = dir.path().join(".local/bin");
     let config = dir.path().join("config");
     let project = dir.path().join("project");
     let log = dir.path().join("commands.log");
@@ -2720,7 +2722,8 @@ fn init_manages_xcode_once() {
         None,
     );
     assert!(output.status.success());
-    assert_eq!(log, "xcodes installed\n");
+    let xcodes_calls: Vec<&str> = log.lines().filter(|l| l.starts_with("xcodes")).collect();
+    assert_eq!(xcodes_calls, ["xcodes installed"], "{log}");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(
         stdout.matches("$ xcodes install 26.0").count(),

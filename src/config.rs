@@ -266,7 +266,7 @@ impl Config {
                 "init_brew_formulas" => self.init_brew_formulas = strings(value, source, &key)?,
                 "init_brew_casks" => self.init_brew_casks = strings(value, source, &key)?,
                 "rtk_agents" => self.rtk_agents = strings(value, source, &key)?,
-                "pin_sha256" => self.pin_sha256 = strings(value, source, &key)?,
+                "pin_sha256" => self.pin_sha256 = pin_sha256_entries(value, source, &key)?,
                 "flutter_dir" => self.flutter_dir = expand_home(string(value, source, &key)?),
                 "source_repo" => self.source_repo = string(value, source, &key)?,
                 "agents_path" => self.agents_path = string(value, source, &key)?,
@@ -485,6 +485,27 @@ fn normalize_legacy_brew_array_item(line: &str) -> Option<String> {
     Some(format!("{indent}{quoted},{suffix}"))
 }
 
+/// Labels the pinned-installer path (`install_script`/`install_script_args`
+/// and the Flutter SDK zip pin) in src/app.rs actually recognizes for
+/// `pin_sha256` entries ("label|sha256"). Keep in sync with the pin_label
+/// literals used there so documentation and runtime support cannot drift.
+const PIN_SHA256_LABELS: &[&str] = &["android", "gen-ai", "sdkman", "rustup", "flutter"];
+
+fn pin_sha256_entries(value: toml::Value, source: &str, key: &str) -> Result<Vec<String>, String> {
+    let entries = strings(value, source, key)?;
+    for entry in &entries {
+        match entry.split_once('|') {
+            Some((label, _)) if PIN_SHA256_LABELS.contains(&label) => {}
+            _ => {
+                return Err(format!(
+                    "manul: {source}: '{key}' entry '{entry}' must be 'label|sha256' with label one of: {}",
+                    PIN_SHA256_LABELS.join(", ")
+                ));
+            }
+        }
+    }
+    Ok(entries)
+}
 fn strings(value: toml::Value, source: &str, key: &str) -> Result<Vec<String>, String> {
     value
         .as_array()
@@ -671,6 +692,29 @@ mod tests {
     fn validates_brew_names() {
         assert!(valid_brew_package("a/b@1"));
         assert!(!valid_brew_package("--oops"));
+    }
+    #[test]
+    fn accepts_known_pin_sha256_labels() {
+        let mut c = Config::default();
+        c.apply_str(
+            "pin_sha256 = [\"android|abc\", \"gen-ai|abc\", \"sdkman|abc\", \"rustup|abc\", \"flutter|abc\"]",
+            "x",
+        )
+        .unwrap();
+        assert_eq!(c.pin_sha256.len(), 5);
+    }
+    #[test]
+    fn rejects_unknown_or_malformed_pin_sha256_labels() {
+        assert!(
+            Config::default()
+                .apply_str("pin_sha256 = [\"bogus|abc\"]", "x")
+                .is_err()
+        );
+        assert!(
+            Config::default()
+                .apply_str("pin_sha256 = [\"no-pipe\"]", "x")
+                .is_err()
+        );
     }
     #[test]
     fn overrides_scalars_and_expands_home() {

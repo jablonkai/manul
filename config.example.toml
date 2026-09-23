@@ -127,8 +127,8 @@ steps = [
 # ---------------------------------------------------------------------------
 
 # Pin downloads to an expected SHA-256 ("label|sha256"); empty/absent label
-# means no pin. Labels: android, gen-ai, sdkman (init installers), flutter
-# (the Flutter SDK zip).
+# means no pin. Labels: android, gen-ai, sdkman, rustup (init installers),
+# flutter (the Flutter SDK zip).
 #pin_sha256 = [
 #  "sdkman|0000000000000000000000000000000000000000000000000000000000000000",
 #  "flutter|0000000000000000000000000000000000000000000000000000000000000000",

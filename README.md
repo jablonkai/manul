@@ -219,6 +219,28 @@ cargo run -- --list
 The Cargo package version is the single version source and releases use matching
 `vX.Y.Z` tags.
 
+### Releasing
+
+1. Bump `version` in `Cargo.toml` (patch/minor/major per the change) and land it
+   through the normal PR flow.
+2. Once merged to `main`, tag the release commit and push the tag:
+
+   ```bash
+   git tag -a vX.Y.Z -m "vX.Y.Z"
+   git push origin vX.Y.Z
+   ```
+
+   The tag must exactly match the `version` in `Cargo.toml` — a mismatch fails
+   the release before anything is published.
+3. Pushing the tag triggers the `Release` GitHub Actions workflow
+   (`.github/workflows/release.yml`), which re-runs the full CI gate (`cargo
+   fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`,
+   `cargo run -- --list`) on the tagged commit, builds release binaries for
+   macOS and Linux, and publishes them with `sha256` checksum files as a
+   non-draft, non-prerelease GitHub Release. Any failed check or a
+   tag/version mismatch stops the workflow before a release is created or an
+   existing one replaced.
+
 ## License
 
 MIT — see `LICENSE`.

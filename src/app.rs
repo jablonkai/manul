@@ -1869,6 +1869,12 @@ fn save_brew(config: &mut Config) -> Result<(), String> {
     fs::create_dir_all(&config.config_dir).map_err(|e| e.to_string())?;
     let path = config.user_config();
     let text = fs::read_to_string(&path).unwrap_or_else(|_| USER_CONFIG_TEMPLATE.into());
+    // Older manul versions could mis-save root-level settings after [brew];
+    // `Config::apply_str` already recovers those into memory. Since the
+    // rewrite below discards every physical line inside [brew], capture the
+    // recognized ones here so they get written back at the root instead of
+    // being silently dropped.
+    let recovered = crate::config::misplaced_root_settings(&text)?;
     let mut out = Vec::new();
     let mut in_brew = false;
     for line in text.lines() {
@@ -1883,6 +1889,19 @@ fn save_brew(config: &mut Config) -> Result<(), String> {
         if !in_brew {
             out.push(line.to_owned());
         }
+    }
+    if !recovered.is_empty() {
+        let mut table = toml::Table::new();
+        for (key, value) in recovered {
+            table.insert(key, value);
+        }
+        out.push(String::new());
+        out.push(
+            toml::to_string(&table)
+                .map_err(|e| format!("failed to render recovered settings: {e}"))?
+                .trim_end()
+                .to_owned(),
+        );
     }
     out.push(String::new());
     out.push("[brew]".into());
@@ -2182,5 +2201,55 @@ mod tests {
         assert_eq!(fs::read(&destination).unwrap(), b"new executable");
         assert_eq!(metadata.permissions().mode() & 0o777, 0o755);
         assert_ne!(metadata.ino(), old_inode);
+    }
+    #[test]
+    fn save_brew_preserves_root_settings_misplaced_after_brew_table() {
+        // Reproduces GitHub issue #113: an older manul version wrote a root
+        // key after [brew]; apply_file recovers it into memory, but save_brew
+        // must not drop it from disk when it rewrites [brew].
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config {
+            config_dir: dir.path().to_path_buf(),
+            ..Config::default()
+        };
+        let path = config.user_config();
+        fs::write(
+            &path,
+            "[brew]\nbrews = [\"jq\"]\nsource_repo = \"other/repo\"\n",
+        )
+        .unwrap();
+        config.apply_file(&path).unwrap();
+        assert_eq!(config.source_repo, "other/repo");
+        assert_eq!(config.brew_brews, vec!["jq".to_string()]);
+
+        save_brew(&mut config).unwrap();
+
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(
+            !saved
+                .lines()
+                .skip_while(|l| l.trim() != "[brew]")
+                .skip(1)
+                .any(|l| l.trim_start().starts_with("source_repo")),
+            "source_repo must not remain inside [brew]:\n{saved}"
+        );
+        assert!(
+            saved.contains("source_repo"),
+            "source_repo must be preserved at the root:\n{saved}"
+        );
+
+        // The rewritten file must itself load cleanly and keep both settings,
+        // proving they round-trip through a second save without loss.
+        let mut reloaded = Config {
+            config_dir: dir.path().to_path_buf(),
+            ..Config::default()
+        };
+        reloaded.apply_file(&path).unwrap();
+        assert_eq!(reloaded.source_repo, "other/repo");
+        assert_eq!(reloaded.brew_brews, vec!["jq".to_string()]);
+
+        save_brew(&mut reloaded).unwrap();
+        let resaved = fs::read_to_string(&path).unwrap();
+        assert!(resaved.contains("source_repo"));
     }
 }

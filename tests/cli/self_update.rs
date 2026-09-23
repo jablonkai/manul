@@ -1,0 +1,369 @@
+use super::*;
+
+/// Runs the `self` step from a copy of the binary configured as the installed
+/// `manul_install_path`, with fake `curl` (answering GitHub's latest-release
+/// API with `release_json`, or failing when it is `None`) and fake `cargo`
+/// (logging its argv and "building" a replacement binary).
+#[cfg(unix)]
+fn run_self_step(release_json: Option<&str>, extra_args: &[&str], bad_build: bool) -> SelfStep {
+    let envs: &[(&str, &str)] = if bad_build {
+        &[("FAKE_BAD_BUILD", "1")]
+    } else {
+        &[]
+    };
+    run_self_step_env(release_json, extra_args, envs)
+}
+
+/// The body of the fake manul that the fake `cargo` builds (after a
+/// `VERSION=` line). It logs its private handoff environment and argv, creates
+/// the startup marker unless FAKE_CHILD_IGNORES_MARKER is set, and exits with
+/// FAKE_CHILD_EXIT.
+#[cfg(unix)]
+const FAKE_CHILD: &str = "if [ \"$1\" = --version ]; then echo \"manul $VERSION\"; exit 0; fi\n\
+printf 'child guard=%s\\n' \"$MANUL_SELF_UPDATE_GUARD\" >> \"$MANUL_TEST_LOG\"\n\
+printf 'child marker=%s\\n' \"$MANUL_SELF_UPDATE_MARKER\" >> \"$MANUL_TEST_LOG\"\n\
+for arg in \"$@\"; do printf 'child arg <%s>\\n' \"$arg\" >> \"$MANUL_TEST_LOG\"; done\n\
+[ -n \"$FAKE_CHILD_IGNORES_MARKER\" ] || : > \"$MANUL_SELF_UPDATE_MARKER\"\n\
+exit \"${FAKE_CHILD_EXIT:-0}\"\n";
+
+#[cfg(unix)]
+fn run_self_step_env(
+    release_json: Option<&str>,
+    extra_args: &[&str],
+    envs: &[(&str, &str)],
+) -> SelfStep {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let bin = root.join("bin");
+    let config = root.join("config");
+    let install = root.join("install");
+    let log = root.join("commands.log");
+    for d in [&bin, &config, &install] {
+        fs::create_dir_all(d).unwrap();
+    }
+    let installed = install.join("manul");
+    fs::copy(env!("CARGO_BIN_EXE_manul"), &installed).unwrap();
+    let original = fs::read(&installed).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        format!(
+            "manul_repo = \"example/manul\"\nmanul_install_path = \"{}\"\n",
+            installed.display()
+        ),
+    )
+    .unwrap();
+    make_executable(
+        &bin.join("curl"),
+        "#!/bin/sh\nprintf 'curl %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n\
+         [ -n \"$FAKE_RELEASE\" ] || exit 22\nprintf '%s' \"$FAKE_RELEASE\"\n",
+    );
+    // The fake build reports the requested tag's version unless
+    // FAKE_BAD_BUILD asks for a binary that fails verification.
+    make_executable(
+        &bin.join("cargo"),
+        "#!/bin/sh\nprintf 'cargo %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n\
+         while [ \"$#\" -gt 0 ]; do\n\
+           case \"$1\" in --tag) tag=\"$2\" ;; --root) root=\"$2\" ;; esac\n\
+           shift\n\
+         done\n\
+         /bin/mkdir -p \"$root/bin\"\n\
+         version=\"${tag#v}\"\n\
+         [ -z \"$FAKE_BAD_BUILD\" ] || version=0.0.0\n\
+         printf '#!/bin/sh\\nVERSION=%s\\n' \"$version\" > \"$root/bin/manul\"\n\
+         /bin/cat \"$FAKE_CHILD_SCRIPT\" >> \"$root/bin/manul\"\n\
+         /bin/chmod 755 \"$root/bin/manul\"\n",
+    );
+    let child = root.join("fake-child.sh");
+    fs::write(&child, FAKE_CHILD).unwrap();
+    let mut cmd = Command::new(&installed);
+    cmd.env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("FAKE_CHILD_SCRIPT", &child)
+        .env("PATH", &bin)
+        .env_remove("MANUL_SELF_UPDATE_GUARD")
+        .env_remove("MANUL_SELF_UPDATE_MARKER")
+        .args(["--only", "self"])
+        .args(extra_args)
+        .envs(envs.iter().copied());
+    if let Some(json) = release_json {
+        cmd.env("FAKE_RELEASE", json);
+    }
+    let output = cmd.output().unwrap();
+    let log = fs::read_to_string(log).unwrap_or_default();
+    let after = fs::read(&installed).unwrap();
+    let changed = if after == original {
+        "unchanged".to_owned()
+    } else {
+        String::from_utf8_lossy(&after).into_owned()
+    };
+    let mut entries: Vec<String> = fs::read_dir(&install)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    entries.sort();
+    let backup = match fs::read(install.join("manul.bak")) {
+        Ok(bytes) if bytes == original => "original".to_owned(),
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(_) => "none".to_owned(),
+    };
+    SelfStep {
+        output,
+        log,
+        installed: changed,
+        backup,
+        entries,
+    }
+}
+
+#[cfg(unix)]
+struct SelfStep {
+    output: std::process::Output,
+    log: String,
+    installed: String,
+    backup: String,
+    entries: Vec<String>,
+}
+
+#[cfg(unix)]
+fn release_json(tag: &str) -> String {
+    format!(r#"{{"tag_name":"{tag}","draft":false,"prerelease":false,"assets":[]}}"#)
+}
+
+#[cfg(unix)]
+#[test]
+fn self_update_skips_build_when_latest_release_is_not_newer() {
+    for tag in [format!("v{}", env!("CARGO_PKG_VERSION")), "v0.0.1".into()] {
+        let SelfStep {
+            output,
+            log,
+            installed,
+            ..
+        } = run_self_step(Some(&release_json(&tag)), &[], false);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{stdout}");
+        assert!(stdout.contains("up to date"), "{stdout}");
+        assert!(
+            log.contains("https://api.github.com/repos/example/manul/releases/latest"),
+            "{log}"
+        );
+        assert!(!log.contains("cargo"), "{log}");
+        assert_eq!(installed, "unchanged");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn self_update_builds_newer_stable_release_tag() {
+    let step = run_self_step(Some(&release_json("v999.10.0")), &[], false);
+    assert!(
+        step.output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&step.output.stdout)
+    );
+    assert!(
+        step.log
+            .contains("cargo install --git https://github.com/example/manul.git --tag v999.10.0"),
+        "{}",
+        step.log
+    );
+    assert!(
+        step.installed.contains("VERSION=999.10.0"),
+        "{}",
+        step.installed
+    );
+    assert_eq!(step.backup, "original");
+    assert_eq!(step.entries, ["manul", "manul.bak"]);
+    // The run continues under the new binary with the private guard.
+    let stdout = String::from_utf8_lossy(&step.output.stdout);
+    assert!(stdout.contains("restarting the updated binary"), "{stdout}");
+    assert!(step.log.contains("child guard=1\n"), "{}", step.log);
+    assert_eq!(child_args(&step.log), ["--only", "self"]);
+    assert_marker_cleaned(&step.log);
+}
+
+/// The argv the handed-off fake manul logged, in order.
+#[cfg(unix)]
+fn child_args(log: &str) -> Vec<&str> {
+    log.lines()
+        .filter_map(|line| line.strip_prefix("child arg <")?.strip_suffix('>'))
+        .collect()
+}
+
+/// Asserts the child received a private marker path and that it is gone.
+#[cfg(unix)]
+fn assert_marker_cleaned(log: &str) {
+    let marker = log
+        .lines()
+        .find_map(|line| line.strip_prefix("child marker="))
+        .unwrap_or_else(|| panic!("no marker in {log}"));
+    assert!(!marker.is_empty(), "{log}");
+    assert!(!std::path::Path::new(marker).exists(), "{marker}");
+    assert!(
+        !std::path::Path::new(marker).parent().unwrap().exists(),
+        "{marker}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn self_update_handoff_preserves_arguments_exactly() {
+    let step = run_self_step(
+        Some(&release_json("v999.10.0")),
+        &["--skip=brew-doctor", "-s", "macos,rust", "--", "self"],
+        false,
+    );
+    assert!(step.output.status.success());
+    assert_eq!(
+        child_args(&step.log),
+        [
+            "--only",
+            "self",
+            "--skip=brew-doctor",
+            "-s",
+            "macos,rust",
+            "--",
+            "self"
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn self_update_propagates_child_failures_after_startup_without_rollback() {
+    let step = run_self_step_env(
+        Some(&release_json("v999.10.0")),
+        &[],
+        &[("FAKE_CHILD_EXIT", "7")],
+    );
+    let stderr = String::from_utf8_lossy(&step.output.stderr);
+    assert_eq!(step.output.status.code(), Some(7), "{stderr}");
+    assert!(!stderr.contains("restoring"), "{stderr}");
+    assert!(
+        step.installed.contains("VERSION=999.10.0"),
+        "{}",
+        step.installed
+    );
+    assert_eq!(step.backup, "original");
+    assert_marker_cleaned(&step.log);
+}
+
+#[cfg(unix)]
+#[test]
+fn self_update_rolls_back_and_runs_previous_version_once_on_startup_failure() {
+    for code in ["3", "0"] {
+        let step = run_self_step_env(
+            Some(&release_json("v999.10.0")),
+            &[],
+            &[
+                ("FAKE_CHILD_EXIT", code),
+                ("FAKE_CHILD_IGNORES_MARKER", "1"),
+            ],
+        );
+        let stdout = String::from_utf8_lossy(&step.output.stdout);
+        let stderr = String::from_utf8_lossy(&step.output.stderr);
+        assert!(!step.output.status.success(), "{stdout}\n{stderr}");
+        assert!(stderr.contains("updated manul failed to start"), "{stderr}");
+        assert!(
+            stderr.contains("restoring the previous version"),
+            "{stderr}"
+        );
+        assert!(stdout.contains("restored previous version"), "{stdout}");
+        // The restored binary ran once, under the guard: it resumed after
+        // `self` (no second release query or build) and printed its summary.
+        assert!(stdout.contains("no steps ran"), "{stdout}");
+        assert_eq!(step.log.matches("curl ").count(), 1, "{}", step.log);
+        assert_eq!(step.log.matches("cargo ").count(), 1, "{}", step.log);
+        assert_eq!(step.log.matches("child guard=").count(), 1, "{}", step.log);
+        assert_eq!(step.installed, "unchanged");
+        assert_eq!(step.backup, "original");
+        assert_eq!(step.entries, ["manul", "manul.bak"]);
+        assert_marker_cleaned(&step.log);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn self_update_guard_skips_self_and_marks_successful_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("started");
+    let marker_str = marker.to_str().unwrap();
+    let step = run_self_step_env(
+        Some(&release_json("v999.10.0")),
+        &[],
+        &[
+            ("MANUL_SELF_UPDATE_GUARD", "1"),
+            ("MANUL_SELF_UPDATE_MARKER", marker_str),
+        ],
+    );
+    assert!(step.output.status.success());
+    assert!(step.log.is_empty(), "{}", step.log);
+    assert_eq!(step.installed, "unchanged");
+    assert!(marker.exists());
+    // Invalid arguments are a startup failure: no marker is written.
+    fs::remove_file(&marker).unwrap();
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", dir.path())
+        .env("MANUL_SELF_UPDATE_MARKER", &marker)
+        .arg("--bogus")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(!marker.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn self_update_rejects_unverified_build_without_touching_install() {
+    let step = run_self_step(Some(&release_json("v999.10.0")), &[], true);
+    let stdout = String::from_utf8_lossy(&step.output.stdout);
+    assert!(!step.output.status.success(), "{stdout}");
+    assert!(stdout.contains("install failed"), "{stdout}");
+    assert_eq!(step.installed, "unchanged");
+    assert_eq!(step.backup, "none");
+    assert_eq!(step.entries, ["manul"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn self_update_fails_without_touching_install_on_bad_release_metadata() {
+    let draft = r#"{"tag_name":"v999.0.0","draft":true,"prerelease":false}"#;
+    let prerelease = r#"{"tag_name":"v999.0.0","draft":false,"prerelease":true}"#;
+    let malformed = release_json("v999.0.0-rc.1");
+    for release in [
+        None,
+        Some(draft),
+        Some(prerelease),
+        Some(malformed.as_str()),
+        Some("not json"),
+    ] {
+        let SelfStep {
+            output,
+            log,
+            installed,
+            ..
+        } = run_self_step(release, &[], false);
+        assert!(!output.status.success(), "{release:?}");
+        assert!(!log.contains("cargo"), "{log}");
+        assert_eq!(installed, "unchanged");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn self_update_dry_run_does_not_query_releases() {
+    let SelfStep {
+        output,
+        log,
+        installed,
+        backup,
+        entries,
+    } = run_self_step(Some(&release_json("v999.0.0")), &["--dry-run"], false);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(stdout.contains("--tag <latest-release-tag>"), "{stdout}");
+    assert!(log.is_empty(), "{log}");
+    assert!(!stdout.contains("restarting"), "{stdout}");
+    assert_eq!(installed, "unchanged");
+    assert_eq!(backup, "none");
+    assert_eq!(entries, ["manul"]);
+}

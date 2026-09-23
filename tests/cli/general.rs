@@ -1,0 +1,511 @@
+use super::*;
+
+#[test]
+fn reports_cargo_package_version() {
+    let output = manul().arg("--version").output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        format!("manul {}", env!("CARGO_PKG_VERSION"))
+    );
+}
+
+#[test]
+fn lists_split_brew_steps() {
+    let output = manul().arg("--list").output().unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for id in [
+        "brew-install",
+        "brew-update",
+        "brew-upgrade",
+        "brew-casks",
+        "brew-mas",
+        "brew-vscode",
+        "brew-whalebrew",
+        "brew-cleanup",
+        "brew-doctor",
+    ] {
+        assert!(stdout.contains(id), "missing {id}");
+    }
+}
+
+#[test]
+fn lists_opt_in_mole_steps() {
+    let config = tempfile::tempdir().unwrap();
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", config.path())
+        .arg("--list")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for id in ["mo-purge", "mo-installer"] {
+        assert!(stdout.contains(id), "missing {id}");
+        let line = stdout.lines().find(|line| line.starts_with(id)).unwrap();
+        assert!(
+            line.contains("(skipped by config)"),
+            "{id} should be opt-in"
+        );
+    }
+}
+
+#[test]
+fn lists_cleanmymac_steps_with_safe_defaults() {
+    let config = tempfile::tempdir().unwrap();
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", config.path())
+        .arg("--list")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+
+    for id in ["cleanmymac-clean", "cleanmymac-optimize"] {
+        let line = stdout.lines().find(|line| line.starts_with(id)).unwrap();
+        assert!(
+            !line.contains("(skipped by config)"),
+            "{id} should run by default"
+        );
+    }
+
+    let purge = stdout
+        .lines()
+        .find(|line| line.starts_with("cleanmymac-purge"))
+        .unwrap();
+    assert!(
+        purge.contains("(skipped by config)"),
+        "cleanmymac-purge should be opt-in"
+    );
+}
+
+#[test]
+fn uses_recommended_steps_with_no_config_or_without_steps() {
+    let no_config = tempfile::tempdir().unwrap();
+    let without_steps = tempfile::tempdir().unwrap();
+    std::fs::write(
+        without_steps.path().join("config.toml"),
+        "enabled_groups = []\n",
+    )
+    .unwrap();
+
+    let outputs = [no_config.path(), without_steps.path()].map(|config_dir| {
+        manul()
+            .env("MANUL_CONFIG_DIR", config_dir)
+            .arg("--list")
+            .output()
+            .unwrap()
+    });
+    for output in &outputs {
+        assert!(output.status.success());
+    }
+    assert_eq!(outputs[0].stdout, outputs[1].stdout);
+
+    let stdout = String::from_utf8_lossy(&outputs[0].stdout);
+    let lines = stdout.lines().collect::<Vec<_>>();
+    assert!(lines.first().unwrap().starts_with("self"));
+    let macos = lines
+        .iter()
+        .position(|line| line.starts_with("macos"))
+        .unwrap();
+    let brew_cleanup = lines
+        .iter()
+        .position(|line| line.starts_with("brew-cleanup"))
+        .unwrap();
+    assert!(macos < brew_cleanup);
+    assert!(lines[brew_cleanup].contains("(skipped by config)"));
+}
+
+#[cfg(unix)]
+#[test]
+fn runs_explicit_mole_maintenance_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let log = dir.path().join("commands.log");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(
+        &bin.join("mo"),
+        "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("PATH", &bin)
+        .args(["--only", "mo-purge,mo-installer"])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read_to_string(log).unwrap(), "purge\ninstaller\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn runs_explicit_cleanmymac_maintenance_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let log = dir.path().join("commands.log");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(
+        &bin.join("cleanmymac"),
+        "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("PATH", &bin)
+        .args([
+            "--only",
+            "cleanmymac-clean,cleanmymac-purge,cleanmymac-optimize",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read_to_string(log).unwrap(), "clean\noptimize\npurge\n");
+}
+
+#[test]
+fn rejects_unknown_steps() {
+    let output = manul()
+        .arg("--only")
+        .arg("does-not-exist")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unknown step id"));
+}
+
+#[test]
+fn lists_steps_in_configured_order_and_enablement() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path()).unwrap();
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "steps = [\n  { id = \"pipx\", enabled = true },\n  { id = \"rust\", enabled = false },\n]\n",
+    )
+    .unwrap();
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", dir.path())
+        .arg("--list")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut lines = stdout.lines();
+    assert!(lines.next().unwrap().starts_with("pipx"));
+    let rust = lines.next().unwrap();
+    assert!(rust.starts_with("rust"));
+    assert!(rust.contains("(skipped by config)"));
+    assert!(
+        stdout
+            .lines()
+            .find(|line| line.starts_with("mo-purge"))
+            .unwrap()
+            .contains("(skipped by config)")
+    );
+}
+
+#[test]
+fn accepts_the_recommended_example_config() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("config.toml"),
+        include_str!("../../config.example.toml"),
+    )
+    .unwrap();
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", dir.path())
+        .arg("--list")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.lines().next().unwrap().starts_with("self"));
+    assert!(
+        stdout
+            .lines()
+            .find(|line| line.starts_with("cleanup"))
+            .unwrap()
+            .contains("(skipped by config)")
+    );
+}
+
+#[test]
+fn rejects_unknown_or_duplicate_configured_steps() {
+    for steps in [
+        "steps = [{ id = \"does-not-exist\", enabled = true }]\n",
+        "steps = [{ id = \"rust\", enabled = true }, { id = \"rust\", enabled = false }]\n",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), steps).unwrap();
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", dir.path())
+            .arg("--list")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("step id"));
+    }
+}
+
+/// Two ways a user config can be broken: unparsable TOML, and valid TOML
+/// with a key manul doesn't recognize. Regression coverage for issue #118:
+/// recovery commands must keep working against either.
+const INVALID_CONFIGS: [&str; 2] = ["this is not valid toml [[[", "wat = [1, 2, 3]\n"];
+
+#[test]
+fn version_ignores_invalid_user_config() {
+    for invalid in INVALID_CONFIGS {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), invalid).unwrap();
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", dir.path())
+            .arg("--version")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            format!("manul {}", env!("CARGO_PKG_VERSION"))
+        );
+    }
+}
+
+#[test]
+fn help_ignores_invalid_user_config_but_warns() {
+    for invalid in INVALID_CONFIGS {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), invalid).unwrap();
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", dir.path())
+            .arg("--help")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("Usage: manul"));
+        assert!(stdout.contains("Available steps:"));
+        assert!(stdout.lines().any(|line| line.starts_with("self")));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("warning:"),
+            "expected a non-fatal warning about the broken config: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn config_path_ignores_invalid_user_config() {
+    for invalid in INVALID_CONFIGS {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), invalid).unwrap();
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", dir.path())
+            .args(["config", "--path"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            dir.path().join("config.toml").to_string_lossy()
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn config_editor_opens_despite_invalid_user_config() {
+    for invalid in INVALID_CONFIGS {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        let config = dir.path().join("config");
+        let marker = dir.path().join("editor-ran");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&config).unwrap();
+        fs::write(config.join("config.toml"), invalid).unwrap();
+        make_executable(
+            &bin.join("fake-editor"),
+            "#!/bin/sh\ntouch \"$MANUL_TEST_MARKER\"\n",
+        );
+
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("EDITOR", bin.join("fake-editor"))
+            .env("MANUL_TEST_MARKER", &marker)
+            .args(["config"])
+            .output()
+            .unwrap();
+
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(marker.exists(), "editor was never invoked");
+        // The broken file is opened as-is, not overwritten with the template.
+        assert_eq!(
+            fs::read_to_string(config.join("config.toml")).unwrap(),
+            invalid
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("warning:"),
+            "expected a non-fatal warning about the broken config: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn prints_config_path_without_creating_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", dir.path())
+        .args(["config", "--path"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        dir.path().join("config.toml").to_string_lossy()
+    );
+    assert!(!dir.path().join("config.toml").exists());
+}
+
+#[test]
+fn legacy_brew_alias_selects_four_steps_but_not_doctor() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", dir.path())
+        .env("PATH", "")
+        .args(["--dry-run", "--only", "brew"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for title in [
+        "Homebrew: refresh metadata",
+        "Homebrew: upgrade formulae",
+        "Homebrew: upgrade casks",
+        "Homebrew: remove all cached downloads",
+    ] {
+        assert!(stdout.contains(title), "missing {title}");
+    }
+    assert!(!stdout.contains("diagnostic checks"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("deprecated"));
+}
+
+#[test]
+fn dry_run_does_not_auto_register_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    std::fs::write(project.join(".manul.conf"), "SKILL_GROUPS=()\n").unwrap();
+    let config = dir.path().join("config");
+    let output = manul()
+        .current_dir(&project)
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("PATH", "")
+        .args(["--dry-run", "--only", "rust"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(!config.join("projects").exists());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("would register project"));
+}
+
+#[test]
+fn refuses_to_run_without_a_trustworthy_home_directory() {
+    // Regression test for the bug where an unresolvable $HOME silently fell
+    // back to `/`, and cleanup then joined cache paths onto that root value
+    // (see `env -u HOME manul --dry-run --only cleanup` in the issue).
+    let output = manul()
+        .env_remove("HOME")
+        .env_remove("MANUL_CONFIG_DIR")
+        .args(["--dry-run", "--only", "cleanup"])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("HOME"), "stderr: {stderr}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains("rm -rf"),
+        "no destructive command should ever be printed: {stdout}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cleanup_step_skips_cleanly_and_never_invokes_rm_when_home_is_unresolvable() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let log = dir.path().join("commands.log");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(
+        &bin.join("rm"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+
+    // MANUL_CONFIG_DIR bypasses the user-scoped-configuration refusal so we
+    // can exercise the cleanup step's own home-directory guard directly.
+    let output = manul()
+        .env_remove("HOME")
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("PATH", &bin)
+        .args(["--only", "cleanup"])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains("rm -rf"),
+        "no destructive command should ever be printed: {stdout}"
+    );
+    assert!(
+        stdout.contains("developer cache cleanup"),
+        "expected a clean skip of the home-scoped cleanup portion: {stdout}"
+    );
+    assert!(!log.exists(), "rm must never be invoked: {stdout}");
+}

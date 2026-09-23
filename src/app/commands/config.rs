@@ -1,0 +1,120 @@
+use crate::config::{Config, USER_CONFIG_TEMPLATE};
+use std::path::Path;
+use std::process::Command;
+use std::{env, fs};
+
+/// Prints a non-fatal warning when the user's config.toml fails strict
+/// validation, without letting that failure block the caller (`--help`,
+/// which must render from embedded defaults regardless of user config
+/// validity — see `run`).
+pub(crate) fn warn_on_invalid_user_config() {
+    if let Err(e) = Config::load() {
+        eprintln!("warning: {e}");
+    }
+}
+
+/// Handles the `config` subcommand: `manul config --path` prints the config
+/// file path, and `manul config` opens it in an editor (creating it from the
+/// template first if missing). Both resolve the config directory directly
+/// (via `resolve_config_dir`) instead of going through `Config::load`'s
+/// strict validation, and `manul config` only warns — never fails — when an
+/// existing file has invalid TOML or an unknown key, so a broken config
+/// remains editable.
+pub(crate) fn config_command(args: &[String]) -> Result<i32, String> {
+    let config_dir = Config::resolve_config_dir()?;
+    let path = config_dir.join("config.toml");
+    if args == ["--path"] {
+        println!("{}", path.display());
+        return Ok(0);
+    }
+    if !path.is_file() {
+        fs::create_dir_all(&config_dir).map_err(|e| e.to_string())?;
+        fs::write(&path, USER_CONFIG_TEMPLATE).map_err(|e| e.to_string())?;
+        println!("created: {}", path.display());
+    } else if let Err(e) = Config::default().apply_file(&path) {
+        eprintln!("warning: {e}");
+        eprintln!(
+            "warning: opening it anyway — fix the error above, or delete the file to regenerate the template"
+        );
+    }
+    let editor = resolve_editor(env::var("VISUAL").ok(), env::var("EDITOR").ok());
+    let argv = editor_argv(&editor, &path);
+    let (program, rest) = argv.split_first().ok_or("error: empty editor command")?;
+    Ok(Command::new(program)
+        .args(rest)
+        .status()
+        .map_err(|e| e.to_string())?
+        .code()
+        .unwrap_or(1))
+}
+
+/// Picks the editor command to use: `VISUAL`, then `EDITOR`, then `vi`.
+fn resolve_editor(visual: Option<String>, editor: Option<String>) -> String {
+    visual.or(editor).unwrap_or_else(|| "vi".to_owned())
+}
+
+/// Builds the argv vector to invoke the configured editor on `path`, without
+/// shell evaluation of the `VISUAL`/`EDITOR` value.
+///
+/// The editor string is split on whitespace only, so quoted arguments with
+/// embedded spaces (e.g. `EDITOR="my editor" --wait`) are not supported; this
+/// mirrors the limitation noted in the originating issue.
+fn editor_argv(editor: &str, path: &Path) -> Vec<String> {
+    let mut argv: Vec<String> = editor.split_whitespace().map(str::to_owned).collect();
+    if argv.is_empty() {
+        argv.push("vi".to_owned());
+    }
+    argv.push(path.display().to_string());
+    argv
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editor_argv_splits_command_with_args() {
+        let path = Path::new("/home/user/.config/manul/config.toml");
+        let argv = editor_argv("code --wait", path);
+        assert_eq!(
+            argv,
+            vec![
+                "code".to_string(),
+                "--wait".to_string(),
+                path.display().to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn editor_argv_handles_single_token_editor() {
+        let path = Path::new("/tmp/config.toml");
+        let argv = editor_argv("vim", path);
+        assert_eq!(argv, vec!["vim".to_string(), path.display().to_string()]);
+    }
+
+    #[test]
+    fn editor_argv_falls_back_to_vi_for_blank_editor() {
+        let path = Path::new("/tmp/config.toml");
+        let argv = editor_argv("   ", path);
+        assert_eq!(argv, vec!["vi".to_string(), path.display().to_string()]);
+    }
+
+    #[test]
+    fn resolve_editor_prefers_visual_over_editor() {
+        let editor = resolve_editor(Some("code --wait".to_string()), Some("vim".to_string()));
+        assert_eq!(editor, "code --wait");
+    }
+
+    #[test]
+    fn resolve_editor_falls_back_to_editor_when_visual_unset() {
+        let editor = resolve_editor(None, Some("code --wait".to_string()));
+        assert_eq!(editor, "code --wait");
+    }
+
+    #[test]
+    fn resolve_editor_falls_back_to_vi_when_neither_set() {
+        let editor = resolve_editor(None, None);
+        assert_eq!(editor, "vi");
+    }
+}

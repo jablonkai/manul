@@ -1,0 +1,620 @@
+use crate::app::App;
+use crate::app::download::fetch_text;
+use crate::runner::have;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::{env, fs};
+
+/// Private handoff contract after a self-update (not user settings): the
+/// guard makes a process resume after the `self` step without updating again,
+/// and the marker path is created by the new binary once its startup
+/// (config loading and argument validation) has succeeded.
+pub(crate) const SELF_UPDATE_GUARD_ENV: &str = "MANUL_SELF_UPDATE_GUARD";
+
+pub(crate) const SELF_UPDATE_MARKER_ENV: &str = "MANUL_SELF_UPDATE_MARKER";
+
+/// A stable `MAJOR.MINOR.PATCH` version, ordered numerically per component.
+type StableVersion = (u64, u64, u64);
+
+/// Parses a plain `MAJOR.MINOR.PATCH` version (no prefix, pre-release or
+/// build suffix). Components are decimal digits without leading zeros, as in
+/// SemVer, so `0.10.0` sorts after `0.9.0`.
+fn parse_stable_version(text: &str) -> Option<StableVersion> {
+    let mut parts = text.split('.');
+    let mut next = || {
+        let part = parts.next()?;
+        let valid = !part.is_empty()
+            && part.bytes().all(|b| b.is_ascii_digit())
+            && (part == "0" || !part.starts_with('0'));
+        if valid { part.parse().ok() } else { None }
+    };
+    let version = (next()?, next()?, next()?);
+    parts.next().is_none().then_some(version)
+}
+
+/// Parses a release tag; only `vMAJOR.MINOR.PATCH` is accepted.
+fn parse_release_tag(tag: &str) -> Option<StableVersion> {
+    parse_stable_version(tag.strip_prefix('v')?)
+}
+
+/// The latest stable manul release, from GitHub's latest-release metadata.
+#[derive(Debug, PartialEq, Eq)]
+struct ManulRelease {
+    tag: String,
+    version: StableVersion,
+}
+
+/// Validates GitHub `releases/latest` metadata: drafts, prereleases and tags
+/// other than `vMAJOR.MINOR.PATCH` are rejected.
+fn select_manul_release(metadata: &str) -> Result<ManulRelease, String> {
+    let value: serde_json::Value = serde_json::from_str(metadata)
+        .map_err(|e| format!("invalid manul release metadata: {e}"))?;
+    let flag = |key: &str| value.get(key).and_then(serde_json::Value::as_bool);
+    if flag("draft") != Some(false) || flag("prerelease") != Some(false) {
+        return Err("latest manul release is not a published stable release".into());
+    }
+    let tag = value
+        .get("tag_name")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("manul release metadata has no tag_name")?;
+    let version = parse_release_tag(tag)
+        .ok_or_else(|| format!("manul release tag {tag:?} is not vMAJOR.MINOR.PATCH"))?;
+    Ok(ManulRelease {
+        tag: tag.to_owned(),
+        version,
+    })
+}
+
+/// Returns the release to install, or `None` when `installed` is already as
+/// new as (or newer than) the latest stable release.
+fn newer_manul_release(
+    installed: &str,
+    latest: ManulRelease,
+) -> Result<Option<ManulRelease>, String> {
+    let installed = parse_stable_version(installed)
+        .ok_or_else(|| format!("installed manul version {installed:?} is not MAJOR.MINOR.PATCH"))?;
+    Ok((latest.version > installed).then_some(latest))
+}
+
+/// The single rollback copy kept next to an installed executable.
+fn backup_path(destination: &Path) -> PathBuf {
+    let mut name = destination.as_os_str().to_owned();
+    name.push(".bak");
+    PathBuf::from(name)
+}
+
+/// Copies `source` into a temporary file in `dir`, preserving its
+/// permissions and syncing it to disk. The file is deleted when the returned
+/// path is dropped unless it is persisted.
+fn stage_copy(source: &Path, dir: &Path, prefix: &str) -> Result<tempfile::TempPath, String> {
+    let mut source_file = fs::File::open(source).map_err(|e| e.to_string())?;
+    let mut staged = tempfile::Builder::new()
+        .prefix(prefix)
+        .tempfile_in(dir)
+        .map_err(|e| e.to_string())?;
+    std::io::copy(&mut source_file, staged.as_file_mut()).map_err(|e| e.to_string())?;
+    staged
+        .as_file()
+        .set_permissions(
+            fs::metadata(source)
+                .map_err(|e| e.to_string())?
+                .permissions(),
+        )
+        .map_err(|e| e.to_string())?;
+    staged.as_file().sync_all().map_err(|e| e.to_string())?;
+    // Close the handle so the staged executable can be run for verification.
+    Ok(staged.into_temp_path())
+}
+
+/// Checks that a staged executable is a non-empty, executable manul binary
+/// reporting `expected_version`.
+fn verify_manul_binary(staged: &Path, expected_version: &str) -> Result<(), String> {
+    let metadata = fs::metadata(staged).map_err(|e| e.to_string())?;
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Err("replacement binary is empty or not a file".to_owned());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return Err("replacement binary is not executable".to_owned());
+        }
+    }
+    // A process forked concurrently while the staged file was still open for
+    // writing can briefly hold that descriptor, making exec fail with ETXTBSY.
+    let mut attempts = 0;
+    let output = loop {
+        match Command::new(staged)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 20 => {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            result => break result.map_err(|e| format!("replacement binary does not run: {e}"))?,
+        }
+    };
+    let reported = String::from_utf8_lossy(&output.stdout);
+    let reported = reported.trim();
+    if !output.status.success() || reported != format!("manul {expected_version}") {
+        return Err(format!(
+            "replacement binary reported {reported:?}, expected \"manul {expected_version}\""
+        ));
+    }
+    Ok(())
+}
+
+/// Transactionally replaces `destination` with `source`: the replacement is
+/// staged next to `destination`, verified, the current executable is copied to
+/// the single `<destination>.bak` rollback path, and the replacement is
+/// activated with an atomic rename. Temporary files are removed on every path
+/// and `destination` is left untouched on any failure.
+fn install_executable(
+    source: &Path,
+    destination: &Path,
+    verify: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let parent = destination
+        .parent()
+        .ok_or_else(|| format!("{} has no parent directory", destination.display()))?;
+    let staged = stage_copy(source, parent, ".manul-update-")?;
+    verify(&staged)?;
+    if destination.exists() {
+        let backup = stage_copy(destination, parent, ".manul-backup-")?;
+        backup
+            .persist(backup_path(destination))
+            .map_err(|e| format!("backup failed: {}", e.error))?;
+    }
+    staged
+        .persist(destination)
+        .map_err(|e| format!("activation failed: {}", e.error))?;
+    Ok(())
+}
+
+/// The final exit code once a handed-off process exited with `code`: failures
+/// recorded before the handoff still make the invocation fail.
+pub(crate) fn combine_exit_code(failed_before: bool, code: i32) -> i32 {
+    if failed_before && code == 0 { 1 } else { code }
+}
+
+/// What the parent does once the handed-off process exited.
+#[derive(Debug, PartialEq, Eq)]
+enum HandoffOutcome {
+    /// Startup succeeded: keep the new binary and exit with this code.
+    Propagate(i32),
+    /// The new binary failed before its startup marker: roll back.
+    Rollback,
+}
+
+fn handoff_outcome(started: bool, code: Option<i32>) -> HandoffOutcome {
+    if started {
+        // Killed by a signal after startup still counts as a failure.
+        HandoffOutcome::Propagate(code.unwrap_or(1))
+    } else {
+        HandoffOutcome::Rollback
+    }
+}
+
+/// Runs `command` to completion, retrying briefly while a freshly written
+/// executable is still busy (ETXTBSY) from a concurrently forked descriptor.
+fn status_retrying_busy(command: &mut Command) -> std::io::Result<std::process::ExitStatus> {
+    let mut attempts = 0;
+    loop {
+        match command.status() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 20 => {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Continues this invocation under the freshly installed binary with the same
+/// arguments. The child runs with the private guard (it resumes after the
+/// `self` step and never updates again) and a private startup-marker path. If
+/// it exits without creating the marker, `<install>.bak` is restored and the
+/// previous version is run once with the same guard. Returns the exit code to
+/// propagate; the marker directory is removed on every path.
+pub(crate) fn hand_off_after_self_update(install: &Path, args: &[String]) -> i32 {
+    let marker_dir = match tempfile::tempdir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!(
+                "error: manul was updated but could not restart ({e}); rerun manul to continue"
+            );
+            return 1;
+        }
+    };
+    let marker = marker_dir.path().join("started");
+    println!(
+        "\nmanul: restarting the updated binary to continue this run: {}",
+        install.display()
+    );
+    let status = status_retrying_busy(
+        Command::new(install)
+            .args(args)
+            .env(SELF_UPDATE_GUARD_ENV, "1")
+            .env(SELF_UPDATE_MARKER_ENV, &marker),
+    );
+    let started = marker.exists();
+    let code = status.as_ref().ok().and_then(|status| status.code());
+    let detail = match &status {
+        Ok(status) => status.to_string(),
+        Err(e) => e.to_string(),
+    };
+    drop(marker_dir);
+    match handoff_outcome(started, code) {
+        HandoffOutcome::Propagate(code) => code,
+        HandoffOutcome::Rollback => {
+            let backup = backup_path(install);
+            eprintln!(
+                "error: updated manul failed to start ({detail}); restoring the previous version from {}",
+                backup.display()
+            );
+            if let Err(e) = restore_backup(install) {
+                eprintln!("error: rollback failed: {e}");
+                return 1;
+            }
+            println!("manul: continuing this run with the restored previous version");
+            match status_retrying_busy(
+                Command::new(install)
+                    .args(args)
+                    .env(SELF_UPDATE_GUARD_ENV, "1")
+                    .env_remove(SELF_UPDATE_MARKER_ENV),
+            ) {
+                // The self-update itself failed, so even a clean run of the
+                // restored version exits non-zero.
+                Ok(status) => status.code().filter(|&code| code != 0).unwrap_or(1),
+                Err(e) => {
+                    eprintln!("error: could not run the restored manul: {e}");
+                    1
+                }
+            }
+        }
+    }
+}
+
+/// Atomically restores `<install>.bak` over `install`, keeping the backup.
+fn restore_backup(install: &Path) -> Result<(), String> {
+    let parent = install
+        .parent()
+        .ok_or_else(|| format!("{} has no parent directory", install.display()))?;
+    stage_copy(&backup_path(install), parent, ".manul-rollback-")?
+        .persist(install)
+        .map_err(|e| e.error.to_string())
+}
+
+impl App {
+    pub(crate) fn self_update(&mut self) {
+        let current = env::current_exe().unwrap_or_default();
+        if current != self.config.manul_install_path {
+            self.runner.skip(
+                "manul self-update",
+                format!(
+                    "running {}, not installed {}",
+                    current.display(),
+                    self.config.manul_install_path.display()
+                ),
+            );
+            return;
+        }
+        if !have("cargo") {
+            self.runner.skip("manul self-update", "cargo not installed");
+            return;
+        }
+        let temp = match tempfile::tempdir() {
+            Ok(t) => t,
+            Err(e) => {
+                self.runner.fail("manul self-update", e.to_string());
+                return;
+            }
+        };
+        // Compare with the latest stable GitHub Release before building
+        // anything. A dry run never touches the network, so it only shows the
+        // build command for the (unresolved) latest release tag.
+        let tag = if self.runner.dry_run {
+            "<latest-release-tag>".to_owned()
+        } else {
+            let api = format!(
+                "https://api.github.com/repos/{}/releases/latest",
+                self.config.manul_repo
+            );
+            let installed = env!("CARGO_PKG_VERSION");
+            let newer = fetch_text(
+                &api,
+                "manul release metadata",
+                &["Accept: application/vnd.github+json"],
+            )
+            .and_then(|metadata| select_manul_release(&metadata))
+            .and_then(|latest| {
+                let tag = latest.tag.clone();
+                newer_manul_release(installed, latest).map(|newer| (tag, newer))
+            });
+            match newer {
+                Ok((_, Some(release))) => {
+                    println!("manul {installed} → {}", release.tag);
+                    release.tag
+                }
+                Ok((latest, None)) => {
+                    self.runner.skip(
+                        "manul self-update",
+                        format!("up to date ({installed}; latest release {latest})"),
+                    );
+                    return;
+                }
+                Err(e) => {
+                    self.runner.fail("manul self-update", e);
+                    return;
+                }
+            }
+        };
+        let url = format!("https://github.com/{}.git", self.config.manul_repo);
+        if self.runner.command(
+            format!("build manul {tag}"),
+            "cargo",
+            [
+                "install",
+                "--git",
+                &url,
+                "--tag",
+                &tag,
+                "--root",
+                temp.path().to_str().unwrap(),
+                "--force",
+            ],
+        ) && !self.runner.dry_run
+        {
+            let built = temp.path().join("bin/manul");
+            let expected = tag.strip_prefix('v').unwrap_or(&tag).to_owned();
+            match install_executable(&built, &self.config.manul_install_path, |staged| {
+                verify_manul_binary(staged, &expected)
+            }) {
+                Ok(()) => self.self_updated = true,
+                Err(e) => self
+                    .runner
+                    .fail("manul self-update", format!("install failed: {e}")),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[cfg(unix)]
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    #[test]
+    fn release_tags_accept_only_stable_semver() {
+        assert_eq!(parse_release_tag("v1.2.3"), Some((1, 2, 3)));
+        assert_eq!(parse_release_tag("v0.10.120"), Some((0, 10, 120)));
+        for tag in [
+            "1.2.3",
+            "V1.2.3",
+            "v1.2",
+            "v1.2.3.4",
+            "v1.2.3-rc.1",
+            "v1.2.3+build",
+            "v01.2.3",
+            "v1..3",
+            "v1.2.x",
+            "v+1.2.3",
+            "v1.2.3 ",
+            "",
+        ] {
+            assert_eq!(parse_release_tag(tag), None, "{tag:?}");
+        }
+        assert!(parse_stable_version(env!("CARGO_PKG_VERSION")).is_some());
+    }
+
+    #[test]
+    fn stable_versions_compare_numerically() {
+        let v = |s| parse_stable_version(s).unwrap();
+        assert!(v("0.10.0") > v("0.9.9"));
+        assert!(v("0.3.10") > v("0.3.9"));
+        assert!(v("10.0.0") > v("9.99.99"));
+        assert!(v("1.0.0") == v("1.0.0"));
+    }
+
+    fn manul_release(tag: &str) -> ManulRelease {
+        ManulRelease {
+            tag: tag.into(),
+            version: parse_release_tag(tag).unwrap(),
+        }
+    }
+
+    #[test]
+    fn newer_release_is_selected_only_when_strictly_newer() {
+        let newer = |installed, tag| newer_manul_release(installed, manul_release(tag)).unwrap();
+        assert_eq!(newer("0.3.9", "v0.3.10"), Some(manul_release("v0.3.10")));
+        assert_eq!(newer("0.3.9", "v0.3.9"), None);
+        assert_eq!(newer("0.10.0", "v0.9.0"), None);
+        assert!(newer_manul_release("0.3.9-dev", manul_release("v1.0.0")).is_err());
+    }
+
+    #[test]
+    fn manul_release_metadata_is_validated() {
+        let meta = |tag: &str, draft: bool, pre: bool| {
+            format!(r#"{{"tag_name":"{tag}","draft":{draft},"prerelease":{pre},"assets":[]}}"#)
+        };
+        assert_eq!(
+            select_manul_release(&meta("v1.20.3", false, false)).unwrap(),
+            manul_release("v1.20.3")
+        );
+        assert!(select_manul_release(&meta("v1.2.3", true, false)).is_err());
+        assert!(select_manul_release(&meta("v1.2.3", false, true)).is_err());
+        assert!(select_manul_release(&meta("v1.2.3-rc.1", false, false)).is_err());
+        assert!(select_manul_release(&meta("latest", false, false)).is_err());
+        for bad in [
+            "",
+            "not json",
+            "[]",
+            r#"{"message":"Not Found"}"#,
+            r#"{"tag_name":"v1.2.3"}"#,
+            r#"{"tag_name":1,"draft":false,"prerelease":false}"#,
+        ] {
+            assert!(select_manul_release(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    fn write_script(path: &Path, body: &str) {
+        fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn dir_entries(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn executable_replacement_uses_a_new_inode_and_preserves_permissions() {
+        let src = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let source = src.path().join("manul");
+        let destination = dir.path().join("manul");
+        write_script(&source, "echo 'manul 9.9.9'");
+        write_script(&destination, "echo 'manul 1.0.0'");
+        let old = fs::read(&destination).unwrap();
+        let old_inode = fs::metadata(&destination).unwrap().ino();
+
+        install_executable(&source, &destination, |p| verify_manul_binary(p, "9.9.9")).unwrap();
+
+        let metadata = fs::metadata(&destination).unwrap();
+        assert_eq!(fs::read(&destination).unwrap(), fs::read(&source).unwrap());
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o755);
+        assert_ne!(metadata.ino(), old_inode);
+        assert_eq!(fs::read(backup_path(&destination)).unwrap(), old);
+        assert_eq!(dir_entries(dir.path()), ["manul", "manul.bak"]);
+    }
+
+    #[test]
+    fn handoff_rolls_back_only_without_the_startup_marker() {
+        assert_eq!(handoff_outcome(false, Some(0)), HandoffOutcome::Rollback);
+        assert_eq!(handoff_outcome(false, Some(2)), HandoffOutcome::Rollback);
+        assert_eq!(handoff_outcome(false, None), HandoffOutcome::Rollback);
+        assert_eq!(handoff_outcome(true, Some(0)), HandoffOutcome::Propagate(0));
+        assert_eq!(handoff_outcome(true, Some(7)), HandoffOutcome::Propagate(7));
+        assert_eq!(handoff_outcome(true, None), HandoffOutcome::Propagate(1));
+        assert_eq!(combine_exit_code(false, 0), 0);
+        assert_eq!(combine_exit_code(true, 0), 1);
+        assert_eq!(combine_exit_code(true, 7), 7);
+        assert_eq!(combine_exit_code(false, 7), 7);
+    }
+
+    #[test]
+    fn restoring_the_backup_replaces_the_install_and_keeps_the_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let install = dir.path().join("manul");
+        fs::write(&install, "new").unwrap();
+        assert!(restore_backup(&install).is_err());
+        assert_eq!(fs::read_to_string(&install).unwrap(), "new");
+        fs::write(backup_path(&install), "old").unwrap();
+        restore_backup(&install).unwrap();
+        assert_eq!(fs::read_to_string(&install).unwrap(), "old");
+        assert_eq!(fs::read_to_string(backup_path(&install)).unwrap(), "old");
+        assert_eq!(dir_entries(dir.path()), ["manul", "manul.bak"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn executable_replacement_keeps_exactly_one_backup_of_the_previous_version() {
+        let src = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("manul");
+        write_script(&destination, "echo 'manul 1.0.0'");
+        for version in ["1.0.1", "1.0.2"] {
+            let source = src.path().join(version);
+            write_script(&source, &format!("echo 'manul {version}'"));
+            install_executable(&source, &destination, |p| verify_manul_binary(p, version)).unwrap();
+        }
+        assert!(
+            String::from_utf8(fs::read(&destination).unwrap())
+                .unwrap()
+                .contains("manul 1.0.2")
+        );
+        assert!(
+            String::from_utf8(fs::read(backup_path(&destination)).unwrap())
+                .unwrap()
+                .contains("manul 1.0.1")
+        );
+        assert_eq!(dir_entries(dir.path()), ["manul", "manul.bak"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_verification_leaves_the_installed_executable_and_backup_untouched() {
+        let src = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("manul");
+        write_script(&destination, "echo 'manul 1.0.0'");
+        fs::write(backup_path(&destination), b"previous backup").unwrap();
+        let old = fs::read(&destination).unwrap();
+        let old_inode = fs::metadata(&destination).unwrap().ino();
+        let cases: [(&str, &[u8], u32); 5] = [
+            ("empty", b"", 0o755),
+            ("not-executable", b"#!/bin/sh\necho 'manul 2.0.0'\n", 0o644),
+            ("failing", b"#!/bin/sh\nexit 1\n", 0o755),
+            ("wrong-version", b"#!/bin/sh\necho 'manul 1.9.9'\n", 0o755),
+            ("not-manul", b"#!/bin/sh\necho 'other 2.0.0'\n", 0o755),
+        ];
+        for (name, body, mode) in cases {
+            let source = src.path().join(name);
+            fs::write(&source, body).unwrap();
+            fs::set_permissions(&source, fs::Permissions::from_mode(mode)).unwrap();
+            let result =
+                install_executable(&source, &destination, |p| verify_manul_binary(p, "2.0.0"));
+            assert!(result.is_err(), "{name} was installed");
+            assert_eq!(fs::read(&destination).unwrap(), old, "{name}");
+            assert_eq!(fs::metadata(&destination).unwrap().ino(), old_inode);
+            assert_eq!(
+                fs::read(backup_path(&destination)).unwrap(),
+                b"previous backup"
+            );
+            assert_eq!(dir_entries(dir.path()), ["manul", "manul.bak"], "{name}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_staging_leaves_the_installed_executable_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("manul");
+        write_script(&destination, "echo 'manul 1.0.0'");
+        let old = fs::read(&destination).unwrap();
+        let missing = dir.path().join("missing");
+        assert!(install_executable(&missing, &destination, |_| Ok(())).is_err());
+        assert_eq!(fs::read(&destination).unwrap(), old);
+        assert_eq!(dir_entries(dir.path()), ["manul"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_backup_or_activation_cleans_temporary_files_and_keeps_the_install() {
+        let src = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        // A directory at the install path cannot be replaced by a rename.
+        let destination = dir.path().join("manul");
+        fs::create_dir(&destination).unwrap();
+        fs::write(destination.join("keep"), b"x").unwrap();
+        let source = src.path().join("manul");
+        write_script(&source, "echo 'manul 2.0.0'");
+        assert!(install_executable(&source, &destination, |_| Ok(())).is_err());
+        assert!(destination.join("keep").exists());
+        assert!(
+            dir_entries(dir.path())
+                .iter()
+                .all(|n| !n.starts_with(".manul-"))
+        );
+    }
+}

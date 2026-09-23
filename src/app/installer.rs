@@ -1,0 +1,725 @@
+use crate::app::App;
+use crate::app::download::{fetch_text, is_sha256_hex, verify_sha};
+use crate::app::steps::flutter::{FlutterRelease, flutter_platform, select_flutter_release};
+use std::ffi::OsString;
+use std::path::Path;
+use std::{env, fs};
+
+impl App {
+    pub(crate) fn install_script(&mut self, pin_label: &str, label: &str, url: &str) {
+        self.install_script_args(pin_label, label, url, &[]);
+    }
+    pub(crate) fn install_script_args(
+        &mut self,
+        pin_label: &str,
+        label: &str,
+        url: &str,
+        script_args: &[&str],
+    ) {
+        let temp = match tempfile::NamedTempFile::new() {
+            Ok(file) => file,
+            Err(e) => {
+                self.runner.fail(format!("install {label}"), e.to_string());
+                return;
+            }
+        };
+        let path = temp.path().to_owned();
+        if !self.runner.command(
+            format!("download {label} installer"),
+            "curl",
+            ["-fsSL", url, "-o", path.to_str().unwrap_or_default()],
+        ) || self.runner.dry_run
+        {
+            return;
+        }
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                self.runner.fail(format!("install {label}"), e.to_string());
+                return;
+            }
+        };
+        if let Err(e) = verify_sha(pin_label, &bytes, &self.config.pin_sha256) {
+            self.runner.fail(format!("install {label}"), e);
+            return;
+        }
+        if self.runner.command(
+            format!("validate {label} installer"),
+            "bash",
+            ["-n", path.to_str().unwrap_or_default()],
+        ) {
+            let mut args = vec![path.to_string_lossy().into_owned()];
+            args.extend(script_args.iter().map(|s| (*s).to_owned()));
+            self.runner
+                .command(format!("install {label}"), "bash", args);
+        }
+    }
+    pub(crate) fn install_flutter(&mut self) {
+        self.install_flutter_for(env::consts::OS);
+    }
+    /// Does the real work of [`Self::install_flutter`], taking the target OS
+    /// as a parameter instead of reading `env::consts::OS` directly so tests
+    /// can drive the unsupported-platform gate without needing to compile for
+    /// (or run on) an actually-unsupported OS.
+    fn install_flutter_for(&mut self, os: &str) {
+        const LABEL: &str = "install Flutter SDK";
+        let platform = match flutter_platform(os) {
+            Ok(platform) => platform,
+            Err(e) => {
+                self.runner.fail(LABEL, e);
+                return;
+            }
+        };
+        let parent = self
+            .config
+            .flutter_dir
+            .parent()
+            .unwrap_or_else(|| Path::new("."));
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "x64"
+        };
+        let pin = self
+            .config
+            .pin_sha256
+            .iter()
+            .find_map(|p| {
+                p.split_once('|')
+                    .filter(|(l, _)| *l == "flutter")
+                    .map(|(_, h)| h)
+            })
+            .unwrap_or("");
+        if !pin.is_empty() && !is_sha256_hex(pin) {
+            self.runner
+                .fail(LABEL, "flutter pin must be a 64-character SHA-256");
+            return;
+        }
+        let archive_name = platform.archive_name();
+        let extract_cmd =
+            platform.extract_command(&format!("$tmp/{archive_name}"), "$MANUL_PARENT");
+        let script = format!(
+            r#"set -e
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+test -n "$MANUL_URL" -a -n "$MANUL_EXPECTED"
+curl -fsSL "$MANUL_URL" -o "$tmp/{archive_name}"
+actual=$({checksum_tool} "$tmp/{archive_name}" | cut -d' ' -f1)
+test "$actual" = "$MANUL_EXPECTED"
+test -z "$MANUL_PIN" || test "$actual" = "$MANUL_PIN"
+mkdir -p "$MANUL_PARENT"
+{extract_cmd}
+"#,
+            archive_name = archive_name,
+            checksum_tool = platform.checksum_tool,
+            extract_cmd = extract_cmd,
+        );
+        let manifest_url = platform.manifest_url();
+        // Resolve the archive before anything is downloaded or extracted: an
+        // unknown version or an incompatible platform/arch fails here. A
+        // dry run never touches the network, so it only shows the command.
+        let release = if self.runner.dry_run {
+            FlutterRelease::default()
+        } else {
+            let selected =
+                fetch_text(&manifest_url, "Flutter release manifest", &[]).and_then(|manifest| {
+                    select_flutter_release(
+                        &manifest,
+                        &self.config.flutter_version,
+                        arch,
+                        platform.archive_ext,
+                    )
+                });
+            match selected {
+                Ok(release) => release,
+                Err(e) => {
+                    self.runner.fail(LABEL, e);
+                    return;
+                }
+            }
+        };
+        let label = if self.config.flutter_version.is_empty() {
+            LABEL.to_owned()
+        } else {
+            format!("{LABEL} {}", self.config.flutter_version)
+        };
+        self.runner.command_env(
+            label,
+            "bash",
+            ["-c", script.as_str()],
+            &[
+                (OsString::from("MANUL_URL"), OsString::from(release.url)),
+                (
+                    OsString::from("MANUL_EXPECTED"),
+                    OsString::from(release.sha256),
+                ),
+                (OsString::from("MANUL_PIN"), OsString::from(pin)),
+                (
+                    OsString::from("MANUL_PARENT"),
+                    parent.as_os_str().to_owned(),
+                ),
+            ],
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::runner::{ResultKind, Runner};
+    use sha2::{Digest, Sha256};
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    // GitHub issue #121: end-to-end coverage for every gate in the remote
+    // installer trust boundary (`install_script_args` / `install_flutter_for`
+    // in this file), so a download or verification failure can never fall
+    // through to script execution. Each test drives the real `App` methods
+    // with fake `curl`/`shasum`/`unzip` executables shadowing `$PATH` — no real
+    // network access, no dependency on any tool actually being installed.
+    #[cfg(unix)]
+    mod installer_trust_boundary {
+        use super::*;
+        // $PATH and the MANUL_TEST_* control variables the fakes below read
+        // are process-wide, so tests here share `crate::app::test_support::PATH_ENV_LOCK` with
+        // every other PATH-mutating test in `app` (not a private lock of
+        // their own), or they could clobber each other's environment while
+        // running concurrently on different threads.
+
+        fn make_fake_executable(path: &Path, contents: &str) {
+            fs::write(path, contents).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        /// Fake `curl`. Recognizes the two Flutter-manifest URL shapes used
+        /// by [`App::install_flutter_for`]'s generated script (the
+        /// release manifest, answered with a fixture listing 3.2.0 (current
+        /// stable) and 3.1.0 for both arches with `MANUL_TEST_EXPECTED_SHA`
+        /// as checksum, and archive downloads naming `fake-flutter-archive`) and answers those deterministically;
+        /// every other invocation is a generic `install_script_args` download,
+        /// controlled by `MANUL_TEST_CURL_MODE`/`MANUL_TEST_CURL_BODY`.
+        const FAKE_CURL: &str = r#"#!/bin/sh
+[ -n "$MANUL_TEST_CURL_LOG" ] && echo "$*" >> "$MANUL_TEST_CURL_LOG"
+out=""
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "-o" ]; then out="$a"; fi
+  prev="$a"
+done
+case "$*" in
+  *"releases_"*".json"*)
+    sha="${MANUL_TEST_EXPECTED_SHA:-}"
+    printf '{"base_url":"https://example.invalid","current_release":{"stable":"h2"},"releases":['
+    printf '{"hash":"h2","version":"3.2.0","dart_sdk_arch":"x64","archive":"stable/macos/fake-flutter-archive_x64_3.2.0.zip","sha256":"%s"},' "$sha"
+    printf '{"hash":"h2","version":"3.2.0","dart_sdk_arch":"arm64","archive":"stable/macos/fake-flutter-archive_arm64_3.2.0.zip","sha256":"%s"},' "$sha"
+    printf '{"hash":"h1","version":"3.1.0","dart_sdk_arch":"x64","archive":"stable/macos/fake-flutter-archive_x64_3.1.0.zip","sha256":"%s"},' "$sha"
+    printf '{"hash":"h1","version":"3.1.0","dart_sdk_arch":"arm64","archive":"stable/macos/fake-flutter-archive_arm64_3.1.0.zip","sha256":"%s"}' "$sha"
+    printf ']}'
+    exit 0
+    ;;
+  *"fake-flutter-archive"*)
+    if [ -n "$out" ]; then
+      printf 'archive-bytes' > "$out"
+    fi
+    exit 0
+    ;;
+  *)
+    mode="${MANUL_TEST_CURL_MODE:-ok}"
+    case "$mode" in
+      fail)
+        exit 7
+        ;;
+      delete-output)
+        [ -n "$out" ] && rm -f "$out"
+        exit 0
+        ;;
+      *)
+        if [ -n "$out" ]; then
+          printf '%s' "$MANUL_TEST_CURL_BODY" > "$out"
+        else
+          printf '%s' "$MANUL_TEST_CURL_BODY"
+        fi
+        exit 0
+        ;;
+    esac
+    ;;
+esac
+"#;
+
+        /// Fake `unzip`. Invoked as `unzip -q <archive> -d <dest>`; creates
+        /// `<dest>/flutter/bin/flutter` so a successful install is observable.
+        const FAKE_UNZIP: &str = r#"#!/bin/sh
+mkdir -p "$4/flutter/bin" && touch "$4/flutter/bin/flutter"
+"#;
+
+        /// Fake `shasum`. Ignores the file it's pointed at and reports
+        /// `MANUL_TEST_ACTUAL_SHA` in the same `<hash>  <file>` shape real
+        /// `shasum`/`sha256sum` use, so the checksum-mismatch and pin-mismatch
+        /// tests don't need a real archive whose digest is precomputed.
+        const FAKE_SHASUM: &str = r#"#!/bin/sh
+echo "${MANUL_TEST_ACTUAL_SHA:-0000000000000000000000000000000000000000000000000000000000000000}  fakefile"
+"#;
+
+        /// Prepends `bin` to `$PATH` and sets `envs`, runs `f`, then restores
+        /// every touched variable to its exact previous value — all under
+        /// [`crate::app::test_support::PATH_ENV_LOCK`] so concurrent PATH-mutating tests
+        /// anywhere in `app` never observe each other's environment.
+        fn with_installer_env<R>(bin: &Path, envs: &[(&str, &str)], f: impl FnOnce() -> R) -> R {
+            let _guard = crate::app::test_support::PATH_ENV_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let original_path = env::var_os("PATH");
+            let mut paths = vec![bin.to_path_buf()];
+            if let Some(p) = &original_path {
+                paths.extend(env::split_paths(p));
+            }
+            let new_path = env::join_paths(paths).unwrap();
+            let original_envs: Vec<(String, Option<OsString>)> = envs
+                .iter()
+                .map(|(k, _)| ((*k).to_owned(), env::var_os(k)))
+                .collect();
+            unsafe {
+                env::set_var("PATH", &new_path);
+                for (k, v) in envs {
+                    env::set_var(k, v);
+                }
+            }
+            let result = f();
+            unsafe {
+                match original_path {
+                    Some(p) => env::set_var("PATH", p),
+                    None => env::remove_var("PATH"),
+                }
+                for (k, v) in original_envs {
+                    match v {
+                        Some(v) => env::set_var(&k, v),
+                        None => env::remove_var(&k),
+                    }
+                }
+            }
+            result
+        }
+
+        fn new_app(config: Config) -> App {
+            App {
+                config,
+                runner: Runner::new(false),
+                brew_checked: false,
+                self_updated: false,
+                xcode_done: false,
+                chezmoi_done: false,
+            }
+        }
+
+        #[test]
+        fn download_failure_prevents_verification_and_execution() {
+            let dir = tempfile::tempdir().unwrap();
+            let bin = dir.path().join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            make_fake_executable(&bin.join("curl"), FAKE_CURL);
+            let mut app = new_app(Config::default());
+
+            with_installer_env(&bin, &[("MANUL_TEST_CURL_MODE", "fail")], || {
+                app.install_script_args(
+                    "testpin",
+                    "Test Tool",
+                    "https://example.invalid/install.sh",
+                    &[],
+                );
+            });
+
+            assert!(app.runner.failed);
+            assert_eq!(app.runner.results.len(), 1);
+            assert_eq!(app.runner.results[0].kind, ResultKind::Failed);
+            assert_eq!(app.runner.results[0].label, "download Test Tool installer");
+        }
+
+        #[test]
+        fn file_read_failure_prevents_verification_and_execution() {
+            let dir = tempfile::tempdir().unwrap();
+            let bin = dir.path().join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            make_fake_executable(&bin.join("curl"), FAKE_CURL);
+            let mut app = new_app(Config::default());
+
+            with_installer_env(&bin, &[("MANUL_TEST_CURL_MODE", "delete-output")], || {
+                app.install_script_args(
+                    "testpin",
+                    "Test Tool",
+                    "https://example.invalid/install.sh",
+                    &[],
+                );
+            });
+
+            assert!(app.runner.failed);
+            assert_eq!(app.runner.results.len(), 2);
+            assert_eq!(app.runner.results[0].kind, ResultKind::Ok);
+            assert_eq!(app.runner.results[0].label, "download Test Tool installer");
+            assert_eq!(app.runner.results[1].kind, ResultKind::Failed);
+            assert_eq!(app.runner.results[1].label, "install Test Tool");
+            assert!(
+                app.runner.results[1]
+                    .detail
+                    .to_lowercase()
+                    .contains("no such file"),
+                "expected an io read error, got: {}",
+                app.runner.results[1].detail
+            );
+        }
+
+        #[test]
+        fn checksum_mismatch_prevents_execution() {
+            let dir = tempfile::tempdir().unwrap();
+            let bin = dir.path().join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            make_fake_executable(&bin.join("curl"), FAKE_CURL);
+            let mut config = Config::default();
+            let wrong_hash = "0".repeat(64);
+            config.pin_sha256 = vec![format!("testpin|{wrong_hash}")];
+            let mut app = new_app(config);
+
+            with_installer_env(
+                &bin,
+                &[
+                    ("MANUL_TEST_CURL_MODE", "ok"),
+                    ("MANUL_TEST_CURL_BODY", "#!/bin/sh\necho ran\n"),
+                ],
+                || {
+                    app.install_script_args(
+                        "testpin",
+                        "Test Tool",
+                        "https://example.invalid/install.sh",
+                        &[],
+                    );
+                },
+            );
+
+            assert!(app.runner.failed);
+            assert_eq!(app.runner.results.len(), 2);
+            assert_eq!(app.runner.results[0].kind, ResultKind::Ok);
+            assert_eq!(app.runner.results[1].kind, ResultKind::Failed);
+            assert_eq!(app.runner.results[1].label, "install Test Tool");
+            assert!(
+                app.runner.results[1].detail.contains("checksum mismatch"),
+                "expected a checksum mismatch error, got: {}",
+                app.runner.results[1].detail
+            );
+        }
+
+        #[test]
+        fn syntax_check_failure_prevents_execution() {
+            let dir = tempfile::tempdir().unwrap();
+            let bin = dir.path().join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            make_fake_executable(&bin.join("curl"), FAKE_CURL);
+            let mut app = new_app(Config::default());
+
+            with_installer_env(
+                &bin,
+                &[
+                    ("MANUL_TEST_CURL_MODE", "ok"),
+                    // Deliberately invalid syntax: an unterminated `if`.
+                    ("MANUL_TEST_CURL_BODY", "#!/bin/sh\nif true\n"),
+                ],
+                || {
+                    app.install_script_args(
+                        "testpin",
+                        "Test Tool",
+                        "https://example.invalid/install.sh",
+                        &[],
+                    );
+                },
+            );
+
+            assert!(app.runner.failed);
+            assert_eq!(app.runner.results.len(), 2);
+            assert_eq!(app.runner.results[0].kind, ResultKind::Ok);
+            assert_eq!(app.runner.results[0].label, "download Test Tool installer");
+            assert_eq!(app.runner.results[1].kind, ResultKind::Failed);
+            assert_eq!(app.runner.results[1].label, "validate Test Tool installer");
+        }
+
+        #[test]
+        fn successful_validated_execution_runs_the_installer() {
+            let dir = tempfile::tempdir().unwrap();
+            let bin = dir.path().join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            make_fake_executable(&bin.join("curl"), FAKE_CURL);
+            let sentinel = dir.path().join("ran.marker");
+            let body = format!("#!/bin/sh\ntouch '{}'\n", sentinel.display());
+            let hash = format!("{:x}", Sha256::digest(body.as_bytes()));
+            let config = Config {
+                pin_sha256: vec![format!("testpin|{hash}")],
+                ..Config::default()
+            };
+            let mut app = new_app(config);
+
+            with_installer_env(
+                &bin,
+                &[
+                    ("MANUL_TEST_CURL_MODE", "ok"),
+                    ("MANUL_TEST_CURL_BODY", &body),
+                ],
+                || {
+                    app.install_script_args(
+                        "testpin",
+                        "Test Tool",
+                        "https://example.invalid/install.sh",
+                        &[],
+                    );
+                },
+            );
+
+            assert!(!app.runner.failed);
+            assert_eq!(app.runner.results.len(), 3);
+            assert_eq!(app.runner.results[0].kind, ResultKind::Ok);
+            assert_eq!(app.runner.results[0].label, "download Test Tool installer");
+            assert_eq!(app.runner.results[1].kind, ResultKind::Ok);
+            assert_eq!(app.runner.results[1].label, "validate Test Tool installer");
+            assert_eq!(app.runner.results[2].kind, ResultKind::Ok);
+            assert_eq!(app.runner.results[2].label, "install Test Tool");
+            assert!(
+                sentinel.is_file(),
+                "the validated installer must actually have run"
+            );
+        }
+
+        fn flutter_config(dir: &Path) -> (Config, PathBuf) {
+            let mut config = Config::default();
+            let flutter_root = dir.join("flutter-root");
+            config.flutter_dir = flutter_root.join("flutter");
+            config.pin_sha256 = Vec::new();
+            (config, flutter_root)
+        }
+
+        #[test]
+        fn flutter_platform_selection_failure_prevents_any_download() {
+            let dir = tempfile::tempdir().unwrap();
+            let bin = dir.path().join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            make_fake_executable(&bin.join("curl"), FAKE_CURL);
+            let (config, flutter_root) = flutter_config(dir.path());
+            let mut app = new_app(config);
+
+            with_installer_env(&bin, &[], || {
+                app.install_flutter_for("windows");
+            });
+
+            assert!(app.runner.failed);
+            assert_eq!(app.runner.results.len(), 1);
+            assert_eq!(app.runner.results[0].kind, ResultKind::Failed);
+            assert_eq!(app.runner.results[0].label, "install Flutter SDK");
+            assert!(
+                app.runner.results[0]
+                    .detail
+                    .contains("unsupported platform"),
+                "unexpected detail: {}",
+                app.runner.results[0].detail
+            );
+            assert!(
+                !flutter_root.exists(),
+                "an unsupported platform must never create the install directory"
+            );
+        }
+
+        #[test]
+        fn flutter_malformed_checksum_pin_prevents_any_download() {
+            let dir = tempfile::tempdir().unwrap();
+            let bin = dir.path().join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            make_fake_executable(&bin.join("curl"), FAKE_CURL);
+            let (mut config, flutter_root) = flutter_config(dir.path());
+            config.pin_sha256 = vec!["flutter|not-a-valid-pin".to_string()];
+            let mut app = new_app(config);
+
+            with_installer_env(&bin, &[], || {
+                app.install_flutter_for("macos");
+            });
+
+            assert!(app.runner.failed);
+            assert_eq!(app.runner.results.len(), 1);
+            assert_eq!(app.runner.results[0].kind, ResultKind::Failed);
+            assert_eq!(app.runner.results[0].label, "install Flutter SDK");
+            assert_eq!(
+                app.runner.results[0].detail,
+                "flutter pin must be a 64-character SHA-256"
+            );
+            assert!(
+                !flutter_root.exists(),
+                "a malformed pin must never create the install directory"
+            );
+        }
+
+        #[test]
+        fn flutter_manifest_checksum_mismatch_prevents_extraction() {
+            let dir = tempfile::tempdir().unwrap();
+            let bin = dir.path().join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            make_fake_executable(&bin.join("curl"), FAKE_CURL);
+            make_fake_executable(&bin.join("shasum"), FAKE_SHASUM);
+            let (config, flutter_root) = flutter_config(dir.path());
+            let mut app = new_app(config);
+
+            with_installer_env(
+                &bin,
+                &[
+                    ("MANUL_TEST_EXPECTED_SHA", &"a".repeat(64)),
+                    ("MANUL_TEST_ACTUAL_SHA", &"b".repeat(64)),
+                ],
+                || {
+                    app.install_flutter_for("macos");
+                },
+            );
+
+            assert!(app.runner.failed);
+            assert_eq!(app.runner.results.len(), 1);
+            assert_eq!(app.runner.results[0].kind, ResultKind::Failed);
+            assert_eq!(app.runner.results[0].label, "install Flutter SDK");
+            assert!(
+                !flutter_root.exists(),
+                "a manifest checksum mismatch must never extract the archive"
+            );
+        }
+
+        #[test]
+        fn flutter_user_pin_mismatch_prevents_extraction() {
+            let dir = tempfile::tempdir().unwrap();
+            let bin = dir.path().join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            make_fake_executable(&bin.join("curl"), FAKE_CURL);
+            make_fake_executable(&bin.join("shasum"), FAKE_SHASUM);
+            let (mut config, flutter_root) = flutter_config(dir.path());
+            let matching_sha = "c".repeat(64);
+            let mismatched_pin = "d".repeat(64);
+            config.pin_sha256 = vec![format!("flutter|{mismatched_pin}")];
+            let mut app = new_app(config);
+
+            with_installer_env(
+                &bin,
+                &[
+                    ("MANUL_TEST_EXPECTED_SHA", &matching_sha),
+                    ("MANUL_TEST_ACTUAL_SHA", &matching_sha),
+                ],
+                || {
+                    app.install_flutter_for("macos");
+                },
+            );
+
+            assert!(app.runner.failed);
+            assert_eq!(app.runner.results.len(), 1);
+            assert_eq!(app.runner.results[0].kind, ResultKind::Failed);
+            assert_eq!(app.runner.results[0].label, "install Flutter SDK");
+            assert!(
+                !flutter_root.exists(),
+                "a pin mismatch must never extract the archive, even once the manifest checksum matches"
+            );
+        }
+
+        fn curl_log(path: &Path) -> String {
+            fs::read_to_string(path).unwrap_or_default()
+        }
+
+        #[test]
+        fn flutter_unknown_version_fails_before_download() {
+            let dir = tempfile::tempdir().unwrap();
+            let bin = dir.path().join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            make_fake_executable(&bin.join("curl"), FAKE_CURL);
+            make_fake_executable(&bin.join("shasum"), FAKE_SHASUM);
+            let log = dir.path().join("curl.log");
+            let (mut config, flutter_root) = flutter_config(dir.path());
+            config.flutter_version = "9.9.9".into();
+            let mut app = new_app(config);
+
+            with_installer_env(
+                &bin,
+                &[
+                    ("MANUL_TEST_EXPECTED_SHA", &"a".repeat(64)),
+                    ("MANUL_TEST_CURL_LOG", log.to_str().unwrap()),
+                ],
+                || app.install_flutter_for("macos"),
+            );
+
+            assert!(app.runner.failed);
+            assert_eq!(app.runner.results.len(), 1);
+            assert_eq!(app.runner.results[0].label, "install Flutter SDK");
+            assert_eq!(
+                app.runner.results[0].detail,
+                "Flutter version 9.9.9 not found in the release manifest"
+            );
+            let log = curl_log(&log);
+            assert!(log.contains("releases_macos.json"), "{log}");
+            assert!(!log.contains("fake-flutter-archive"), "{log}");
+            assert!(!flutter_root.exists());
+        }
+
+        #[test]
+        fn flutter_platform_mismatch_fails_before_download() {
+            // The fixture manifest only lists .zip archives, so a Linux
+            // install (which needs .tar.xz) has no compatible archive.
+            let dir = tempfile::tempdir().unwrap();
+            let bin = dir.path().join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            make_fake_executable(&bin.join("curl"), FAKE_CURL);
+            let log = dir.path().join("curl.log");
+            let (mut config, flutter_root) = flutter_config(dir.path());
+            config.flutter_version = "3.1.0".into();
+            let mut app = new_app(config);
+
+            with_installer_env(
+                &bin,
+                &[
+                    ("MANUL_TEST_EXPECTED_SHA", &"a".repeat(64)),
+                    ("MANUL_TEST_CURL_LOG", log.to_str().unwrap()),
+                ],
+                || app.install_flutter_for("linux"),
+            );
+
+            assert!(app.runner.failed);
+            assert_eq!(app.runner.results.len(), 1);
+            assert!(
+                app.runner.results[0].detail.contains("has no"),
+                "{}",
+                app.runner.results[0].detail
+            );
+            assert!(!curl_log(&log).contains("fake-flutter-archive"));
+            assert!(!flutter_root.exists());
+        }
+
+        #[test]
+        fn flutter_exact_version_downloads_verifies_and_extracts_that_archive() {
+            let dir = tempfile::tempdir().unwrap();
+            let bin = dir.path().join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            make_fake_executable(&bin.join("curl"), FAKE_CURL);
+            make_fake_executable(&bin.join("shasum"), FAKE_SHASUM);
+            make_fake_executable(&bin.join("unzip"), FAKE_UNZIP);
+            let log = dir.path().join("curl.log");
+            let sha = "e".repeat(64);
+            let (mut config, flutter_root) = flutter_config(dir.path());
+            config.flutter_version = "3.1.0".into();
+            config.pin_sha256 = vec![format!("flutter|{sha}")];
+            let mut app = new_app(config);
+
+            with_installer_env(
+                &bin,
+                &[
+                    ("MANUL_TEST_EXPECTED_SHA", &sha),
+                    ("MANUL_TEST_ACTUAL_SHA", &sha),
+                    ("MANUL_TEST_CURL_LOG", log.to_str().unwrap()),
+                ],
+                || app.install_flutter_for("macos"),
+            );
+
+            assert!(!app.runner.failed, "{:?}", app.runner.results);
+            assert_eq!(app.runner.results.len(), 1);
+            assert_eq!(app.runner.results[0].label, "install Flutter SDK 3.1.0");
+            let log = curl_log(&log);
+            assert!(log.contains("_3.1.0.zip"), "{log}");
+            assert!(!log.contains("_3.2.0.zip"), "{log}");
+            assert!(flutter_root.join("flutter/bin/flutter").is_file());
+        }
+    }
+}

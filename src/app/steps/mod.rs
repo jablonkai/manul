@@ -1,0 +1,480 @@
+//! The ordered step registry, step selection and per-step implementations.
+
+mod agents;
+pub(crate) mod brew;
+mod cargo;
+mod chezmoi;
+mod cleanup;
+pub(crate) mod flutter;
+mod npm;
+mod sdkman;
+pub(crate) mod self_update;
+mod uv;
+mod xcode;
+
+use crate::app::App;
+use crate::config::Config;
+use crate::runner::{BrewSummaryKind, have};
+
+#[derive(Clone, Copy)]
+pub(crate) struct Step {
+    pub(crate) id: &'static str,
+    pub(crate) title: &'static str,
+}
+
+pub(crate) const STEPS: &[Step] = &[
+    Step {
+        id: "self",
+        title: "manul: self-update",
+    },
+    Step {
+        id: "chezmoi",
+        title: "Dotfiles: pull and apply managed configuration (chezmoi, opt-in)",
+    },
+    Step {
+        id: "brew-install",
+        title: "Packages: install all configured Homebrew and companion entries",
+    },
+    Step {
+        id: "brew-update",
+        title: "Homebrew: refresh metadata and show outdated packages",
+    },
+    Step {
+        id: "brew-upgrade",
+        title: "Homebrew: upgrade formulae",
+    },
+    Step {
+        id: "brew-casks",
+        title: "Homebrew: upgrade casks",
+    },
+    Step {
+        id: "brew-mas",
+        title: "Mac App Store: update configured apps",
+    },
+    Step {
+        id: "brew-vscode",
+        title: "Visual Studio Code: update configured extensions",
+    },
+    Step {
+        id: "brew-whalebrew",
+        title: "Whalebrew: update configured images",
+    },
+    Step {
+        id: "brew-cleanup",
+        title: "Homebrew: remove all cached downloads",
+    },
+    Step {
+        id: "brew-doctor",
+        title: "Homebrew: run diagnostic checks",
+    },
+    Step {
+        id: "android",
+        title: "Android: CLI update + SDK packages update",
+    },
+    Step {
+        id: "android-skills",
+        title: "Android skills: install/update via gh skill",
+    },
+    Step {
+        id: "flutter",
+        title: "Flutter: upgrade",
+    },
+    Step {
+        id: "sdk",
+        title: "SDKMAN: update and warm up Kotlin toolchain",
+    },
+    Step {
+        id: "xcode",
+        title: "Xcode: install/select the configured version via xcodes (opt-in)",
+    },
+    Step {
+        id: "rust",
+        title: "Rust toolchain: rustup update",
+    },
+    Step {
+        id: "cargo-tools",
+        title: "Cargo tools: install/update configured Cargo binaries",
+    },
+    Step {
+        id: "npm-tools",
+        title: "npm tools: install/update configured global npm packages",
+    },
+    Step {
+        id: "uv-tools",
+        title: "uv tools: install/upgrade configured uv-managed Python tools",
+    },
+    Step {
+        id: "pipx",
+        title: "pipx: upgrade all packages",
+    },
+    Step {
+        id: "gh-ext",
+        title: "GitHub CLI extensions: upgrade all",
+    },
+    Step {
+        id: "skills",
+        title: "Agent skills: install/update via gh skill",
+    },
+    Step {
+        id: "projects",
+        title: "Project skills: refresh registered projects",
+    },
+    Step {
+        id: "agents",
+        title: "Custom agents: sync from configured repository",
+    },
+    Step {
+        id: "claude-md",
+        title: "Global CLAUDE.md: sync from configured repository",
+    },
+    Step {
+        id: "cleanup",
+        title: "Cleanup: package-manager and developer caches",
+    },
+    Step {
+        id: "mo-clean",
+        title: "mo: clean",
+    },
+    Step {
+        id: "mo-optimize",
+        title: "mo: optimize",
+    },
+    Step {
+        id: "cleanmymac-clean",
+        title: "CleanMyMac CLI: clean",
+    },
+    Step {
+        id: "cleanmymac-optimize",
+        title: "CleanMyMac CLI: optimize",
+    },
+    Step {
+        id: "mo-purge",
+        title: "mo: purge project build artifacts",
+    },
+    Step {
+        id: "cleanmymac-purge",
+        title: "CleanMyMac CLI: purge project build artifacts",
+    },
+    Step {
+        id: "mo-installer",
+        title: "mo: remove installer files",
+    },
+    Step {
+        id: "macos",
+        title: "macOS system updates (check only)",
+    },
+];
+
+pub(crate) const BREW_ALIAS: &[&str] =
+    &["brew-update", "brew-upgrade", "brew-casks", "brew-cleanup"];
+
+pub fn should_run(id: &str, only: &[String], skip: &[String], configured_disabled: bool) -> bool {
+    (only.is_empty() || only.iter().any(|x| x == id))
+        && !skip.iter().any(|x| x == id)
+        && (!only.is_empty() || !configured_disabled)
+}
+
+pub(crate) fn configured_step_disabled(config: &Config, id: &str) -> bool {
+    config
+        .steps
+        .iter()
+        .find(|step| step.id == id)
+        .is_some_and(|step| !step.enabled)
+}
+
+pub(crate) fn validate_step_config(config: &Config) -> Result<(), String> {
+    let mut seen = std::collections::BTreeSet::new();
+    for step in &config.steps {
+        if !STEPS.iter().any(|known| known.id == step.id) {
+            return Err(format!(
+                "error: unknown step id in steps (config): {}",
+                step.id
+            ));
+        }
+        if !seen.insert(step.id.as_str()) {
+            return Err(format!(
+                "error: duplicate step id in steps (config): {}",
+                step.id
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn ordered_steps(config: &Config) -> Vec<&'static Step> {
+    config
+        .steps
+        .iter()
+        .filter_map(|configured| STEPS.iter().find(|step| step.id == configured.id))
+        .chain(STEPS.iter().filter(|step| {
+            !config
+                .steps
+                .iter()
+                .any(|configured| configured.id == step.id)
+        }))
+        .collect()
+}
+
+/// Index of the first step a process should run: everything up to and
+/// including `self` when resuming after a self-update handoff, else all.
+pub(crate) fn resume_index(steps: &[&Step], resuming: bool) -> usize {
+    if !resuming {
+        return 0;
+    }
+    steps
+        .iter()
+        .position(|step| step.id == "self")
+        .map_or(0, |index| index + 1)
+}
+
+impl App {
+    pub(crate) fn run_step(&mut self, id: &str) {
+        match id {
+            "self" => self.self_update(),
+            "chezmoi" => self.chezmoi_update(),
+            "brew-install" => self.brew_install(),
+            "brew-update" => {
+                let before = self.runner.results.len();
+                self.simple_if(
+                    "brew",
+                    "brew update",
+                    "brew",
+                    &["update", "--verbose"],
+                    "Homebrew not installed",
+                    true,
+                );
+                if self.runner.results.len() > before {
+                    self.runner
+                        .group_last_brew_result(BrewSummaryKind::Update, ["metadata"]);
+                }
+                if have("brew") {
+                    self.runner
+                        .command("brew outdated", "brew", ["outdated", "--verbose"]);
+                    self.runner.group_last_brew_result(
+                        BrewSummaryKind::Update,
+                        ["outdated packages checked"],
+                    );
+                }
+            }
+            "brew-upgrade" => self.brew_upgrade(false),
+            "brew-casks" => self.brew_upgrade(true),
+            "brew-mas" => self.brew_extra_update("mas"),
+            "brew-vscode" => self.brew_extra_update("vscode"),
+            "brew-whalebrew" => self.brew_extra_update("whalebrew"),
+            "brew-cleanup" => self.simple_if(
+                "brew",
+                "brew cleanup --prune",
+                "brew",
+                &["cleanup", "--prune=all"],
+                "Homebrew not installed",
+                true,
+            ),
+            "brew-doctor" => self.simple_if(
+                "brew",
+                "brew doctor",
+                "brew",
+                &["doctor"],
+                "Homebrew not installed",
+                true,
+            ),
+            "android" => {
+                self.simple_if(
+                    "android",
+                    "android update",
+                    "android",
+                    &["update"],
+                    "not installed",
+                    true,
+                );
+                if have("android") {
+                    self.runner
+                        .command("android sdk update", "android", ["sdk", "update"]);
+                }
+            }
+            "android-skills" => self.install_skills(true, None),
+            "flutter" => self.flutter(),
+            "sdk" => self.sdk(),
+            "xcode" => self.xcode(true),
+            "rust" => self.simple_if(
+                "rustup",
+                "rustup update",
+                "rustup",
+                &["update"],
+                "not installed",
+                true,
+            ),
+            "cargo-tools" => self.cargo_tools(),
+            "npm-tools" => self.npm_tools(true),
+            "uv-tools" => self.uv_tools(),
+            "pipx" => self.simple_if(
+                "pipx",
+                "pipx upgrade-all",
+                "pipx",
+                &["upgrade-all"],
+                "not installed",
+                true,
+            ),
+            "gh-ext" => self.simple_if(
+                "gh",
+                "gh extension upgrade --all",
+                "gh",
+                &["extension", "upgrade", "--all"],
+                "not installed",
+                true,
+            ),
+            "skills" => self.install_skills(false, None),
+            "projects" => self.refresh_projects(),
+            "agents" => self.sync_agents(),
+            "claude-md" => self.sync_claude_md(),
+            "cleanup" => self.cleanup(),
+            "mo-clean" => self.simple_if("mo", "mo clean", "mo", &["clean"], "not installed", true),
+            "mo-optimize" => self.simple_if(
+                "mo",
+                "mo optimize",
+                "mo",
+                &["optimize"],
+                "not installed",
+                true,
+            ),
+            "cleanmymac-clean" => self.simple_if(
+                "cleanmymac",
+                "cleanmymac clean",
+                "cleanmymac",
+                &["clean"],
+                "not installed",
+                true,
+            ),
+            "cleanmymac-optimize" => self.simple_if(
+                "cleanmymac",
+                "cleanmymac optimize",
+                "cleanmymac",
+                &["optimize"],
+                "not installed",
+                true,
+            ),
+            "mo-purge" => self.simple_if("mo", "mo purge", "mo", &["purge"], "not installed", true),
+            "cleanmymac-purge" => self.simple_if(
+                "cleanmymac",
+                "cleanmymac purge",
+                "cleanmymac",
+                &["purge"],
+                "not installed",
+                true,
+            ),
+            "mo-installer" => self.simple_if(
+                "mo",
+                "mo installer",
+                "mo",
+                &["installer"],
+                "not installed",
+                true,
+            ),
+            "macos" => self.simple_if(
+                "softwareupdate",
+                "softwareupdate -l",
+                "softwareupdate",
+                &["-l"],
+                "not available",
+                true,
+            ),
+            _ => {}
+        }
+    }
+    pub(crate) fn simple_if(
+        &mut self,
+        check: &str,
+        label: &str,
+        cmd: &str,
+        args: &[&str],
+        reason: &str,
+        record: bool,
+    ) {
+        if have(check) {
+            self.runner.command(label, cmd, args);
+        } else if record {
+            self.runner.skip(label, reason);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cargo_tools_is_opt_in_and_follows_rust() {
+        let config = Config::default();
+        let ids: Vec<_> = ordered_steps(&config).iter().map(|s| s.id).collect();
+        let rust = ids.iter().position(|id| *id == "rust").unwrap();
+        assert_eq!(ids[rust + 1], "cargo-tools");
+        assert!(configured_step_disabled(&config, "cargo-tools"));
+        assert!(!should_run("cargo-tools", &[], &[], true));
+        assert!(should_run(
+            "cargo-tools",
+            &args(&["cargo-tools"]),
+            &[],
+            true
+        ));
+    }
+
+    #[test]
+    fn npm_tools_follows_cargo_tools_and_is_enabled() {
+        let config = Config::default();
+        let ids: Vec<_> = ordered_steps(&config).iter().map(|s| s.id).collect();
+        let cargo = ids.iter().position(|id| *id == "cargo-tools").unwrap();
+        assert_eq!(ids[cargo + 1], "npm-tools");
+        assert!(!configured_step_disabled(&config, "npm-tools"));
+        assert!(should_run("npm-tools", &[], &[], false));
+        assert!(!should_run(
+            "npm-tools",
+            &args(&["npm-tools"]),
+            &args(&["npm-tools"]),
+            false
+        ));
+    }
+
+    #[test]
+    fn uv_tools_follows_npm_tools_and_is_enabled() {
+        let config = Config::default();
+        let ids: Vec<_> = ordered_steps(&config).iter().map(|s| s.id).collect();
+        let npm = ids.iter().position(|id| *id == "npm-tools").unwrap();
+        assert_eq!(ids[npm + 1], "uv-tools");
+        assert_eq!(ids[npm + 2], "pipx");
+        assert!(!configured_step_disabled(&config, "uv-tools"));
+        assert!(!should_run(
+            "uv-tools",
+            &args(&["uv-tools"]),
+            &args(&["uv-tools"]),
+            false
+        ));
+    }
+
+    #[test]
+    fn selection_rules() {
+        assert!(should_run("rust", &[], &[], false));
+        assert!(!should_run("rust", &[], &[], true));
+        assert!(should_run("rust", &["rust".into()], &[], true));
+        assert!(!should_run(
+            "rust",
+            &["rust".into()],
+            &["rust".into()],
+            false
+        ));
+    }
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn resuming_after_a_self_update_skips_steps_through_self() {
+        let mut config = Config::default();
+        config.steps.clear();
+        let steps = ordered_steps(&config);
+        assert_eq!(resume_index(&steps, false), 0);
+        assert_eq!(steps[resume_index(&steps, true)].id, "chezmoi");
+        let reordered = [steps[2], steps[0], steps[1]];
+        assert_eq!(resume_index(&reordered, true), 2);
+        assert_eq!(resume_index(&[steps[1]], true), 0);
+    }
+}

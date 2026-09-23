@@ -315,6 +315,50 @@ Manul does not install pre-commit itself; when it is missing, the command fails
 with a hint. Manage it with uv by adding `"pre-commit"` to `[uv].tools` and
 running `manul --only uv-tools`.
 
+### Xcode versions (xcodes)
+
+The opt-in `xcode` step manages one exact Xcode version with
+[xcodes](https://github.com/XcodesOrg/xcodes). It is disabled in the default
+update sequence (large downloads and selection changes); run it explicitly with
+`manul xcode` (or `--only xcode`), and `manul init` runs it too. It is only
+active when `[xcode].version` is set, and only on macOS.
+
+```toml
+[xcode]
+version = "26.0"            # exact stable version, e.g. "26.0" or "16.4.1"
+select = true               # default false; runs `xcodes select` (sudo prompt)
+runtimes = ["iOS 26.0"]     # "<Platform> <version>"; iOS, watchOS, tvOS, visionOS
+```
+
+The step installs xcodes with `brew install xcodes` if it is missing, reads the
+local `xcodes installed` list, runs `xcodes install <version>` unless that
+stable version is already installed, runs `xcodes select <version>` when
+`select = true` and it is not already selected, and runs
+`xcodes runtimes install "<runtime>"` for each listed runtime that
+`xcodes runtimes` does not report as installed or bundled. `--latest` and beta
+flags are never passed. Versions must be `MAJOR.MINOR[.PATCH]` digits only, so
+beta, RC and prerelease strings (`26.0 Beta 3`, `26.1-rc`), whitespace, and
+leading `-` are configuration errors; runtimes must be exactly one allowed
+platform, one space, and such a version. Duplicate runtimes and unknown
+`[xcode]` keys are rejected.
+
+When manul runs inside a registered project (a directory tree with
+`.manul.conf`) whose root contains `.xcode-version`, that version overrides
+`[xcode].version`. The file is read as untrusted data, never sourced or
+executed: it must be a regular file of at most 64 bytes with exactly one line
+that passes the same version validation, otherwise the step fails without
+running xcodes. `select` and `runtimes` always come from the user config.
+
+Apple ID credentials are never stored in manul configuration; xcodes prompts
+for them (or uses its own keychain entry), and `sudo` prompts come from xcodes
+itself. A failed `xcodes` action is recorded as a step failure with xcodes'
+exit status (check authentication, free disk space, sudo access and
+macOS/Xcode compatibility in its output), and dependent actions (select after a
+failed install, runtimes after a failed install/select) are skipped.
+`--dry-run` prints the commands without downloading or authenticating; it
+still runs the local, read-only `xcodes installed` query, but not the
+network-backed `xcodes runtimes` listing.
+
 ## Bootstrap and security
 
 `manul init` installs missing tools idempotently, then continues with the normal

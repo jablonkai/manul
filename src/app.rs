@@ -149,12 +149,29 @@ struct Options {
 }
 
 pub fn run(args: Vec<String>) -> Result<i32, String> {
+    // `--version`, `config` (in both its `--path` and editor-opening forms),
+    // and `--help` must stay usable even when the user's config.toml is
+    // malformed, since they're precisely how a user diagnoses and fixes a
+    // broken config. So they're dispatched here, before `Config::load()`'s
+    // strict validation of the user file — everything else still goes
+    // through it unchanged below.
+    if matches!(args.first().map(String::as_str), Some("-V" | "--version")) {
+        println!("manul {VERSION}");
+        return Ok(0);
+    }
+    if args.first().map(String::as_str) == Some("config") {
+        return config_command(&args[1..]);
+    }
+    if matches!(args.first().map(String::as_str), Some("-h" | "--help")) {
+        usage(&Config::default());
+        warn_on_invalid_user_config();
+        return Ok(0);
+    }
     let mut config = Config::load()?;
     validate_step_config(&config)?;
     if let Some(first) = args.first().map(String::as_str) {
         match first {
             "project" => return project_command(&config, &args[1..]),
-            "config" => return config_command(&config, &args[1..]),
             "brew"
                 if matches!(
                     args.get(1).map(String::as_str),
@@ -1648,16 +1665,39 @@ fn brew_list_succeeds<const N: usize>(args: [&str; N]) -> bool {
         .status()
         .is_ok_and(|status| status.success())
 }
-fn config_command(config: &Config, args: &[String]) -> Result<i32, String> {
-    let path = config.user_config();
+/// Prints a non-fatal warning when the user's config.toml fails strict
+/// validation, without letting that failure block the caller (`--help`,
+/// which must render from embedded defaults regardless of user config
+/// validity — see `run`).
+fn warn_on_invalid_user_config() {
+    if let Err(e) = Config::load() {
+        eprintln!("warning: {e}");
+    }
+}
+
+/// Handles the `config` subcommand: `manul config --path` prints the config
+/// file path, and `manul config` opens it in an editor (creating it from the
+/// template first if missing). Both resolve the config directory directly
+/// (via `resolve_config_dir`) instead of going through `Config::load`'s
+/// strict validation, and `manul config` only warns — never fails — when an
+/// existing file has invalid TOML or an unknown key, so a broken config
+/// remains editable.
+fn config_command(args: &[String]) -> Result<i32, String> {
+    let config_dir = Config::resolve_config_dir()?;
+    let path = config_dir.join("config.toml");
     if args == ["--path"] {
         println!("{}", path.display());
         return Ok(0);
     }
     if !path.is_file() {
-        fs::create_dir_all(&config.config_dir).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&config_dir).map_err(|e| e.to_string())?;
         fs::write(&path, USER_CONFIG_TEMPLATE).map_err(|e| e.to_string())?;
         println!("created: {}", path.display());
+    } else if let Err(e) = Config::default().apply_file(&path) {
+        eprintln!("warning: {e}");
+        eprintln!(
+            "warning: opening it anyway — fix the error above, or delete the file to regenerate the template"
+        );
     }
     let editor = resolve_editor(env::var("VISUAL").ok(), env::var("EDITOR").ok());
     let argv = editor_argv(&editor, &path);

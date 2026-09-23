@@ -281,6 +281,125 @@ fn rejects_unknown_or_duplicate_configured_steps() {
     }
 }
 
+/// Two ways a user config can be broken: unparsable TOML, and valid TOML
+/// with a key manul doesn't recognize. Regression coverage for issue #118:
+/// recovery commands must keep working against either.
+const INVALID_CONFIGS: [&str; 2] = ["this is not valid toml [[[", "wat = [1, 2, 3]\n"];
+
+#[test]
+fn version_ignores_invalid_user_config() {
+    for invalid in INVALID_CONFIGS {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), invalid).unwrap();
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", dir.path())
+            .arg("--version")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            format!("manul {}", env!("CARGO_PKG_VERSION"))
+        );
+    }
+}
+
+#[test]
+fn help_ignores_invalid_user_config_but_warns() {
+    for invalid in INVALID_CONFIGS {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), invalid).unwrap();
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", dir.path())
+            .arg("--help")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("Usage: manul"));
+        assert!(stdout.contains("Available steps:"));
+        assert!(stdout.lines().any(|line| line.starts_with("self")));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("warning:"),
+            "expected a non-fatal warning about the broken config: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn config_path_ignores_invalid_user_config() {
+    for invalid in INVALID_CONFIGS {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), invalid).unwrap();
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", dir.path())
+            .args(["config", "--path"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            dir.path().join("config.toml").to_string_lossy()
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn config_editor_opens_despite_invalid_user_config() {
+    for invalid in INVALID_CONFIGS {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        let config = dir.path().join("config");
+        let marker = dir.path().join("editor-ran");
+        fs::create_dir_all(&bin).unwrap();
+        fs::create_dir_all(&config).unwrap();
+        fs::write(config.join("config.toml"), invalid).unwrap();
+        make_executable(
+            &bin.join("fake-editor"),
+            "#!/bin/sh\ntouch \"$MANUL_TEST_MARKER\"\n",
+        );
+
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("EDITOR", bin.join("fake-editor"))
+            .env("MANUL_TEST_MARKER", &marker)
+            .args(["config"])
+            .output()
+            .unwrap();
+
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(marker.exists(), "editor was never invoked");
+        // The broken file is opened as-is, not overwritten with the template.
+        assert_eq!(
+            fs::read_to_string(config.join("config.toml")).unwrap(),
+            invalid
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("warning:"),
+            "expected a non-fatal warning about the broken config: {stderr}"
+        );
+    }
+}
+
 #[test]
 fn prints_config_path_without_creating_it() {
     let dir = tempfile::tempdir().unwrap();

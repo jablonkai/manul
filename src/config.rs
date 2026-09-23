@@ -224,6 +224,18 @@ impl Config {
     pub fn user_config(&self) -> PathBuf {
         self.config_dir.join("config.toml")
     }
+    /// Resolves the user config directory exactly as [`Config::load`] does
+    /// (via `MANUL_CONFIG_DIR`, else `$HOME/.config/manul`), without parsing
+    /// or strictly validating the config file itself. Used by commands that
+    /// must keep working even when `config.toml` contains invalid TOML or an
+    /// unknown key — `config` and `config --path` — so they don't depend on
+    /// [`Config::load`]'s strict validation succeeding.
+    pub fn resolve_config_dir() -> Result<PathBuf, String> {
+        match env::var_os("MANUL_CONFIG_DIR") {
+            Some(dir) => Ok(PathBuf::from(dir)),
+            None => Ok(home_dir()?.join(".config/manul")),
+        }
+    }
     pub fn registry_file(&self) -> PathBuf {
         self.config_dir.join("projects")
     }

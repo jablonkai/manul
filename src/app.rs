@@ -4,6 +4,7 @@ use crate::projects::{self, PROJECT_CONFIG_TEMPLATE, Registry};
 use crate::runner::{BrewSummaryKind, ResultKind, RunResult, Runner, have};
 use crate::skills;
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
@@ -550,8 +551,22 @@ impl App {
         if !configured.is_empty() && !have("brew") {
             self.runner.skip("brew install", "Homebrew not installed");
         } else {
+            // Load the tap/formula/cask inventory once and check every
+            // configured entry against it in memory, instead of shelling out
+            // to `brew` per item (see GitHub issue #123). If the inventory
+            // itself fails to load, fall back to the old per-item subprocess
+            // checks so behavior/output is unchanged on error.
+            let inventory = if configured.is_empty() {
+                None
+            } else {
+                BrewInventory::load()
+            };
             for (kind, package) in configured {
-                if brew_item_installed(kind, &package) {
+                let installed = match &inventory {
+                    Some(inventory) => inventory.contains(kind, &package),
+                    None => brew_item_installed(kind, &package),
+                };
+                if installed {
                     self.runner
                         .skip(format!("brew {kind} {package}"), "already installed");
                     self.runner.group_last_brew_result(
@@ -1550,6 +1565,56 @@ fn flutter_platform(os: &str) -> Result<FlutterPlatform, String> {
             "unsupported platform for Flutter SDK install: {other}"
         )),
     }
+}
+
+/// A snapshot of everything Homebrew currently has installed, loaded once so
+/// that checking many configured taps/formulae/casks against it costs no
+/// additional `brew` subprocesses (see GitHub issue #123).
+struct BrewInventory {
+    taps: HashSet<String>,
+    formulae: HashSet<String>,
+    casks: HashSet<String>,
+}
+
+impl BrewInventory {
+    /// Loads the full inventory via three `brew` invocations total,
+    /// regardless of how many packages are configured. Returns `None` if any
+    /// of them fails, so callers can fall back to the old per-item checks.
+    fn load() -> Option<Self> {
+        Some(Self {
+            taps: brew_list_lines(["tap"])?,
+            formulae: brew_list_lines(["list", "--formula"])?,
+            casks: brew_list_lines(["list", "--cask"])?,
+        })
+    }
+    /// Mirrors `brew_item_installed`'s per-kind lookup semantics, but as an
+    /// in-memory set membership check instead of a subprocess call.
+    fn contains(&self, kind: &str, package: &str) -> bool {
+        match kind {
+            "tap" => self.taps.contains(package),
+            "cask" => self.casks.contains(package),
+            "brew" => self.formulae.contains(package),
+            _ => self.formulae.contains(package) || self.casks.contains(package),
+        }
+    }
+}
+
+/// Runs `brew` with `args` and returns its stdout as a set of trimmed,
+/// non-empty lines, or `None` if the command could not be run or exited
+/// unsuccessfully.
+fn brew_list_lines<const N: usize>(args: [&str; N]) -> Option<HashSet<String>> {
+    let output = Command::new("brew").args(args).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect(),
+    )
 }
 
 fn brew_item_installed(kind: &str, package: &str) -> bool {
@@ -2621,5 +2686,233 @@ mod tests {
         save_brew(&mut reloaded).unwrap();
         let resaved = fs::read_to_string(&path).unwrap();
         assert!(resaved.contains("source_repo"));
+    }
+
+    // GitHub issue #123: `brew_install` must load the tap/formula/cask
+    // inventory once per run instead of shelling out to `brew` for every
+    // configured item. These tests drive a fake `brew` executable placed on
+    // PATH that logs every invocation, so the invocation count itself proves
+    // the fix. `PATH` and the `FAKE_BREW_*` variables are process-global, so
+    // a mutex serializes the two tests below against each other.
+    #[cfg(unix)]
+    static BREW_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[cfg(unix)]
+    const FAKE_BREW_SCRIPT: &str = r#"#!/bin/sh
+echo "$*" >> "$FAKE_BREW_LOG"
+case "$1" in
+  tap)
+    if [ -z "$2" ]; then
+      if [ "$FAKE_BREW_FAIL_TAP" = "1" ]; then exit 1; fi
+      printf '%s\n' $FAKE_BREW_TAPS
+      exit 0
+    fi
+    exit 0
+    ;;
+  list)
+    if [ "$2" = "--formula" ]; then
+      if [ -z "$3" ]; then
+        if [ "$FAKE_BREW_FAIL_FORMULA" = "1" ]; then exit 1; fi
+        printf '%s\n' $FAKE_BREW_FORMULAE
+        exit 0
+      fi
+      case " $FAKE_BREW_FORMULAE " in
+        *" $3 "*) exit 0 ;;
+        *) exit 1 ;;
+      esac
+    elif [ "$2" = "--cask" ]; then
+      if [ -z "$3" ]; then
+        if [ "$FAKE_BREW_FAIL_CASK" = "1" ]; then exit 1; fi
+        printf '%s\n' $FAKE_BREW_CASKS
+        exit 0
+      fi
+      case " $FAKE_BREW_CASKS " in
+        *" $3 "*) exit 0 ;;
+        *) exit 1 ;;
+      esac
+    fi
+    exit 0
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+"#;
+
+    /// Restores a process environment variable to its prior value (or
+    /// removes it) when dropped, even if the test panics on an assertion.
+    #[cfg(unix)]
+    struct EnvVarGuard {
+        key: &'static str,
+        original: Option<OsString>,
+    }
+    #[cfg(unix)]
+    impl EnvVarGuard {
+        fn set(key: &'static str, value: OsString) -> Self {
+            let original = env::var_os(key);
+            unsafe { env::set_var(key, value) };
+            Self { key, original }
+        }
+    }
+    #[cfg(unix)]
+    impl Drop for EnvVarGuard {
+        fn drop(&mut self) {
+            match self.original.take() {
+                Some(v) => unsafe { env::set_var(self.key, v) },
+                None => unsafe { env::remove_var(self.key) },
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn write_fake_brew(bin_dir: &Path) -> PathBuf {
+        fs::create_dir_all(bin_dir).unwrap();
+        let brew_path = bin_dir.join("brew");
+        fs::write(&brew_path, FAKE_BREW_SCRIPT).unwrap();
+        fs::set_permissions(&brew_path, fs::Permissions::from_mode(0o755)).unwrap();
+        brew_path
+    }
+
+    #[cfg(unix)]
+    fn prepend_to_path(bin_dir: &Path) -> OsString {
+        let mut paths = vec![bin_dir.to_path_buf()];
+        if let Some(current) = env::var_os("PATH") {
+            paths.extend(env::split_paths(&current));
+        }
+        env::join_paths(paths).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn brew_install_loads_inventory_once_regardless_of_package_count() {
+        let _lock = BREW_ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let bin_dir = dir.path().join("bin");
+        write_fake_brew(&bin_dir);
+        let log_path = dir.path().join("brew.log");
+        fs::write(&log_path, "").unwrap();
+
+        let _path = EnvVarGuard::set("PATH", prepend_to_path(&bin_dir));
+        let _log = EnvVarGuard::set("FAKE_BREW_LOG", log_path.clone().into());
+        let _taps = EnvVarGuard::set("FAKE_BREW_TAPS", "user/tap-a user/tap-b".into());
+        let _formulae = EnvVarGuard::set("FAKE_BREW_FORMULAE", "already-formula".into());
+        let _casks = EnvVarGuard::set("FAKE_BREW_CASKS", "already-cask".into());
+
+        // Seven configured entries across all four kinds; a per-item
+        // subprocess design would issue at least that many `brew` calls.
+        let mut app = App {
+            config: Config {
+                brew_taps: vec![
+                    "user/tap-a".into(),
+                    "user/tap-b".into(),
+                    "user/tap-c".into(),
+                ],
+                brew_brews: vec!["already-formula".into(), "missing-formula".into()],
+                brew_casks: vec!["already-cask".into(), "missing-cask".into()],
+                legacy_brew_packages: vec!["missing-legacy".into()],
+                ..Config::default()
+            },
+            // dry_run: an actual install/tap for a missing item is only
+            // recorded, never executed, so the log reflects only the
+            // inventory-loading calls.
+            runner: Runner::new(true),
+            brew_checked: false,
+        };
+        app.brew_install();
+
+        let log = fs::read_to_string(&log_path).unwrap();
+        let invocations = log.lines().count();
+        assert_eq!(
+            invocations, 3,
+            "expected exactly 3 brew invocations (tap, list --formula, list --cask) \
+             for the inventory load regardless of package count, got:\n{log}"
+        );
+
+        let skipped: Vec<&str> = app
+            .runner
+            .results
+            .iter()
+            .filter(|r| r.kind == ResultKind::Skipped)
+            .map(|r| r.label.as_str())
+            .collect();
+        assert!(skipped.iter().any(|l| l.contains("user/tap-a")));
+        assert!(skipped.iter().any(|l| l.contains("user/tap-b")));
+        assert!(skipped.iter().any(|l| l.contains("already-formula")));
+        assert!(skipped.iter().any(|l| l.contains("already-cask")));
+
+        let attempted: Vec<&str> = app
+            .runner
+            .results
+            .iter()
+            .filter(|r| r.kind == ResultKind::DryRun)
+            .map(|r| r.label.as_str())
+            .collect();
+        assert!(attempted.iter().any(|l| l.contains("user/tap-c")));
+        assert!(attempted.iter().any(|l| l.contains("missing-formula")));
+        assert!(attempted.iter().any(|l| l.contains("missing-cask")));
+        assert!(attempted.iter().any(|l| l.contains("missing-legacy")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn brew_install_falls_back_to_per_item_checks_when_inventory_load_fails() {
+        let _lock = BREW_ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let bin_dir = dir.path().join("bin");
+        write_fake_brew(&bin_dir);
+        let log_path = dir.path().join("brew.log");
+        fs::write(&log_path, "").unwrap();
+
+        let _path = EnvVarGuard::set("PATH", prepend_to_path(&bin_dir));
+        let _log = EnvVarGuard::set("FAKE_BREW_LOG", log_path.clone().into());
+        let _taps = EnvVarGuard::set("FAKE_BREW_TAPS", "user/tap-a".into());
+        let _formulae = EnvVarGuard::set("FAKE_BREW_FORMULAE", "already-formula".into());
+        let _casks = EnvVarGuard::set("FAKE_BREW_CASKS", "already-cask".into());
+        // Simulate the inventory's formula listing failing; behavior must
+        // still be correct via the old per-item fallback, just at the cost
+        // of one subprocess call per configured item.
+        let _fail = EnvVarGuard::set("FAKE_BREW_FAIL_FORMULA", "1".into());
+
+        let mut app = App {
+            config: Config {
+                brew_taps: vec!["user/tap-a".into()],
+                brew_brews: vec!["already-formula".into(), "missing-formula".into()],
+                brew_casks: vec!["already-cask".into()],
+                ..Config::default()
+            },
+            runner: Runner::new(true),
+            brew_checked: false,
+        };
+        app.brew_install();
+
+        // 2 calls for the failed inventory-load attempt (tap, then the
+        // failing formula listing short-circuits before the cask listing)
+        // + 4 per-item fallback calls (one per configured entry) = 6.
+        let log = fs::read_to_string(&log_path).unwrap();
+        let invocations = log.lines().count();
+        assert_eq!(
+            invocations, 6,
+            "expected the failed inventory load plus one fallback call per item, got:\n{log}"
+        );
+
+        let skipped: Vec<&str> = app
+            .runner
+            .results
+            .iter()
+            .filter(|r| r.kind == ResultKind::Skipped)
+            .map(|r| r.label.as_str())
+            .collect();
+        assert!(skipped.iter().any(|l| l.contains("user/tap-a")));
+        assert!(skipped.iter().any(|l| l.contains("already-formula")));
+        assert!(skipped.iter().any(|l| l.contains("already-cask")));
+
+        let attempted: Vec<&str> = app
+            .runner
+            .results
+            .iter()
+            .filter(|r| r.kind == ResultKind::DryRun)
+            .map(|r| r.label.as_str())
+            .collect();
+        assert!(attempted.iter().any(|l| l.contains("missing-formula")));
     }
 }

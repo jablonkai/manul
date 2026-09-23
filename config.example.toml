@@ -7,7 +7,7 @@
 # The config is loaded after the built-in defaults; an assignment here
 # REPLACES the default value (except [skill_groups_extra], which appends).
 # The file is parsed as standard TOML. Supported manul values are strings,
-# string arrays, booleans, and the [brew], [cargo], [npm], [uv], [skill_groups] /
+# string arrays, booleans, and the [brew], [cargo], [npm], [uv], [xcode], [skill_groups] /
 # [skill_groups_extra] tables.
 # Unknown keys or sections are hard errors, so typos don't pass silently.
 #
@@ -33,6 +33,7 @@ steps = [
   { id = "android-skills", enabled = true }, # Install or update Android agent skills.
   { id = "flutter", enabled = true }, # Upgrade the Flutter SDK.
   { id = "sdk", enabled = true }, # Update SDKMAN and warm up the Kotlin toolchain.
+  { id = "xcode", enabled = false }, # Install/select the [xcode] version via xcodes (large downloads; `manul xcode`).
   { id = "rust", enabled = true }, # Update the Rust toolchain with rustup.
   { id = "cargo-tools", enabled = false }, # Install/update the [cargo] tools (native builds can be slow).
   { id = "npm-tools", enabled = true }, # Install/update only the [npm] tools, one package at a time.
@@ -229,6 +230,24 @@ steps = [
 #  "pre-commit",
 #  "mkdocs[i18n]>=1.6,<2",
 #]
+
+# ---------------------------------------------------------------------------
+# Xcode versions — used by the opt-in `xcode` step and `manul init`
+# ---------------------------------------------------------------------------
+
+# Only active when version is set, and never part of the default update run
+# (run `manul xcode` explicitly). xcodes is installed with Homebrew if missing.
+# version: exact stable Xcode version (MAJOR.MINOR[.PATCH]); beta/RC/prerelease
+# strings are rejected. A registered project's .xcode-version (one line, same
+# validation, read as data) overrides it when manul runs inside that project.
+# select: run `xcodes select <version>` (xcodes prompts for sudo).
+# runtimes: "<Platform> <version>" with Platform one of iOS, watchOS, tvOS,
+# visionOS, installed via `xcodes runtimes install`.
+# Apple ID credentials are never stored here; xcodes prompts for them.
+#[xcode]
+#version = "26.0"
+#select = false
+#runtimes = ["iOS 26.0"]
 
 # ---------------------------------------------------------------------------
 # Skill group tables — keep these LAST (see note at the top)

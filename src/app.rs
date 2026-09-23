@@ -1,7 +1,7 @@
 use crate::VERSION;
 use crate::config::{
-    Config, USER_CONFIG_TEMPLATE, home_dir, normalize_python_name, npm_package_name, uv_tool_name,
-    valid_brew_package,
+    Config, USER_CONFIG_TEMPLATE, home_dir, normalize_python_name, npm_package_name,
+    parse_xcode_version_file, uv_tool_name, valid_brew_package, xcode_version_key,
 };
 use crate::projects::{self, PROJECT_CONFIG_TEMPLATE, Registry};
 use crate::runner::{BrewSummaryKind, ResultKind, RunResult, Runner, have};
@@ -76,6 +76,10 @@ const STEPS: &[Step] = &[
     Step {
         id: "sdk",
         title: "SDKMAN: update and warm up Kotlin toolchain",
+    },
+    Step {
+        id: "xcode",
+        title: "Xcode: install/select the configured version via xcodes (opt-in)",
     },
     Step {
         id: "rust",
@@ -219,6 +223,7 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
         runner: Runner::new(options.dry_run),
         brew_checked: false,
         self_updated: false,
+        xcode_done: false,
     };
     app.auto_register()?;
     // A process resuming after a self-update handoff (or rollback) continues
@@ -390,6 +395,9 @@ struct App {
     /// Set once the `self` step activated a new binary, so the invocation is
     /// handed off to it instead of continuing in this (now outdated) process.
     self_updated: bool,
+    /// Set once Xcode management ran, so `manul init xcode` does not install
+    /// or select Xcode twice.
+    xcode_done: bool,
 }
 impl App {
     fn auto_register(&mut self) -> Result<(), String> {
@@ -472,6 +480,7 @@ impl App {
             "android-skills" => self.install_skills(true, None),
             "flutter" => self.flutter(),
             "sdk" => self.sdk(),
+            "xcode" => self.xcode(true),
             "rust" => self.simple_if(
                 "rustup",
                 "rustup update",
@@ -763,6 +772,165 @@ impl App {
             self.runner
                 .command(label, "uv", ["tool", "install", spec.as_str()]);
         }
+    }
+    /// Opt-in Xcode management with xcodes: installs xcodes via Homebrew when
+    /// missing, installs the exact configured (or project `.xcode-version`)
+    /// Xcode unless `xcodes installed` already lists it, optionally selects
+    /// it, then installs the configured simulator runtimes. Only active when
+    /// `[xcode].version` is set; `report_unconfigured` records a skip for the
+    /// explicit `xcode` step (init stays silent). Each failure is recorded
+    /// with xcodes' exit status and later dependent actions are skipped.
+    fn xcode(&mut self, report_unconfigured: bool) {
+        if self.xcode_done {
+            return;
+        }
+        if self.config.xcode_version.is_empty() {
+            if report_unconfigured {
+                self.runner
+                    .skip("xcode", "no version configured in [xcode].version");
+            }
+            return;
+        }
+        self.xcode_done = true;
+        if !cfg!(target_os = "macos") {
+            self.runner.skip("xcode", "Xcode requires macOS");
+            return;
+        }
+        let version = match self.project_xcode_version() {
+            Ok(Some((path, version))) => {
+                println!(
+                    "using Xcode {version} from {} (overrides [xcode].version {})",
+                    path.display(),
+                    self.config.xcode_version
+                );
+                version
+            }
+            Ok(None) => self.config.xcode_version.clone(),
+            Err(e) => {
+                self.runner.fail("xcode (.xcode-version)", e);
+                return;
+            }
+        };
+        if have("xcodes") {
+            self.runner.skip("install xcodes", "already installed");
+        } else if !have("brew") {
+            self.runner.fail(
+                "install xcodes",
+                "xcodes not installed and Homebrew unavailable",
+            );
+            return;
+        } else if !self
+            .runner
+            .command("brew install xcodes", "brew", ["install", "xcodes"])
+        {
+            self.runner.skip(
+                format!("xcodes install {version}"),
+                "xcodes installation failed",
+            );
+            return;
+        }
+        // `xcodes installed` is local and read-only, so it also runs during
+        // dry-run (when xcodes exists) to report what would change.
+        let installed = if have("xcodes") {
+            match xcodes_installed() {
+                Ok(installed) => installed,
+                Err(e) => {
+                    self.runner.fail("xcodes installed", e);
+                    return;
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        let wanted = xcode_version_key(&version);
+        let current = installed.iter().find(|x| Some(x.key) == wanted);
+        let selected = current.is_some_and(|x| x.selected);
+        if current.is_some() {
+            self.runner
+                .skip(format!("xcodes install {version}"), "already installed");
+        } else if !self.xcodes_command(
+            format!("xcodes install {version}"),
+            ["install", version.as_str()],
+        ) {
+            if self.config.xcode_select {
+                self.runner.skip(
+                    format!("xcodes select {version}"),
+                    "Xcode installation failed",
+                );
+            }
+            if !self.config.xcode_runtimes.is_empty() {
+                self.runner
+                    .skip("xcodes runtimes install", "Xcode installation failed");
+            }
+            return;
+        }
+        if self.config.xcode_select {
+            if selected {
+                self.runner
+                    .skip(format!("xcodes select {version}"), "already selected");
+            } else if !self.xcodes_command(
+                format!("xcodes select {version}"),
+                ["select", version.as_str()],
+            ) {
+                if !self.config.xcode_runtimes.is_empty() {
+                    self.runner
+                        .skip("xcodes runtimes install", "Xcode selection failed");
+                }
+                return;
+            }
+        }
+        let runtimes = self.config.xcode_runtimes.clone();
+        if runtimes.is_empty() {
+            return;
+        }
+        // `xcodes runtimes` fetches Apple's runtime list over the network, so
+        // dry-run skips it and prints every configured install instead.
+        let installed_runtimes = if self.runner.dry_run {
+            HashSet::new()
+        } else {
+            match xcodes_installed_runtimes() {
+                Ok(runtimes) => runtimes,
+                Err(e) => {
+                    self.runner.fail("xcodes runtimes", e);
+                    return;
+                }
+            }
+        };
+        for runtime in &runtimes {
+            let label = format!("xcodes runtimes install {runtime}");
+            if installed_runtimes.contains(runtime) {
+                self.runner.skip(label, "already installed");
+            } else {
+                self.xcodes_command(label, ["runtimes", "install", runtime.as_str()]);
+            }
+        }
+    }
+    /// Runs one `xcodes` action and, on failure, annotates the recorded
+    /// result with the exit status and the usual causes.
+    fn xcodes_command<const N: usize>(&mut self, label: String, args: [&str; N]) -> bool {
+        if self.runner.command(label, "xcodes", args) {
+            return true;
+        }
+        let status = self.runner.last_status;
+        if let Some(result) = self.runner.results.last_mut() {
+            result.detail = format!(
+                "xcodes exited with status {status}; check Apple ID sign-in, free disk space, sudo access and macOS/Xcode compatibility in the output above"
+            );
+        }
+        false
+    }
+    /// The `.xcode-version` of the registered project containing the current
+    /// directory, read as untrusted data (never executed): a regular file of
+    /// at most 64 bytes holding one exact stable version.
+    fn project_xcode_version(&self) -> Result<Option<(PathBuf, String)>, String> {
+        let Ok(cwd) = env::current_dir() else {
+            return Ok(None);
+        };
+        let Some(root) = projects::find_root(&cwd) else {
+            return Ok(None);
+        };
+        let path = root.join(".xcode-version");
+        read_xcode_version_file(&path).map(|v| v.map(|v| (path, v)))
     }
     fn simple_if(
         &mut self,
@@ -1676,6 +1844,7 @@ impl App {
         } else {
             self.install_script("sdkman", "SDKMAN", "https://get.sdkman.io");
         }
+        self.xcode(false);
     }
     fn ensure(&mut self, command: &str, label: &str, installer: &str, args: &[&str]) {
         if have(command) {
@@ -2163,6 +2332,93 @@ fn parse_uv_tool_list(text: &str) -> HashSet<String> {
                 .then(|| normalize_python_name(name))
         })
         .collect()
+}
+
+/// One Xcode listed by `xcodes installed`.
+#[derive(Debug, PartialEq)]
+struct InstalledXcode {
+    key: [u32; 3],
+    selected: bool,
+}
+
+/// Runs the local, read-only `xcodes installed` query.
+fn xcodes_installed() -> Result<Vec<InstalledXcode>, String> {
+    let output = Command::new("xcodes")
+        .arg("installed")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(format!("exited with {}", output.status));
+    }
+    Ok(parse_xcodes_installed(&String::from_utf8_lossy(
+        &output.stdout,
+    )))
+}
+
+/// Parses `xcodes installed` lines such as
+/// `16.4 (16F6) (Selected) /Applications/Xcode-16.4.0.app`. Only stable
+/// releases count: the version must be directly followed by the `(build)`
+/// token, so `16.0 Beta 3 (…)` or `16.0 Release Candidate (…)` never match.
+fn parse_xcodes_installed(text: &str) -> Vec<InstalledXcode> {
+    text.lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            let key = xcode_version_key(parts.next()?)?;
+            parts.next()?.starts_with('(').then_some(())?;
+            Some(InstalledXcode {
+                key,
+                selected: line.contains("(Selected)"),
+            })
+        })
+        .collect()
+}
+
+/// Runs `xcodes runtimes` and returns the runtime names it marks as
+/// installed or bundled with the selected Xcode.
+fn xcodes_installed_runtimes() -> Result<HashSet<String>, String> {
+    let output = Command::new("xcodes")
+        .arg("runtimes")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(format!("exited with {}", output.status));
+    }
+    Ok(parse_xcodes_runtimes(&String::from_utf8_lossy(
+        &output.stdout,
+    )))
+}
+
+/// Parses `xcodes runtimes` lines such as `iOS 26.0 (Installed)` or
+/// `iOS 26.0 (Bundled with selected Xcode)` into installed runtime names.
+fn parse_xcodes_runtimes(text: &str) -> HashSet<String> {
+    text.lines()
+        .filter_map(|line| {
+            let (name, notes) = line.trim().split_once(" (")?;
+            (notes.contains("Installed") || notes.contains("Bundled")).then(|| name.to_owned())
+        })
+        .collect()
+}
+
+/// Reads a project `.xcode-version` as data. Missing files yield `None`;
+/// non-regular or oversized files and invalid contents are errors.
+fn read_xcode_version_file(path: &Path) -> Result<Option<String>, String> {
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    if !metadata.is_file() || metadata.len() > 64 {
+        return Err(format!(
+            "{}: expected a regular file of at most 64 bytes",
+            path.display()
+        ));
+    }
+    let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    parse_xcode_version_file(&text)
+        .map(Some)
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Whether the executable at `path` resolves into a pipx virtual environment
@@ -2931,6 +3187,7 @@ fn project_command(config: &Config, args: &[String]) -> Result<i32, String> {
                 runner: Runner::new(false),
                 brew_checked: false,
                 self_updated: false,
+                xcode_done: false,
             };
             let p = projects::load(&root)?;
             app.install_skills(false, Some((&root, &p)));
@@ -3514,6 +3771,53 @@ mod tests {
             Some("Homebrew")
         );
         assert!(npm_foreign_owner(&bin.join("other"), &root).is_some());
+    }
+    #[test]
+    fn parses_xcodes_installed_stable_versions_only() {
+        let text = "15.4 (15F31d) /Applications/Xcode-15.4.0.app\n\
+                    16.4 (16F6) (Selected) /Applications/Xcode-16.4.0.app\n\
+                    26.0 Beta 3 (17A5276g) /Applications/Xcode-26.0.0-Beta.3.app\n\
+                    garbage line\n";
+        assert_eq!(
+            parse_xcodes_installed(text),
+            vec![
+                InstalledXcode {
+                    key: [15, 4, 0],
+                    selected: false,
+                },
+                InstalledXcode {
+                    key: [16, 4, 0],
+                    selected: true,
+                },
+            ]
+        );
+    }
+    #[test]
+    fn parses_xcodes_runtimes_installed_markers() {
+        let text = "-- iOS --\niOS 17.0\niOS 18.0 (Bundled with selected Xcode)\niOS 26.0 (Installed)\n-- watchOS --\nwatchOS 11.0\n";
+        let installed = parse_xcodes_runtimes(text);
+        assert!(installed.contains("iOS 18.0"));
+        assert!(installed.contains("iOS 26.0"));
+        assert!(!installed.contains("iOS 17.0"));
+        assert!(!installed.contains("watchOS 11.0"));
+    }
+    #[test]
+    fn reads_xcode_version_file_strictly() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".xcode-version");
+        assert_eq!(read_xcode_version_file(&path).unwrap(), None);
+        fs::write(&path, "16.4\n").unwrap();
+        assert_eq!(
+            read_xcode_version_file(&path).unwrap(),
+            Some("16.4".to_string())
+        );
+        fs::write(&path, "16.0 Beta 3\n").unwrap();
+        assert!(read_xcode_version_file(&path).is_err());
+        fs::write(&path, "1".repeat(65)).unwrap();
+        assert!(read_xcode_version_file(&path).is_err());
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(read_xcode_version_file(&path).is_err());
     }
     #[test]
     fn selection_rules() {
@@ -4272,6 +4576,7 @@ esac
             runner: Runner::new(true),
             brew_checked: false,
             self_updated: false,
+            xcode_done: false,
         };
         app.brew_install();
 
@@ -4338,6 +4643,7 @@ esac
             runner: Runner::new(true),
             brew_checked: false,
             self_updated: false,
+            xcode_done: false,
         };
         app.brew_install();
 
@@ -4507,6 +4813,7 @@ echo "${MANUL_TEST_ACTUAL_SHA:-0000000000000000000000000000000000000000000000000
                 runner: Runner::new(false),
                 brew_checked: false,
                 self_updated: false,
+                xcode_done: false,
             }
         }
 

@@ -57,6 +57,15 @@ pub struct Config {
     /// Each entry is a PEP 508-style requirement such as `ruff` or
     /// `mkdocs[i18n]>=1.6,<2`.
     pub uv_tools: Vec<String>,
+    /// `[xcode].version`: exact stable Xcode version the opt-in `xcode` step
+    /// (and `manul init`) installs with xcodes. Empty disables Xcode
+    /// management entirely.
+    pub xcode_version: String,
+    /// `[xcode].select`: also run `xcodes select <version>` (needs sudo).
+    pub xcode_select: bool,
+    /// `[xcode].runtimes`: simulator runtimes such as `iOS 26.0`, installed
+    /// with `xcodes runtimes install "<runtime>"`.
+    pub xcode_runtimes: Vec<String>,
     pub config_dir: PathBuf,
 }
 
@@ -139,6 +148,67 @@ pub fn validate_flutter_version(value: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Parses an exact stable Xcode version (`MAJOR.MINOR` or
+/// `MAJOR.MINOR.PATCH`, ASCII digits only, at most 4 digits per component)
+/// into a comparable `[major, minor, patch]` key; `26.0` and `26.0.0` are
+/// equal. Beta/RC/prerelease strings, whitespace, and anything that could be
+/// read as an option are rejected by construction.
+pub fn xcode_version_key(value: &str) -> Option<[u32; 3]> {
+    let parts: Vec<&str> = value.split('.').collect();
+    if !(2..=3).contains(&parts.len()) {
+        return None;
+    }
+    let mut key = [0; 3];
+    for (slot, part) in key.iter_mut().zip(&parts) {
+        if part.is_empty() || part.len() > 4 || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        *slot = part.parse().ok()?;
+    }
+    Some(key)
+}
+
+/// Validates an Xcode version from `[xcode].version` or a project
+/// `.xcode-version` file (see [`xcode_version_key`]).
+pub fn validate_xcode_version(value: &str) -> Result<(), String> {
+    xcode_version_key(value).map(|_| ()).ok_or_else(|| {
+        format!(
+            "invalid Xcode version '{value}' (expected an exact stable version such as \"26.0\" or \"16.4.1\"; beta, RC and prerelease versions are not allowed)"
+        )
+    })
+}
+
+/// Simulator platforms accepted in `[xcode].runtimes`.
+pub const XCODE_RUNTIME_PLATFORMS: &[&str] = &["iOS", "watchOS", "tvOS", "visionOS"];
+
+/// Validates an `[xcode].runtimes` entry: exactly `<Platform> <version>`
+/// separated by a single space, where the platform is one of
+/// [`XCODE_RUNTIME_PLATFORMS`] (case-sensitive) and the version is an exact
+/// stable version (e.g. `iOS 26.0`). Returns the platform and version key
+/// for duplicate detection.
+pub fn xcode_runtime_key(value: &str) -> Option<(&str, [u32; 3])> {
+    let (platform, version) = value.split_once(' ')?;
+    if !XCODE_RUNTIME_PLATFORMS.contains(&platform) {
+        return None;
+    }
+    Some((platform, xcode_version_key(version)?))
+}
+
+/// Reads the contents of a project `.xcode-version` file as untrusted data:
+/// exactly one non-empty line (surrounding whitespace and a trailing newline
+/// are ignored) holding an exact stable Xcode version.
+pub fn parse_xcode_version_file(text: &str) -> Result<String, String> {
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let version = lines
+        .next()
+        .ok_or_else(|| "empty file (expected one Xcode version)".to_string())?;
+    if lines.next().is_some() {
+        return Err("expected exactly one line with an Xcode version".into());
+    }
+    validate_xcode_version(version)?;
+    Ok(version.to_owned())
+}
+
 /// Resolves `$HOME` to a trustworthy, absolute, non-root directory.
 ///
 /// Never falls back to `/`: an unset, empty, relative, or root `HOME`
@@ -180,6 +250,7 @@ fn default_steps() -> Vec<StepConfig> {
         ("android-skills", true),
         ("flutter", true),
         ("sdk", true),
+        ("xcode", false),
         ("rust", true),
         ("cargo-tools", false),
         ("npm-tools", true),
@@ -296,6 +367,9 @@ impl Default for Config {
             cargo_update_all: false,
             npm_tools: Vec::new(),
             uv_tools: Vec::new(),
+            xcode_version: String::new(),
+            xcode_select: false,
+            xcode_runtimes: Vec::new(),
             config_dir: env::var_os("MANUL_CONFIG_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| home_dir().unwrap_or_default().join(".config/manul")),
@@ -408,6 +482,7 @@ impl Config {
                 "cargo" => self.apply_cargo(value, source)?,
                 "npm" => self.apply_npm(value, source)?,
                 "uv" => self.apply_uv(value, source)?,
+                "xcode" => self.apply_xcode(value, source)?,
                 _ => return Err(format!("manul: {source}: unknown key '{key}'")),
             }
         }
@@ -549,6 +624,51 @@ impl Config {
                     self.uv_tools = tools;
                 }
                 _ => return Err(format!("manul: {source}: unknown key '{key}' in [uv]")),
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies the strictly validated `[xcode]` table. Apple credentials are
+    /// deliberately not configurable here; xcodes prompts for them itself.
+    fn apply_xcode(&mut self, value: toml::Value, source: &str) -> Result<(), String> {
+        let table = value
+            .as_table()
+            .ok_or_else(|| format!("manul: {source}: [xcode] must be a table"))?;
+        for (key, value) in table {
+            match key.as_str() {
+                "version" => {
+                    let version = string(value.clone(), source, key)?;
+                    if !version.is_empty() {
+                        validate_xcode_version(&version)
+                            .map_err(|e| format!("manul: {source}: [xcode].version: {e}"))?;
+                    }
+                    self.xcode_version = version;
+                }
+                "select" => {
+                    self.xcode_select = value.as_bool().ok_or_else(|| {
+                        format!("manul: {source}: 'select' in [xcode] expects a bool")
+                    })?;
+                }
+                "runtimes" => {
+                    let runtimes = strings(value.clone(), source, key)?;
+                    let mut seen = std::collections::BTreeSet::new();
+                    for runtime in &runtimes {
+                        let parsed = xcode_runtime_key(runtime).ok_or_else(|| {
+                            format!(
+                                "manul: {source}: invalid runtime '{runtime}' in [xcode].runtimes (expected \"<Platform> <version>\" with one space, Platform one of {}, and an exact stable version such as \"iOS 26.0\")",
+                                XCODE_RUNTIME_PLATFORMS.join(", ")
+                            )
+                        })?;
+                        if !seen.insert(parsed) {
+                            return Err(format!(
+                                "manul: {source}: duplicate runtime '{runtime}' in [xcode].runtimes"
+                            ));
+                        }
+                    }
+                    self.xcode_runtimes = runtimes;
+                }
+                _ => return Err(format!("manul: {source}: unknown key '{key}' in [xcode]")),
             }
         }
         Ok(())
@@ -1046,6 +1166,18 @@ pub const USER_CONFIG_TEMPLATE: &str = r#"# manul user config (TOML)
 #[uv]
 #tools = ["ruff", "pre-commit", "mkdocs>=1.6,<2"]
 
+# Exact Xcode version managed with xcodes by the opt-in `xcode` step
+# (`manul xcode`) and by `manul init`; never part of the default update run.
+# Only exact stable versions (e.g. "26.0", "16.4.1") are accepted. select = true
+# runs `xcodes select` (sudo prompt). Runtimes are "<Platform> <version>" with
+# Platform one of iOS, watchOS, tvOS, visionOS. A registered project's
+# .xcode-version overrides version when manul runs inside it. Apple ID
+# credentials are never stored here; xcodes prompts for them.
+#[xcode]
+#version = "26.0"
+#select = false
+#runtimes = ["iOS 26.0"]
+
 #[skill_groups]
 #web = ["gh:owner/repo|skills/react-skill"]
 "#;
@@ -1439,6 +1571,97 @@ mod tests {
         assert_eq!(normalize_python_name("Pre_Commit"), "pre-commit");
         assert_eq!(normalize_python_name("zope.interface"), "zope-interface");
         assert_eq!(normalize_python_name("a--_b"), "a-b");
+    }
+    #[test]
+    fn xcode_defaults_to_disabled_opt_in_step() {
+        let c = Config::default();
+        assert!(c.xcode_version.is_empty());
+        assert!(!c.xcode_select);
+        assert!(c.xcode_runtimes.is_empty());
+        assert!(
+            !c.steps
+                .iter()
+                .find(|step| step.id == "xcode")
+                .unwrap()
+                .enabled
+        );
+    }
+    #[test]
+    fn parses_xcode_table() {
+        let mut c = Config::default();
+        c.apply_str(
+            "[xcode]\nversion = \"26.0\"\nselect = true\nruntimes = [\"iOS 26.0\", \"visionOS 26.0\", \"watchOS 26.0.1\"]",
+            "x",
+        )
+        .unwrap();
+        assert_eq!(c.xcode_version, "26.0");
+        assert!(c.xcode_select);
+        assert_eq!(
+            c.xcode_runtimes,
+            vec!["iOS 26.0", "visionOS 26.0", "watchOS 26.0.1"]
+        );
+        c.apply_str("[xcode]\nversion = \"16.4.1\"\nruntimes = []", "x")
+            .unwrap();
+        assert_eq!(c.xcode_version, "16.4.1");
+        assert!(c.xcode_runtimes.is_empty());
+    }
+    #[test]
+    fn rejects_invalid_xcode_table() {
+        for bad in [
+            "[xcode]\nversion = \"26.0 Beta 3\"",
+            "[xcode]\nversion = \"26.1-rc\"",
+            "[xcode]\nversion = \"26.0b3\"",
+            "[xcode]\nversion = \"-26.0\"",
+            "[xcode]\nversion = \"--latest\"",
+            "[xcode]\nversion = \" 26.0\"",
+            "[xcode]\nversion = \"26\"",
+            "[xcode]\nversion = \"26.0.0.1\"",
+            "[xcode]\nversion = \"26..0\"",
+            "[xcode]\nversion = \"26.0\\n\"",
+            "[xcode]\nversion = 26.0",
+            "[xcode]\nselect = \"yes\"",
+            "[xcode]\nruntimes = \"iOS 26.0\"",
+            "[xcode]\nruntimes = [\"iOS\"]",
+            "[xcode]\nruntimes = [\"ios 26.0\"]",
+            "[xcode]\nruntimes = [\"macOS 26.0\"]",
+            "[xcode]\nruntimes = [\"iOS  26.0\"]",
+            "[xcode]\nruntimes = [\"iOS 26.0-beta1\"]",
+            "[xcode]\nruntimes = [\"-iOS 26.0\"]",
+            "[xcode]\nruntimes = [\"iOS 26.0\", \"iOS 26.0.0\"]",
+            "[xcode]\napple_id = \"me@example.com\"",
+            "[xcode]\npassword = \"secret\"",
+            "xcode = \"26.0\"",
+        ] {
+            let err = Config::default().apply_str(bad, "x").unwrap_err();
+            assert!(
+                err.contains("xcode") || err.contains("Xcode") || err.contains("expects"),
+                "{bad}: {err}"
+            );
+        }
+    }
+    #[test]
+    fn xcode_version_keys_normalize_patch() {
+        assert_eq!(xcode_version_key("26.0"), Some([26, 0, 0]));
+        assert_eq!(xcode_version_key("26.0.0"), xcode_version_key("26.0"));
+        assert_eq!(xcode_version_key("16.4.1"), Some([16, 4, 1]));
+        assert_eq!(xcode_version_key("+16.4"), None);
+        assert_eq!(xcode_version_key("16.4 "), None);
+    }
+    #[test]
+    fn parses_xcode_version_files_as_data() {
+        assert_eq!(parse_xcode_version_file("16.4\n").unwrap(), "16.4");
+        assert_eq!(
+            parse_xcode_version_file("  26.0.1\r\n\n").unwrap(),
+            "26.0.1"
+        );
+        for bad in ["", "\n", "16.4\n26.0\n", "16.0 Beta 3", "$(id)", "--latest"] {
+            assert!(parse_xcode_version_file(bad).is_err(), "{bad:?}");
+        }
+    }
+    #[test]
+    fn user_template_documents_xcode_table() {
+        assert!(USER_CONFIG_TEMPLATE.contains("#[xcode]"));
+        assert!(USER_CONFIG_TEMPLATE.contains("#version = \"26.0\""));
     }
     #[test]
     fn user_template_documents_uv_table() {

@@ -152,6 +152,19 @@ flutter_upgrade_mode = "force"  # "safe" (default) or "force"
 
 Any other value is rejected as a configuration error.
 
+To switch the Flutter SDK to a specific channel before upgrading, set
+`flutter_channel`. Manul then runs `flutter channel <value>` followed by the
+upgrade; if channel selection fails, the step is recorded as failed and the
+upgrade is skipped. The empty default leaves the current channel unchanged.
+
+```toml
+flutter_channel = "stable"  # e.g. "stable", "beta", "main"; "" = unchanged
+```
+
+Values must match `[A-Za-z0-9._-]` and must not start with `-`; anything else
+is rejected as a configuration error. Exact SDK version pinning is out of scope
+for the recurring update step.
+
 ## Project skills
 
 Projects declare their skill requirements in a safe, literal-only

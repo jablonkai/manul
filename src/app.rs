@@ -426,11 +426,7 @@ impl App {
                 }
             }
             "android-skills" => self.install_skills(true, None),
-            "flutter" => {
-                let args = self.config.flutter_upgrade_mode.upgrade_args();
-                let label = flutter_upgrade_label(args);
-                self.simple_if("flutter", &label, "flutter", args, "not installed", true);
-            }
+            "flutter" => self.flutter(),
             "sdk" => self.sdk(),
             "rust" => self.simple_if(
                 "rustup",
@@ -513,6 +509,26 @@ impl App {
             ),
             _ => {}
         }
+    }
+    /// Optionally selects the configured Flutter channel, then upgrades.
+    /// A failed channel selection records the failure and skips the upgrade.
+    fn flutter(&mut self) {
+        let args = self.config.flutter_upgrade_mode.upgrade_args();
+        let label = flutter_upgrade_label(args);
+        if !have("flutter") {
+            self.runner.skip(label, "not installed");
+            return;
+        }
+        let channel = self.config.flutter_channel.clone();
+        if !channel.is_empty() {
+            let channel_args = flutter_channel_args(&channel);
+            let channel_label = flutter_upgrade_label(&channel_args);
+            if !self.runner.command(channel_label, "flutter", channel_args) {
+                self.runner.skip(label, "flutter channel selection failed");
+                return;
+            }
+        }
+        self.runner.command(label, "flutter", args);
     }
     fn simple_if(
         &mut self,
@@ -1562,6 +1578,11 @@ fn flutter_upgrade_label(args: &[&str]) -> String {
         .join(" ")
 }
 
+/// Arguments for `flutter channel <channel>`; the channel is one argument.
+fn flutter_channel_args(channel: &str) -> [&str; 2] {
+    ["channel", channel]
+}
+
 fn flutter_platform(os: &str) -> Result<FlutterPlatform, String> {
     match os {
         "macos" => Ok(FlutterPlatform {
@@ -2404,6 +2425,12 @@ mod tests {
             flutter_upgrade_label(FlutterUpgradeMode::Force.upgrade_args()),
             "flutter upgrade --force"
         );
+    }
+    #[test]
+    fn flutter_channel_command_passes_single_argument() {
+        let args = flutter_channel_args("beta");
+        assert_eq!(args, ["channel", "beta"]);
+        assert_eq!(flutter_upgrade_label(&args), "flutter channel beta");
     }
     #[test]
     fn selection_rules() {

@@ -56,10 +56,11 @@ steps = [
 # Skills
 # ---------------------------------------------------------------------------
 
-# Agents that get every enabled skill globally. Passed to the skills.sh CLI's
-# --agent flag; it owns placement (a canonical copy in ~/.agents/skills,
-# symlinked into each agent's dir). `common` maps to skills.sh's `universal`
-# name (~/.agents/skills). Any skills.sh-supported agent name works here.
+# Agents that get every enabled skill. Each maps to a `gh skill install`
+# placement: `claude-code` → ~/.claude/skills (--scope user),
+# `antigravity` → ~/.gemini/antigravity/skills (--scope user), and `common`
+# → ~/.agents/skills via `--agent universal --dir` (gh's universal user-scope
+# directory differs, so manul pins the shared ~/.agents/skills location).
 #skill_targets = ["claude-code", "antigravity", "common"]
 
 # Skill groups installed globally by the skills/android-skills steps.
@@ -68,10 +69,11 @@ steps = [
 #enabled_groups = ["base", "kmp", "android", "flutter"]
 
 # One-off skills outside any group. Entry format decides the installer:
-#   "gh:OWNER/REPO|PATH"  a skill from any GitHub repo (PATH contains SKILL.md)
-#   "android:NAME"        a skill from the android/skills repo, selected by name
-# Both install via the skills.sh CLI.
-#extra_skills = ["gh:owner/repo|skills/my-skill", "android:some-skill"]
+#   "gh:OWNER/REPO|PATH"         a skill from any GitHub repo (PATH contains SKILL.md)
+#   "gh:OWNER/REPO|PATH@VERSION" pinned to a git tag or commit SHA (never updated)
+#   "android:NAME"               a skill from the android/skills repo, selected by name
+# All install via `gh skill install` (installed skills update via `gh skill update`).
+#extra_skills = ["gh:owner/repo|skills/my-skill", "gh:owner/repo|skills/pinned@v1.2.0", "android:some-skill"]
 
 # ---------------------------------------------------------------------------
 # Sync sources (agents + global CLAUDE.md steps)

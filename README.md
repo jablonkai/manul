@@ -58,6 +58,7 @@ whalebrew = ["whalebrew/wget"]
 
 [skill_groups]
 web = ["gh:owner/repo|skills/react-skill"]
+pinned = ["gh:owner/repo|skills/stable-skill@v1.2.0"]
 
 [skill_groups_extra]
 base = ["gh:owner/repo|skills/another-skill"]
@@ -143,9 +144,14 @@ confirmation; Manul does not pass `--force`.
 Projects declare their skill requirements in a safe, literal-only
 `.manul.conf`:
 
+Skills install via `gh skill install` (missing skills) and `gh skill update`
+(installed skills); an optional `@VERSION` suffix pins a skill to a git tag or
+commit SHA. Android skills are global-only — `android:` entries inside a
+project config are ignored with a warning.
+
 ```bash
 SKILL_GROUPS=(flutter firebase)
-EXTRA_SKILLS=("gh:owner/repo|skills/my-skill" "android:adaptive")
+EXTRA_SKILLS=("gh:owner/repo|skills/my-skill")
 TARGETS=(claude-code agents)
 ```
 

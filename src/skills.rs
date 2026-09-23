@@ -1,8 +1,16 @@
 use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, PartialEq)]
+pub struct GithubSkill {
+    pub repo: String,
+    pub path: String,
+    pub version: Option<String>,
+}
 
 #[derive(Debug, Default, PartialEq)]
 pub struct ResolvedSkills {
-    pub github: Vec<(String, String)>,
+    pub github: Vec<GithubSkill>,
     pub android: Vec<String>,
     pub warnings: Vec<String>,
 }
@@ -30,16 +38,28 @@ pub fn resolve(
             continue;
         }
         if let Some(spec) = entry.strip_prefix("gh:") {
-            let Some((repo, path)) = spec.split_once('|') else {
+            let Some((repo, rest)) = spec.split_once('|') else {
                 out.warnings
                     .push(format!("skipping malformed gh: skill entry: {entry}"));
                 continue;
             };
-            if !valid_repo(repo) || path.is_empty() || path.starts_with('-') {
+            let (path, version) = match rest.rsplit_once('@') {
+                Some((path, version)) => (path, Some(version)),
+                None => (rest, None),
+            };
+            if !valid_repo(repo)
+                || path.is_empty()
+                || path.starts_with('-')
+                || !version.is_none_or(valid_version)
+            {
                 out.warnings
                     .push(format!("skipping malformed gh: skill entry: {entry}"));
             } else {
-                out.github.push((repo.into(), path.into()));
+                out.github.push(GithubSkill {
+                    repo: repo.into(),
+                    path: path.into(),
+                    version: version.map(str::to_owned),
+                });
             }
         } else if let Some(name) = entry.strip_prefix("android:") {
             if name.is_empty() || name.starts_with('-') {
@@ -56,6 +76,13 @@ pub fn resolve(
     Ok(out)
 }
 
+fn valid_version(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('-')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-+".contains(c))
+}
+
 fn valid_repo(s: &str) -> bool {
     let Some((owner, repo)) = s.split_once('/') else {
         return false;
@@ -66,38 +93,49 @@ fn valid_repo(s: &str) -> bool {
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || "_.-/".contains(c))
 }
-pub fn agents(targets: &[String]) -> Vec<String> {
-    let mut seen = HashSet::new();
-    targets
-        .iter()
-        .map(|s| {
-            if s == "common" || s == "agents" {
-                "universal".into()
-            } else {
-                s.clone()
-            }
-        })
-        .filter(|s| seen.insert(s.clone()))
-        .collect()
+
+pub fn skill_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
 }
-pub fn by_repo(skills: &ResolvedSkills) -> Vec<(String, Vec<String>)> {
-    let mut order = Vec::new();
-    let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (repo, path) in &skills.github {
-        if !map.contains_key(repo) {
-            order.push(repo.clone());
+
+/// Install placement for one skill target: the `gh skill` agent name, the
+/// on-disk skills directory (used for the already-installed check) and whether
+/// the directory is custom (`--dir`) instead of a `--scope` managed by gh.
+#[derive(Debug, PartialEq)]
+pub struct SkillTarget {
+    pub name: String,
+    pub agent: String,
+    pub dir: PathBuf,
+    pub custom_dir: bool,
+}
+
+pub fn skill_targets(targets: &[String], base: &Path) -> (Vec<SkillTarget>, Vec<String>) {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    let mut warnings = Vec::new();
+    for target in targets {
+        let mapped = match target.as_str() {
+            "common" | "agents" => Some(("universal", ".agents/skills", true)),
+            "claude-code" => Some(("claude-code", ".claude/skills", false)),
+            "antigravity" => Some(("antigravity", ".gemini/antigravity/skills", false)),
+            _ => None,
+        };
+        match mapped {
+            Some((agent, sub, custom_dir)) => {
+                if !seen.insert(agent) {
+                    continue;
+                }
+                out.push(SkillTarget {
+                    name: target.clone(),
+                    agent: agent.into(),
+                    dir: base.join(sub),
+                    custom_dir,
+                })
+            }
+            None => warnings.push(format!("unsupported skill target: {target}")),
         }
-        map.entry(repo.clone())
-            .or_default()
-            .push(path.rsplit('/').next().unwrap_or(path).into());
     }
-    order
-        .into_iter()
-        .map(|r| {
-            let names = map.remove(&r).unwrap();
-            (r, names)
-        })
-        .collect()
+    (out, warnings)
 }
 
 #[cfg(test)]
@@ -115,11 +153,41 @@ mod tests {
             &["android:b".into(), "gh:-x|--bad".into()],
         )
         .unwrap();
-        assert_eq!(r.github, vec![("o/r".into(), "skills/a".into())]);
-        assert_eq!(r.android, vec!["b"]);
         assert_eq!(
-            agents(&["common".into(), "agents".into()]),
-            vec!["universal"]
+            r.github,
+            vec![GithubSkill {
+                repo: "o/r".into(),
+                path: "skills/a".into(),
+                version: None
+            }]
+        );
+        assert_eq!(r.android, vec!["b"]);
+    }
+    #[test]
+    fn resolves_version_pins() {
+        let r = resolve(
+            &BTreeMap::new(),
+            &[],
+            &[
+                "gh:o/r|skills/a@v1.2.0".into(),
+                "gh:o/r|skills/b@v1.2.0+3".into(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            r.github,
+            vec![
+                GithubSkill {
+                    repo: "o/r".into(),
+                    path: "skills/a".into(),
+                    version: Some("v1.2.0".into())
+                },
+                GithubSkill {
+                    repo: "o/r".into(),
+                    path: "skills/b".into(),
+                    version: Some("v1.2.0+3".into())
+                },
+            ]
         );
     }
     #[test]
@@ -137,32 +205,60 @@ mod tests {
             &[],
             &[
                 "gh:owner/repo|skills/ok".into(),
+                "gh:owner/repo|skills/ok@v1.0".into(),
                 "gh:-x/repo|--dir".into(),
+                "gh:owner/repo|skills/bad@-x".into(),
+                "gh:owner/repo|skills/bad@v 1".into(),
                 "android:-rf".into(),
                 "other:value".into(),
             ],
         )
         .unwrap();
-        assert_eq!(r.github.len(), 1);
+        assert_eq!(r.github.len(), 2);
         assert!(r.android.is_empty());
-        assert_eq!(r.warnings.len(), 3);
+        assert_eq!(r.warnings.len(), 5);
     }
     #[test]
-    fn groups_github_skills_by_first_seen_repository_order() {
-        let resolved = ResolvedSkills {
-            github: vec![
-                ("z/repo".into(), "skills/a".into()),
-                ("a/repo".into(), "nested/b".into()),
-                ("z/repo".into(), "skills/c".into()),
+    fn extracts_skill_name_from_path() {
+        assert_eq!(skill_name("skills/a"), "a");
+        assert_eq!(skill_name("nested/deep/b"), "b");
+        assert_eq!(skill_name("plain"), "plain");
+    }
+    #[test]
+    fn maps_targets_to_placement() {
+        let (targets, warnings) = skill_targets(
+            &[
+                "claude-code".into(),
+                "antigravity".into(),
+                "common".into(),
+                "agents".into(),
+                "codex".into(),
             ],
-            ..Default::default()
-        };
+            Path::new("/base"),
+        );
         assert_eq!(
-            by_repo(&resolved),
+            targets,
             vec![
-                ("z/repo".into(), vec!["a".into(), "c".into()]),
-                ("a/repo".into(), vec!["b".into()]),
+                SkillTarget {
+                    name: "claude-code".into(),
+                    agent: "claude-code".into(),
+                    dir: PathBuf::from("/base/.claude/skills"),
+                    custom_dir: false
+                },
+                SkillTarget {
+                    name: "antigravity".into(),
+                    agent: "antigravity".into(),
+                    dir: PathBuf::from("/base/.gemini/antigravity/skills"),
+                    custom_dir: false
+                },
+                SkillTarget {
+                    name: "common".into(),
+                    agent: "universal".into(),
+                    dir: PathBuf::from("/base/.agents/skills"),
+                    custom_dir: true
+                },
             ]
         );
+        assert_eq!(warnings, vec!["unsupported skill target: codex"]);
     }
 }

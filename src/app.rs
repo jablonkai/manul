@@ -63,7 +63,7 @@ const STEPS: &[Step] = &[
     },
     Step {
         id: "android-skills",
-        title: "Android skills: install/update via skills.sh",
+        title: "Android skills: install/update via gh skill",
     },
     Step {
         id: "flutter",
@@ -87,7 +87,7 @@ const STEPS: &[Step] = &[
     },
     Step {
         id: "skills",
-        title: "Agent skills: install/update via skills.sh",
+        title: "Agent skills: install/update via gh skill",
     },
     Step {
         id: "projects",
@@ -793,25 +793,15 @@ impl App {
             }
         }
     }
-    fn skills_command() -> Option<Vec<String>> {
-        if have("skills") {
-            Some(vec!["skills".into()])
-        } else if have("npx") {
-            Some(vec!["npx".into(), "--yes".into(), "skills@latest".into()])
-        } else {
-            None
-        }
-    }
     fn install_skills(
         &mut self,
         android_only: bool,
         project: Option<(&Path, &projects::ProjectConfig)>,
     ) {
-        let Some(mut command) = Self::skills_command() else {
-            self.runner
-                .skip("skills", "skills.sh CLI unavailable (needs npx or skills)");
+        if !have("gh") {
+            self.runner.skip("skills", "gh CLI not installed");
             return;
-        };
+        }
         let (selected, extras, targets) = match project {
             Some((_, p)) => (&p.groups, &p.skills, &p.targets),
             None => (
@@ -830,52 +820,125 @@ impl App {
         for warning in &resolved.warnings {
             eprintln!("warning: {warning}");
         }
-        let agents = skills::agents(targets);
-        let cwd = project.map(|(p, _)| p);
+        let base = match project {
+            Some((root, _)) => root.to_path_buf(),
+            None => home(),
+        };
+        let cwd = project.map(|(root, _)| root);
+        let (targets, warnings) = skills::skill_targets(targets, &base);
+        for warning in &warnings {
+            eprintln!("warning: {warning}");
+        }
         if android_only {
             if resolved.android.is_empty() {
                 self.runner
                     .skip("android skills", "no android skills in enabled groups");
                 return;
             }
-            let mut args = command.split_off(1);
-            args.extend(["add".into(), "android/skills".into(), "-s".into()]);
-            args.extend(resolved.android);
-            args.push("-a".into());
-            args.extend(agents);
-            if cwd.is_none() {
-                args.push("-g".into());
-            }
-            args.push("-y".into());
-            if let Some(dir) = cwd {
-                self.runner
-                    .command_at("skills add android/skills", dir, &command[0], args);
-            } else {
-                self.runner
-                    .command("skills add android/skills", &command[0], args);
+            for name in &resolved.android {
+                self.gh_skill(cwd, "android/skills", name, None, &targets);
             }
             return;
         }
-        for (repo, names) in skills::by_repo(&resolved) {
-            let mut args = command[1..].to_vec();
-            args.extend(["add".into(), repo.clone(), "-s".into()]);
-            args.extend(names);
-            args.push("-a".into());
-            args.extend(agents.clone());
-            if cwd.is_none() {
-                args.push("-g".into());
+        if project.is_some() && !resolved.android.is_empty() {
+            eprintln!(
+                "warning: ignoring android skill entries in project config (android skills are global-only): {}",
+                resolved.android.join(", ")
+            );
+        }
+        for skill in &resolved.github {
+            self.gh_skill(
+                cwd,
+                &skill.repo,
+                &skill.path,
+                skill.version.as_deref(),
+                &targets,
+            );
+        }
+    }
+    fn gh_skill(
+        &mut self,
+        root: Option<&Path>,
+        repo: &str,
+        skill_arg: &str,
+        version: Option<&str>,
+        targets: &[skills::SkillTarget],
+    ) {
+        let name = skills::skill_name(skill_arg);
+        let mut installed_known = false;
+        let mut installed_common: Option<&skills::SkillTarget> = None;
+        for target in targets {
+            if target.dir.join(name).join("SKILL.md").is_file() {
+                if target.custom_dir {
+                    installed_common = Some(target);
+                } else {
+                    installed_known = true;
+                }
+                self.runner.skip_without_summary(
+                    format!("gh skill install {name} → {}", target.name),
+                    "already installed, will update",
+                );
+                continue;
             }
-            args.push("-y".into());
-            if let Some(dir) = cwd {
-                self.runner
-                    .command_at(format!("skills add {repo}"), dir, &command[0], args);
+            let mut args: Vec<String> = vec![
+                "skill".into(),
+                "install".into(),
+                repo.into(),
+                match version {
+                    Some(v) => format!("{skill_arg}@{v}"),
+                    None => skill_arg.into(),
+                },
+                "--agent".into(),
+                target.agent.clone(),
+            ];
+            if target.custom_dir {
+                args.push("--dir".into());
+                args.push(target.dir.display().to_string());
             } else {
-                self.runner
-                    .command(format!("skills add {repo}"), &command[0], args);
+                args.push("--scope".into());
+                args.push(if root.is_some() { "project" } else { "user" }.into());
+            }
+            args.push("--force".into());
+            let label = format!("gh skill install {name} → {}", target.name);
+            match root {
+                Some(dir) => {
+                    self.runner.command_at(label, dir, "gh", args);
+                }
+                None => {
+                    self.runner.command(label, "gh", args);
+                }
             }
         }
-        if !resolved.android.is_empty() && project.is_some() {
-            self.install_skills(true, project);
+        if !installed_known && installed_common.is_none() {
+            return;
+        }
+        if version.is_some() {
+            self.runner
+                .skip_without_summary(format!("gh skill update {name}"), "pinned version");
+            return;
+        }
+        let mut run_update = |label: String, args: Vec<String>| match root {
+            Some(root) => self.runner.command_at(label, root, "gh", args),
+            None => self.runner.command(label, "gh", args),
+        };
+        if installed_known {
+            run_update(
+                format!("gh skill update {name}"),
+                vec!["skill".into(), "update".into(), name.into(), "--all".into()],
+            );
+        }
+        if let Some(common) = installed_common {
+            run_update(
+                format!("gh skill update {name} → {}", common.name),
+                vec![
+                    "skill".into(),
+                    "update".into(),
+                    name.into(),
+                    "--dir".into(),
+                    common.dir.display().to_string(),
+                    "--all".into(),
+                ],
+            );
         }
     }
     fn refresh_projects(&mut self) {
@@ -1189,7 +1252,6 @@ impl App {
         }
         if have("npm") {
             for (cmd, pkg) in [
-                ("skills", "skills@latest"),
                 ("ctx7", "ctx7@latest"),
                 ("playwright-cli", "@playwright/cli@latest"),
             ] {

@@ -110,6 +110,12 @@ steps = [
 # local Flutter SDK framework/engine changes. Any other value is an error.
 #flutter_upgrade_mode = "safe"
 
+# Optional Flutter channel selected via `flutter channel <value>` before the
+# upgrade. Empty (default) leaves the current channel unchanged. If selecting
+# the channel fails, the upgrade is skipped. Allowed characters: A-Z a-z 0-9
+# . _ - (must not start with '-'); anything else is an error.
+#flutter_channel = "stable"
+
 # Android SDK packages `manul init` installs via sdkmanager.
 #android_sdk_packages = [
 #  "platform-tools",

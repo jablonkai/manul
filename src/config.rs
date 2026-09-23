@@ -24,6 +24,9 @@ pub struct Config {
     pub pin_sha256: Vec<String>,
     pub flutter_dir: PathBuf,
     pub flutter_upgrade_mode: FlutterUpgradeMode,
+    /// Optional Flutter channel selected before upgrading; empty leaves the
+    /// SDK's current channel unchanged.
+    pub flutter_channel: String,
     pub source_repo: String,
     pub agents_path: String,
     pub claude_md_path: String,
@@ -68,6 +71,30 @@ impl FlutterUpgradeMode {
             Self::Force => &["upgrade", "--force"],
         }
     }
+}
+
+/// Validates a `flutter_channel` value. Empty means "leave the channel
+/// unchanged". Otherwise the value is passed to `flutter channel` as a single
+/// argument, so it must not look like an option and must only contain
+/// `[A-Za-z0-9._-]`.
+pub fn validate_flutter_channel(value: &str) -> Result<(), String> {
+    if value.is_empty() {
+        return Ok(());
+    }
+    if value.starts_with('-') {
+        return Err(format!(
+            "invalid flutter_channel '{value}' (must not start with '-')"
+        ));
+    }
+    if !value
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return Err(format!(
+            "invalid flutter_channel '{value}' (allowed characters: A-Z a-z 0-9 . _ -)"
+        ));
+    }
+    Ok(())
 }
 
 /// Resolves `$HOME` to a trustworthy, absolute, non-root directory.
@@ -205,6 +232,7 @@ impl Default for Config {
             pin_sha256: Vec::new(),
             flutter_dir: home_dir().unwrap_or_default().join("Utils/flutter"),
             flutter_upgrade_mode: FlutterUpgradeMode::Safe,
+            flutter_channel: String::new(),
             source_repo: "jablonkai/agent-tools".into(),
             agents_path: "agents".into(),
             claude_md_path: "instructions/CLAUDE.md".into(),
@@ -304,6 +332,12 @@ impl Config {
                     self.flutter_upgrade_mode =
                         FlutterUpgradeMode::parse(&string(value, source, &key)?)
                             .map_err(|e| format!("manul: {source}: {e}"))?
+                }
+                "flutter_channel" => {
+                    let channel = string(value, source, &key)?;
+                    validate_flutter_channel(&channel)
+                        .map_err(|e| format!("manul: {source}: {e}"))?;
+                    self.flutter_channel = channel;
                 }
                 "source_repo" => self.source_repo = string(value, source, &key)?,
                 "agents_path" => self.agents_path = string(value, source, &key)?,
@@ -649,6 +683,7 @@ fn is_root_key(key: &str) -> bool {
             | "pin_sha256"
             | "flutter_dir"
             | "flutter_upgrade_mode"
+            | "flutter_channel"
             | "source_repo"
             | "agents_path"
             | "claude_md_path"
@@ -687,6 +722,9 @@ pub const USER_CONFIG_TEMPLATE: &str = r#"# manul user config (TOML)
 # "safe" (default) runs `flutter upgrade`; "force" adds --force and discards
 # local Flutter SDK changes.
 #flutter_upgrade_mode = "safe"
+# Optional Flutter channel (e.g. "stable", "beta") selected via
+# `flutter channel` before upgrading; empty (default) keeps the current one.
+#flutter_channel = ""
 
 #[brew]
 #taps = ["tw93/tap"]
@@ -749,6 +787,45 @@ mod tests {
                 .unwrap_err();
             assert!(err.contains("flutter_upgrade_mode"), "{bad}: {err}");
         }
+    }
+    #[test]
+    fn flutter_channel_defaults_to_empty() {
+        assert!(Config::default().flutter_channel.is_empty());
+    }
+    #[test]
+    fn parses_flutter_channel() {
+        let mut c = Config::default();
+        c.apply_str("flutter_channel = \"beta\"", "x").unwrap();
+        assert_eq!(c.flutter_channel, "beta");
+        c.apply_str("flutter_channel = \"release-3.24_x.y\"", "x")
+            .unwrap();
+        assert_eq!(c.flutter_channel, "release-3.24_x.y");
+        c.apply_str("flutter_channel = \"\"", "x").unwrap();
+        assert!(c.flutter_channel.is_empty());
+    }
+    #[test]
+    fn rejects_invalid_flutter_channel() {
+        for bad in [
+            "\"-beta\"",
+            "\"--help\"",
+            "\"be ta\"",
+            "\" beta\"",
+            "\"beta\\n\"",
+            "\"beta;rm\"",
+            "\"beta/x\"",
+            "\"béta\"",
+            "true",
+            "[\"beta\"]",
+        ] {
+            let err = Config::default()
+                .apply_str(&format!("flutter_channel = {bad}"), "x")
+                .unwrap_err();
+            assert!(err.contains("flutter_channel"), "{bad}: {err}");
+        }
+    }
+    #[test]
+    fn user_template_documents_flutter_channel() {
+        assert!(USER_CONFIG_TEMPLATE.contains("#flutter_channel = \"\""));
     }
     #[test]
     fn user_template_documents_flutter_upgrade_mode() {

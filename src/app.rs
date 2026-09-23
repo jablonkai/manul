@@ -3105,12 +3105,23 @@ fn verify_manul_binary(staged: &Path, expected_version: &str) -> Result<(), Stri
             return Err("replacement binary is not executable".to_owned());
         }
     }
-    let output = Command::new(staged)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|e| format!("replacement binary does not run: {e}"))?;
+    // A process forked concurrently while the staged file was still open for
+    // writing can briefly hold that descriptor, making exec fail with ETXTBSY.
+    let mut attempts = 0;
+    let output = loop {
+        match Command::new(staged)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 20 => {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            result => break result.map_err(|e| format!("replacement binary does not run: {e}"))?,
+        }
+    };
     let reported = String::from_utf8_lossy(&output.stdout);
     let reported = reported.trim();
     if !output.status.success() || reported != format!("manul {expected_version}") {

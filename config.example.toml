@@ -7,7 +7,8 @@
 # The config is loaded after the built-in defaults; an assignment here
 # REPLACES the default value (except [skill_groups_extra], which appends).
 # The file is parsed as standard TOML. Supported manul values are strings,
-# string arrays, and the [brew], [skill_groups] / [skill_groups_extra] tables.
+# string arrays, booleans, and the [brew], [cargo], [skill_groups] /
+# [skill_groups_extra] tables.
 # Unknown keys or sections are hard errors, so typos don't pass silently.
 #
 # Standard TOML table scoping applies: keep top-level keys before table headers.
@@ -33,6 +34,7 @@ steps = [
   { id = "flutter", enabled = true }, # Upgrade the Flutter SDK.
   { id = "sdk", enabled = true }, # Update SDKMAN and warm up the Kotlin toolchain.
   { id = "rust", enabled = true }, # Update the Rust toolchain with rustup.
+  { id = "cargo-tools", enabled = false }, # Install/update the [cargo] tools (native builds can be slow).
   { id = "pipx", enabled = true }, # Upgrade all packages installed through pipx.
   { id = "gh-ext", enabled = true }, # Upgrade all installed GitHub CLI extensions.
   { id = "skills", enabled = true }, # Install or update globally configured agent skills.
@@ -167,6 +169,25 @@ steps = [
 #mas = ["497799835"]
 #vscode = ["editorconfig.editorconfig"]
 #whalebrew = ["whalebrew/wget"]
+
+# ---------------------------------------------------------------------------
+# Cargo-installed binaries — used by the opt-in `cargo-tools` step
+# ---------------------------------------------------------------------------
+
+# Ownership boundary:
+# - the `rust` step runs `rustup update` (toolchains and their components);
+# - rustup components such as clippy and rustfmt stay managed by rustup
+#   (`rustup component add ...`) and must NOT be listed here;
+# - `[cargo].tools` lists crates installed with `cargo install`. The
+#   `cargo-tools` step installs missing ones and updates installed ones, one
+#   by one, with cargo-update (`cargo install-update <crate>`); `manul init`
+#   installs cargo-update when this table is configured.
+# Other binaries recorded in Cargo's install metadata are left alone unless
+# update_all = true, which additionally runs `cargo install-update --all`.
+# Crate names must start with A-Z/a-z/0-9 and use only A-Z a-z 0-9 _ -.
+#[cargo]
+#tools = ["cargo-edit", "cargo-nextest"]
+#update_all = false
 
 # ---------------------------------------------------------------------------
 # Skill group tables — keep these LAST (see note at the top)

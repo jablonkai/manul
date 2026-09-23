@@ -334,7 +334,7 @@ impl App {
         let cwd = env::current_dir().map_err(|e| e.to_string())?;
         if let Some(root) = projects::find_root(&cwd) {
             let registry = Registry::new(&self.config);
-            if !registry.contains(&root) {
+            if !registry.contains(&root)? {
                 if self.runner.dry_run {
                     println!("[dry-run] would register project: {}", root.display());
                 } else {
@@ -950,11 +950,14 @@ impl App {
         }
     }
     fn refresh_projects(&mut self) {
-        let entries: Vec<_> = Registry::new(&self.config)
-            .entries()
-            .into_iter()
-            .filter(|p| p.is_dir())
-            .collect();
+        let entries = match Registry::new(&self.config).entries() {
+            Ok(entries) => entries,
+            Err(e) => {
+                self.runner.skip("project skills", e);
+                return;
+            }
+        };
+        let entries: Vec<_> = entries.into_iter().filter(|p| p.is_dir()).collect();
         if entries.is_empty() {
             self.runner.skip(
                 "project skills",
@@ -1997,7 +2000,7 @@ fn project_command(config: &Config, args: &[String]) -> Result<i32, String> {
     let registry = Registry::new(config);
     match action {
         "list" => {
-            for path in registry.entries() {
+            for path in registry.entries()? {
                 println!(
                     "{}{}",
                     path.display(),

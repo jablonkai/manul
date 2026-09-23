@@ -1,6 +1,9 @@
 use crate::config::Config;
 use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, PartialEq)]
 pub struct ProjectConfig {
@@ -156,6 +159,41 @@ fn parse_literals(rhs: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// Guards an exclusive, advisory lock over the registry file, held for the
+/// duration of a read-modify-write cycle. The lock is a sentinel file created
+/// with `create_new` (atomic on both POSIX and Windows), so a concurrent
+/// `manul` process attempting the same cycle blocks until this guard drops.
+struct LockGuard {
+    path: PathBuf,
+}
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+fn acquire_lock(path: &Path) -> Result<LockGuard, String> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+        {
+            Ok(_) => return Ok(LockGuard { path: path.into() }),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                if Instant::now() >= deadline {
+                    return Err(format!(
+                        "timed out waiting for registry lock: {}",
+                        path.display()
+                    ));
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
+    }
+}
+
 pub struct Registry {
     path: PathBuf,
 }
@@ -165,64 +203,88 @@ impl Registry {
             path: config.registry_file(),
         }
     }
-    pub fn entries(&self) -> Vec<PathBuf> {
-        fs::read_to_string(&self.path)
-            .unwrap_or_default()
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .map(PathBuf::from)
-            .collect()
+    pub fn entries(&self) -> Result<Vec<PathBuf>, String> {
+        match fs::read_to_string(&self.path) {
+            Ok(text) => Ok(text
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .map(PathBuf::from)
+                .collect()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(format!("{}: {e}", self.path.display())),
+        }
     }
-    pub fn contains(&self, path: &Path) -> bool {
-        self.entries().iter().any(|p| p == path)
+    pub fn contains(&self, path: &Path) -> Result<bool, String> {
+        Ok(self.entries()?.iter().any(|p| p == path))
     }
     pub fn add(&self, path: &Path) -> Result<(), String> {
-        if self.contains(path) {
-            return Ok(());
-        }
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let mut entries = self.entries();
-        entries.push(path.to_owned());
-        self.write(&entries)
+        self.ensure_dir()?;
+        self.with_lock(|| {
+            let mut entries = self.entries()?;
+            if entries.iter().any(|p| p == path) {
+                return Ok(());
+            }
+            entries.push(path.to_owned());
+            self.write(&entries)
+        })
     }
     pub fn remove(&self, path: &Path) -> Result<bool, String> {
-        let mut entries = self.entries();
-        let before = entries.len();
-        entries.retain(|p| p != path);
-        if before == entries.len() {
-            return Ok(false);
-        }
-        self.write(&entries)?;
-        Ok(true)
+        self.ensure_dir()?;
+        self.with_lock(|| {
+            let mut entries = self.entries()?;
+            let before = entries.len();
+            entries.retain(|p| p != path);
+            if before == entries.len() {
+                return Ok(false);
+            }
+            self.write(&entries)?;
+            Ok(true)
+        })
     }
     pub fn prune(&self) -> Result<Vec<PathBuf>, String> {
-        let entries = self.entries();
-        let removed: Vec<_> = entries.iter().filter(|p| !p.is_dir()).cloned().collect();
-        let kept: Vec<_> = entries.into_iter().filter(|p| p.is_dir()).collect();
-        self.write(&kept)?;
-        Ok(removed)
+        self.ensure_dir()?;
+        self.with_lock(|| {
+            let entries = self.entries()?;
+            let removed: Vec<_> = entries.iter().filter(|p| !p.is_dir()).cloned().collect();
+            let kept: Vec<_> = entries.into_iter().filter(|p| p.is_dir()).collect();
+            self.write(&kept)?;
+            Ok(removed)
+        })
     }
-    fn write(&self, entries: &[PathBuf]) -> Result<(), String> {
+    fn ensure_dir(&self) -> Result<(), String> {
         if let Some(parent) = self.path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
+        Ok(())
+    }
+    fn lock_path(&self) -> PathBuf {
+        let mut name = self.path.as_os_str().to_owned();
+        name.push(".lock");
+        PathBuf::from(name)
+    }
+    fn with_lock<T>(&self, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let _guard = acquire_lock(&self.lock_path())?;
+        f()
+    }
+    fn write(&self, entries: &[PathBuf]) -> Result<(), String> {
+        self.ensure_dir()?;
         let text = entries
             .iter()
             .map(|p| p.to_string_lossy())
             .collect::<Vec<_>>()
             .join("\n");
-        fs::write(
-            &self.path,
-            if text.is_empty() {
-                text
-            } else {
-                format!("{text}\n")
-            },
-        )
-        .map_err(|e| e.to_string())
+        let text = if text.is_empty() {
+            text
+        } else {
+            format!("{text}\n")
+        };
+        let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
+        let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+        tmp.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        tmp.as_file().sync_all().map_err(|e| e.to_string())?;
+        tmp.persist(&self.path).map_err(|e| e.to_string())?;
+        Ok(())
     }
 }
 
@@ -281,8 +343,75 @@ mod tests {
         fs::create_dir(&project).unwrap();
         registry.add(&project).unwrap();
         registry.add(&project).unwrap();
-        assert_eq!(registry.entries(), vec![project.clone()]);
+        assert_eq!(registry.entries().unwrap(), vec![project.clone()]);
         assert!(registry.remove(&project).unwrap());
         assert!(!registry.remove(&project).unwrap());
+    }
+    #[test]
+    fn sequential_writers_do_not_lose_each_others_entries() {
+        // Two independent `Registry` handles pointing at the same file,
+        // standing in for two concurrent manul processes. Each performs its
+        // own read-modify-write cycle; the second must still see the first's
+        // addition rather than clobbering it with a stale read.
+        let temp = tempfile::tempdir().unwrap();
+        let config = Config {
+            config_dir: temp.path().join("config"),
+            ..Config::default()
+        };
+        let writer_a = Registry::new(&config);
+        let writer_b = Registry::new(&config);
+        let project_a = temp.path().join("a");
+        let project_b = temp.path().join("b");
+        fs::create_dir(&project_a).unwrap();
+        fs::create_dir(&project_b).unwrap();
+
+        writer_a.add(&project_a).unwrap();
+        writer_b.add(&project_b).unwrap();
+
+        let mut entries = writer_a.entries().unwrap();
+        entries.sort();
+        let mut expected = vec![project_a, project_b];
+        expected.sort();
+        assert_eq!(entries, expected);
+    }
+    #[test]
+    fn write_is_atomic_via_temp_file_and_rename() {
+        // The registry file must never be observed empty or partially
+        // written: `write` builds the new contents in a sibling temp file
+        // and only becomes visible via a single atomic rename.
+        let temp = tempfile::tempdir().unwrap();
+        let config = Config {
+            config_dir: temp.path().join("config"),
+            ..Config::default()
+        };
+        let registry = Registry::new(&config);
+        let project = temp.path().join("project");
+        fs::create_dir(&project).unwrap();
+        registry.add(&project).unwrap();
+
+        let dir_entries: Vec<_> = fs::read_dir(&config.config_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        // No leftover temp file and no lock file after the operation
+        // completes; only the final registry file remains.
+        assert_eq!(dir_entries, vec![std::ffi::OsString::from("projects")]);
+        assert_eq!(
+            fs::read_to_string(config.registry_file()).unwrap(),
+            format!("{}\n", project.display())
+        );
+    }
+    #[test]
+    fn entries_reports_read_errors_instead_of_empty_registry() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = Config {
+            config_dir: temp.path().join("config"),
+            ..Config::default()
+        };
+        fs::create_dir_all(&config.config_dir).unwrap();
+        // Invalid UTF-8 must surface as an error, not a silently empty registry.
+        fs::write(config.registry_file(), [0xff, 0xfe, 0xfd]).unwrap();
+        let registry = Registry::new(&config);
+        assert!(registry.entries().is_err());
     }
 }

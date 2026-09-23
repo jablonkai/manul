@@ -229,10 +229,15 @@ pin_sha256 = [
 ]
 ```
 
-Homebrew uses its upstream-recommended installer. The `self` step builds the
-configured Git repository with Cargo and replaces only an installed
-`manul_install_path`; running from a checkout never overwrites the installed
-binary.
+Homebrew uses its upstream-recommended installer. The `self` step first reads
+the latest stable GitHub Release of `manul_repo` (drafts and prereleases are
+excluded; only `vMAJOR.MINOR.PATCH` tags are accepted) and compares it
+numerically with the installed version. When the release is not newer it
+reports manul as up to date without building anything; otherwise it builds that
+release tag with Cargo and replaces only an installed `manul_install_path`.
+Missing or malformed release metadata and API errors fail the step and leave
+the installed binary untouched. Running from a checkout never overwrites the
+installed binary, and `--dry-run` does not query GitHub.
 
 ## Development
 

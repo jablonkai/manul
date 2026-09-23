@@ -90,6 +90,10 @@ impl Runner {
             detail,
         });
     }
+    /// Prints a non-fatal warning; it is not recorded in the summary.
+    pub fn warn(&self, message: impl AsRef<str>) {
+        println!("{} warning: {}", self.style("33", "⚠"), message.as_ref());
+    }
     pub fn skip_without_summary(&mut self, label: impl Into<String>, reason: impl Into<String>) {
         self.skip(label, reason);
         self.hidden_summary_indexes.push(self.results.len() - 1);

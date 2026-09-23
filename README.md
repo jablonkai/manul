@@ -195,6 +195,39 @@ tools are configured; without it, updates are skipped. Crate names must start
 with an ASCII letter or digit and contain only `[A-Za-z0-9_-]`; unknown
 `[cargo]` keys are rejected. `--dry-run` only queries the installed list.
 
+### Global npm tools
+
+The `npm-tools` step (on by default) installs and updates only the global npm
+packages listed in `[npm].tools`; the embedded defaults are the CLIs that
+`manul init` used to hard-code:
+
+```toml
+[npm]
+tools = [
+  "ctx7@latest",
+  "@playwright/cli@latest",
+]
+```
+
+Setting `tools` replaces the defaults (`tools = []` disables the step). It is
+skipped when npm is unavailable. The step reads `npm root --global` to detect
+which packages are installed, then runs `npm install --global <spec>` for each
+configured package separately, so scoped names and version specs or dist-tags
+are resolved exactly as written. There is no blanket `npm update --global`;
+other global packages are left alone. `manul init` installs missing configured
+packages only.
+
+To avoid mixing npm-owned binaries with Homebrew (or other) installations, a
+package that is not installed with npm is skipped with a warning when its
+executable already resolves outside npm's global `node_modules` (e.g. into the
+Homebrew Cellar); an installed package whose executable is shadowed by another
+manager is still updated, with a warning. Each entry must be `name` or
+`@scope/name`, optionally followed by `@<version|range|tag>`: names use
+`[A-Za-z0-9._~-]` and start with a letter or digit, versions use
+`[A-Za-z0-9.+_~^<>=*-]`. Leading `-`, whitespace, control characters, URLs,
+paths, git specs, duplicates and unknown `[npm]` keys are rejected.
+`--dry-run` only queries the global root.
+
 ## Project skills
 
 Projects declare their skill requirements in a safe, literal-only

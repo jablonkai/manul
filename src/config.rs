@@ -66,6 +66,17 @@ pub struct Config {
     /// `[xcode].runtimes`: simulator runtimes such as `iOS 26.0`, installed
     /// with `xcodes runtimes install "<runtime>"`.
     pub xcode_runtimes: Vec<String>,
+    /// `[chezmoi].repo`: dotfiles repository `manul init` initializes with
+    /// chezmoi when no chezmoi source directory exists yet. Empty disables
+    /// the bootstrap (the opt-in `chezmoi` step still updates an existing
+    /// source directory).
+    pub chezmoi_repo: String,
+    /// `[chezmoi].apply_on_init`: apply the managed state right after
+    /// `manul init` initializes the repository (default true).
+    pub chezmoi_apply_on_init: bool,
+    /// `[chezmoi].run_scripts`: let chezmoi run the repository's scripts.
+    /// Off by default, so `--exclude=scripts` is passed to apply/update.
+    pub chezmoi_run_scripts: bool,
     pub config_dir: PathBuf,
 }
 
@@ -209,6 +220,97 @@ pub fn parse_xcode_version_file(text: &str) -> Result<String, String> {
     Ok(version.to_owned())
 }
 
+/// Validates a chezmoi dotfiles repository from `[chezmoi].repo` or
+/// `manul init --chezmoi-repo`, which is passed to `chezmoi init` as a single
+/// argument. Accepted forms:
+///
+/// - `https://host[:port]/path` and `ssh://[user@]host[:port]/path`
+/// - scp-like `user@host:path` (e.g. `git@github.com:owner/dotfiles.git`)
+/// - chezmoi's GitHub shorthand `owner` or `owner/repo`
+///
+/// Leading `-`, whitespace, control and non-ASCII characters, other URL
+/// schemes (`file://`, `http://`, ...) and git `<transport>::<address>`
+/// forms are rejected, so the value can never be read as an option or select
+/// a command-executing transport.
+pub fn validate_chezmoi_repo(repo: &str) -> Result<(), String> {
+    if valid_chezmoi_repo(repo) {
+        Ok(())
+    } else {
+        Err(format!(
+            "invalid chezmoi repository '{repo}' (expected https://host/path, ssh://[user@]host/path, user@host:path, or GitHub shorthand owner or owner/repo; no leading '-', whitespace or control characters)"
+        ))
+    }
+}
+fn valid_chezmoi_repo(repo: &str) -> bool {
+    fn name(s: &str) -> bool {
+        !s.is_empty()
+            && s.len() <= 100
+            && s.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    }
+    fn host(s: &str) -> bool {
+        !s.is_empty()
+            && s.len() <= 253
+            && s.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || ".-".contains(c))
+    }
+    fn host_port(s: &str) -> bool {
+        match s.split_once(':') {
+            Some((h, port)) => {
+                host(h)
+                    && !port.is_empty()
+                    && port.len() <= 5
+                    && port.bytes().all(|b| b.is_ascii_digit())
+            }
+            None => host(s),
+        }
+    }
+    fn path(s: &str) -> bool {
+        !s.is_empty() && !s.starts_with('-') && !s.contains(':') && !s.contains('@')
+    }
+    if repo.is_empty()
+        || repo.len() > 512
+        || repo.starts_with('-')
+        || repo.contains("::")
+        || !repo
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._~:/@%+-".contains(c))
+    {
+        return false;
+    }
+    if let Some(rest) = repo.strip_prefix("https://") {
+        return rest
+            .split_once('/')
+            .is_some_and(|(authority, p)| host_port(authority) && path(p));
+    }
+    if let Some(rest) = repo.strip_prefix("ssh://") {
+        return rest.split_once('/').is_some_and(|(authority, p)| {
+            let hp = match authority.split_once('@') {
+                Some((user, hp)) => {
+                    if !name(user) {
+                        return false;
+                    }
+                    hp
+                }
+                None => authority,
+            };
+            host_port(hp) && path(p)
+        });
+    }
+    if repo.contains("://") {
+        return false;
+    }
+    if let Some((user, rest)) = repo.split_once('@') {
+        return rest
+            .split_once(':')
+            .is_some_and(|(h, p)| name(user) && host(h) && path(p));
+    }
+    let segments: Vec<&str> = repo.split('/').collect();
+    segments.len() <= 2 && segments.iter().all(|s| name(s))
+}
+
 /// Resolves `$HOME` to a trustworthy, absolute, non-root directory.
 ///
 /// Never falls back to `/`: an unset, empty, relative, or root `HOME`
@@ -239,6 +341,7 @@ fn validate_home(raw: Option<OsString>) -> Result<PathBuf, String> {
 fn default_steps() -> Vec<StepConfig> {
     [
         ("self", true),
+        ("chezmoi", false),
         ("brew-install", true),
         ("brew-update", true),
         ("brew-upgrade", true),
@@ -370,6 +473,9 @@ impl Default for Config {
             xcode_version: String::new(),
             xcode_select: false,
             xcode_runtimes: Vec::new(),
+            chezmoi_repo: String::new(),
+            chezmoi_apply_on_init: true,
+            chezmoi_run_scripts: false,
             config_dir: env::var_os("MANUL_CONFIG_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| home_dir().unwrap_or_default().join(".config/manul")),
@@ -391,7 +497,17 @@ impl Config {
             // instead of silently falling back to a path under `/`.
             home_dir()?;
         }
-        let mut c = Self::default();
+        Self::load_in(Self::default().config_dir)
+    }
+
+    /// Loads the built-in defaults layered with the user config in
+    /// `config_dir`. Used by [`Config::load`] and to reload the configuration
+    /// after `manul init` applied chezmoi-managed dotfiles.
+    pub fn load_in(config_dir: PathBuf) -> Result<Self, String> {
+        let mut c = Self {
+            config_dir,
+            ..Self::default()
+        };
         let path = c.user_config();
         if path.is_file() {
             c.apply_file(&path)?;
@@ -483,6 +599,7 @@ impl Config {
                 "npm" => self.apply_npm(value, source)?,
                 "uv" => self.apply_uv(value, source)?,
                 "xcode" => self.apply_xcode(value, source)?,
+                "chezmoi" => self.apply_chezmoi(value, source)?,
                 _ => return Err(format!("manul: {source}: unknown key '{key}'")),
             }
         }
@@ -669,6 +786,39 @@ impl Config {
                     self.xcode_runtimes = runtimes;
                 }
                 _ => return Err(format!("manul: {source}: unknown key '{key}' in [xcode]")),
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies the strictly validated `[chezmoi]` table. Only the repository
+    /// and two booleans are configurable; arbitrary chezmoi arguments are
+    /// deliberately not exposed.
+    fn apply_chezmoi(&mut self, value: toml::Value, source: &str) -> Result<(), String> {
+        let table = value
+            .as_table()
+            .ok_or_else(|| format!("manul: {source}: [chezmoi] must be a table"))?;
+        for (key, value) in table {
+            match key.as_str() {
+                "repo" => {
+                    let repo = string(value.clone(), source, key)?;
+                    if !repo.is_empty() {
+                        validate_chezmoi_repo(&repo)
+                            .map_err(|e| format!("manul: {source}: [chezmoi].repo: {e}"))?;
+                    }
+                    self.chezmoi_repo = repo;
+                }
+                "apply_on_init" => {
+                    self.chezmoi_apply_on_init = value.as_bool().ok_or_else(|| {
+                        format!("manul: {source}: 'apply_on_init' in [chezmoi] expects a bool")
+                    })?;
+                }
+                "run_scripts" => {
+                    self.chezmoi_run_scripts = value.as_bool().ok_or_else(|| {
+                        format!("manul: {source}: 'run_scripts' in [chezmoi] expects a bool")
+                    })?;
+                }
+                _ => return Err(format!("manul: {source}: unknown key '{key}' in [chezmoi]")),
             }
         }
         Ok(())
@@ -1178,6 +1328,22 @@ pub const USER_CONFIG_TEMPLATE: &str = r#"# manul user config (TOML)
 #select = false
 #runtimes = ["iOS 26.0"]
 
+# Dotfiles managed with chezmoi. `manul init` installs chezmoi (Homebrew) and
+# runs `chezmoi init` for repo when no chezmoi source directory exists yet
+# (an existing one is never replaced), applies it when apply_on_init = true,
+# then reloads this config (it may itself be chezmoi-managed). On a fresh
+# machine use `manul init --chezmoi-repo <repo>`. The opt-in `chezmoi` step
+# (`manul chezmoi`) runs `chezmoi update`. Scripts from the repository are
+# excluded unless run_scripts = true — enabling them trusts the repository to
+# run local commands. Keep packages in manul ([brew], ...), not in chezmoi
+# run_onchange_ scripts, and never let chezmoi manage paths manul generates
+# (agent and skill directories). repo: https://..., ssh://..., user@host:path,
+# or GitHub shorthand "owner" / "owner/repo".
+#[chezmoi]
+#repo = "git@github.com:user/dotfiles.git"
+#apply_on_init = true
+#run_scripts = false
+
 #[skill_groups]
 #web = ["gh:owner/repo|skills/react-skill"]
 "#;
@@ -1657,6 +1823,120 @@ mod tests {
         for bad in ["", "\n", "16.4\n26.0\n", "16.0 Beta 3", "$(id)", "--latest"] {
             assert!(parse_xcode_version_file(bad).is_err(), "{bad:?}");
         }
+    }
+    #[test]
+    fn chezmoi_defaults_to_unconfigured_opt_in_step() {
+        let c = Config::default();
+        assert!(c.chezmoi_repo.is_empty());
+        assert!(c.chezmoi_apply_on_init);
+        assert!(!c.chezmoi_run_scripts);
+        assert!(
+            !c.steps
+                .iter()
+                .find(|step| step.id == "chezmoi")
+                .unwrap()
+                .enabled
+        );
+    }
+    #[test]
+    fn parses_chezmoi_table() {
+        let mut c = Config::default();
+        c.apply_str(
+            "[chezmoi]\nrepo = \"git@github.com:user/dotfiles.git\"\napply_on_init = false\nrun_scripts = true",
+            "x",
+        )
+        .unwrap();
+        assert_eq!(c.chezmoi_repo, "git@github.com:user/dotfiles.git");
+        assert!(!c.chezmoi_apply_on_init);
+        assert!(c.chezmoi_run_scripts);
+        c.apply_str("[chezmoi]\nrepo = \"\"", "x").unwrap();
+        assert!(c.chezmoi_repo.is_empty());
+        assert!(c.chezmoi_run_scripts, "unset keys keep the prior layer");
+    }
+    #[test]
+    fn rejects_invalid_chezmoi_table() {
+        for bad in [
+            "chezmoi = \"user\"",
+            "[chezmoi]\nargs = [\"--force\"]",
+            "[chezmoi]\nsource = \"/tmp\"",
+            "[chezmoi]\nrepo = [\"user\"]",
+            "[chezmoi]\nrepo = \"--apply\"",
+            "[chezmoi]\nrepo = \"user name\"",
+            "[chezmoi]\napply_on_init = \"yes\"",
+            "[chezmoi]\nrun_scripts = 1",
+        ] {
+            let err = Config::default().apply_str(bad, "x").unwrap_err();
+            assert!(
+                err.contains("chezmoi") || err.contains("expects"),
+                "{bad}: {err}"
+            );
+        }
+    }
+    #[test]
+    fn validates_chezmoi_repositories() {
+        for ok in [
+            "user",
+            "user/dotfiles",
+            "my.user-1/dot_files",
+            "git@github.com:user/dotfiles.git",
+            "git@gitlab.example.com:group/sub/dotfiles.git",
+            "https://github.com/user/dotfiles.git",
+            "https://git.example.com:8443/~user/dotfiles",
+            "ssh://git@github.com/user/dotfiles.git",
+            "ssh://git.example.com:2222/srv/dotfiles.git",
+        ] {
+            assert!(validate_chezmoi_repo(ok).is_ok(), "{ok}");
+        }
+        let long = "a".repeat(513);
+        for bad in [
+            "",
+            "-user",
+            "--source=/tmp",
+            "user repo",
+            " user",
+            "user\n",
+            "user\t/repo",
+            "usér",
+            "a/b/c",
+            "/abs/path",
+            "./relative",
+            "file:///tmp/repo",
+            "http://github.com/user/dotfiles",
+            "ext::sh -c touch% /tmp/pwned",
+            "ext::sh",
+            "fd::3",
+            "github.com:user/dotfiles",
+            "git@github.com:-oProxyCommand=x",
+            "git@-host:repo",
+            "git@github.com:",
+            "https://github.com",
+            "https://-host/repo",
+            "https://user@github.com/repo",
+            "ssh://-oProxyCommand=x/repo",
+            "ssh://git@host:port/repo",
+            "$(id)",
+            "user;rm",
+            long.as_str(),
+        ] {
+            assert!(validate_chezmoi_repo(bad).is_err(), "{bad}");
+        }
+    }
+    #[test]
+    fn load_in_reads_user_config_from_given_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("config.toml"),
+            "[chezmoi]\nrepo = \"user\"\n",
+        )
+        .unwrap();
+        let c = Config::load_in(dir.path().to_path_buf()).unwrap();
+        assert_eq!(c.config_dir, dir.path());
+        assert_eq!(c.chezmoi_repo, "user");
+    }
+    #[test]
+    fn user_template_documents_chezmoi_table() {
+        assert!(USER_CONFIG_TEMPLATE.contains("#[chezmoi]"));
+        assert!(USER_CONFIG_TEMPLATE.contains("#run_scripts = false"));
     }
     #[test]
     fn user_template_documents_xcode_table() {

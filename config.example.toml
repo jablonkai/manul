@@ -7,7 +7,7 @@
 # The config is loaded after the built-in defaults; an assignment here
 # REPLACES the default value (except [skill_groups_extra], which appends).
 # The file is parsed as standard TOML. Supported manul values are strings,
-# string arrays, booleans, and the [brew], [cargo], [npm], [uv], [xcode], [skill_groups] /
+# string arrays, booleans, and the [brew], [cargo], [npm], [uv], [xcode], [chezmoi], [skill_groups] /
 # [skill_groups_extra] tables.
 # Unknown keys or sections are hard errors, so typos don't pass silently.
 #
@@ -22,6 +22,7 @@
 # `--only <step>` still runs a disabled step.
 steps = [
   { id = "self", enabled = true }, # Update Manul itself from the configured repository.
+  { id = "chezmoi", enabled = false }, # Pull and apply chezmoi-managed dotfiles (`manul chezmoi`).
   { id = "brew-install", enabled = true }, # Install all configured Homebrew and companion packages.
   { id = "brew-update", enabled = true }, # Refresh Homebrew metadata and list outdated packages.
   { id = "brew-upgrade", enabled = true }, # Upgrade installed Homebrew formulae.
@@ -248,6 +249,27 @@ steps = [
 #version = "26.0"
 #select = false
 #runtimes = ["iOS 26.0"]
+
+# ---------------------------------------------------------------------------
+# Dotfiles — used by `manul init` and the opt-in `chezmoi` step
+# ---------------------------------------------------------------------------
+
+# chezmoi owns shell/Git/editor/terminal dotfiles; manul keeps owning packages,
+# SDKs, agent skills and projects. `manul init` installs chezmoi (Homebrew) and
+# runs `chezmoi init` for repo only when no chezmoi source directory exists
+# (never replaced), applies it when apply_on_init = true, then reloads this
+# config. Fresh machine: `manul init --chezmoi-repo <repo>`. `manul chezmoi`
+# runs `chezmoi update` (never --force).
+# repo: https://host/path, ssh://[user@]host/path, user@host:path, or GitHub
+# shorthand "owner" / "owner/repo".
+# run_scripts = true lets chezmoi run the repository's scripts — an explicit
+# trust decision; otherwise --exclude=scripts is passed. Keep packages out of
+# chezmoi run_onchange_ scripts and never let chezmoi manage manul-generated
+# paths (agent and skill directories).
+#[chezmoi]
+#repo = "git@github.com:user/dotfiles.git"
+#apply_on_init = true
+#run_scripts = false
 
 # ---------------------------------------------------------------------------
 # Skill group tables — keep these LAST (see note at the top)

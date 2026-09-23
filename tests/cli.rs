@@ -761,6 +761,70 @@ fn empty_companion_updates_are_omitted_from_the_final_summary() {
     }
 }
 
+#[test]
+fn refuses_to_run_without_a_trustworthy_home_directory() {
+    // Regression test for the bug where an unresolvable $HOME silently fell
+    // back to `/`, and cleanup then joined cache paths onto that root value
+    // (see `env -u HOME manul --dry-run --only cleanup` in the issue).
+    let output = manul()
+        .env_remove("HOME")
+        .env_remove("MANUL_CONFIG_DIR")
+        .args(["--dry-run", "--only", "cleanup"])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("HOME"), "stderr: {stderr}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains("rm -rf"),
+        "no destructive command should ever be printed: {stdout}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cleanup_step_skips_cleanly_and_never_invokes_rm_when_home_is_unresolvable() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let log = dir.path().join("commands.log");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(
+        &bin.join("rm"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+
+    // MANUL_CONFIG_DIR bypasses the user-scoped-configuration refusal so we
+    // can exercise the cleanup step's own home-directory guard directly.
+    let output = manul()
+        .env_remove("HOME")
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("PATH", &bin)
+        .args(["--only", "cleanup"])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains("rm -rf"),
+        "no destructive command should ever be printed: {stdout}"
+    );
+    assert!(
+        stdout.contains("developer cache cleanup"),
+        "expected a clean skip of the home-scoped cleanup portion: {stdout}"
+    );
+    assert!(!log.exists(), "rm must never be invoked: {stdout}");
+}
+
 #[cfg(unix)]
 #[test]
 fn typed_uninstall_uses_native_tools_and_removes_config_entries() {

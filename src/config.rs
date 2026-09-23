@@ -43,6 +43,11 @@ pub struct Config {
     pub brew_vscode: Vec<String>,
     pub brew_whalebrew: Vec<String>,
     pub legacy_brew_packages: Vec<String>,
+    /// Cargo-installed binaries (`[cargo].tools`) the opt-in `cargo-tools`
+    /// step installs and updates. Rustup components are out of scope.
+    pub cargo_tools: Vec<String>,
+    /// `[cargo].update_all`: also run `cargo install-update --all`.
+    pub cargo_update_all: bool,
     pub config_dir: PathBuf,
 }
 
@@ -167,6 +172,7 @@ fn default_steps() -> Vec<StepConfig> {
         ("flutter", true),
         ("sdk", true),
         ("rust", true),
+        ("cargo-tools", false),
         ("pipx", true),
         ("gh-ext", true),
         ("skills", true),
@@ -275,6 +281,8 @@ impl Default for Config {
             brew_vscode: Vec::new(),
             brew_whalebrew: Vec::new(),
             legacy_brew_packages: Vec::new(),
+            cargo_tools: Vec::new(),
+            cargo_update_all: false,
             config_dir: env::var_os("MANUL_CONFIG_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| home_dir().unwrap_or_default().join(".config/manul")),
@@ -384,6 +392,7 @@ impl Config {
                 "skill_groups" => apply_groups(&mut self.groups, value, false, source)?,
                 "skill_groups_extra" => apply_groups(&mut self.groups, value, true, source)?,
                 "brew" => self.apply_brew(value, source)?,
+                "cargo" => self.apply_cargo(value, source)?,
                 _ => return Err(format!("manul: {source}: unknown key '{key}'")),
             }
         }
@@ -432,6 +441,40 @@ impl Config {
                     self.legacy_brew_packages = values;
                 }
                 _ => return Err(format!("manul: {source}: unknown key '{key}' in [brew]")),
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_cargo(&mut self, value: toml::Value, source: &str) -> Result<(), String> {
+        let table = value
+            .as_table()
+            .ok_or_else(|| format!("manul: {source}: [cargo] must be a table"))?;
+        for (key, value) in table {
+            match key.as_str() {
+                "tools" => {
+                    let tools = strings(value.clone(), source, key)?;
+                    let mut seen = std::collections::BTreeSet::new();
+                    for tool in &tools {
+                        if !valid_cargo_crate(tool) {
+                            return Err(format!(
+                                "manul: {source}: invalid Cargo crate name '{tool}' in [cargo].tools (must start with A-Z a-z 0-9; allowed characters: A-Z a-z 0-9 _ -; max 64)"
+                            ));
+                        }
+                        if !seen.insert(tool.as_str()) {
+                            return Err(format!(
+                                "manul: {source}: duplicate Cargo crate '{tool}' in [cargo].tools"
+                            ));
+                        }
+                    }
+                    self.cargo_tools = tools;
+                }
+                "update_all" => {
+                    self.cargo_update_all = value.as_bool().ok_or_else(|| {
+                        format!("manul: {source}: 'update_all' in [cargo] expects a bool")
+                    })?;
+                }
+                _ => return Err(format!("manul: {source}: unknown key '{key}' in [cargo]")),
             }
         }
         Ok(())
@@ -727,6 +770,16 @@ fn is_root_key(key: &str) -> bool {
             | "manul_install_path"
     )
 }
+/// Validates a crates.io package name passed to `cargo install` /
+/// `cargo install-update` as a single argument: it must start with an ASCII
+/// alphanumeric (so it can never be read as an option) and contain only
+/// `[A-Za-z0-9_-]`, at most 64 characters (the crates.io limit).
+pub fn valid_cargo_crate(s: &str) -> bool {
+    s.len() <= 64
+        && s.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
 pub fn valid_brew_package(s: &str) -> bool {
     !s.is_empty()
         && !s.starts_with('-')
@@ -772,6 +825,15 @@ pub const USER_CONFIG_TEMPLATE: &str = r#"# manul user config (TOML)
 #mas = ["497799835"]
 #vscode = ["editorconfig.editorconfig"]
 #whalebrew = ["whalebrew/wget"]
+
+# Cargo-installed binaries managed by the opt-in `cargo-tools` step (enable it
+# in `steps`). The `rust` step only runs `rustup update`; rustup components
+# (clippy, rustfmt, ...) stay with rustup and do not belong here. Updates use
+# cargo-update (`cargo install-update`), which `manul init` installs when this
+# table lists tools. update_all = true also updates every other Cargo binary.
+#[cargo]
+#tools = ["cargo-edit", "cargo-nextest"]
+#update_all = false
 
 #[skill_groups]
 #web = ["gh:owner/repo|skills/react-skill"]
@@ -911,6 +973,74 @@ mod tests {
     #[test]
     fn user_template_documents_flutter_upgrade_mode() {
         assert!(USER_CONFIG_TEMPLATE.contains("#flutter_upgrade_mode = \"safe\""));
+    }
+    #[test]
+    fn cargo_defaults_to_no_tools_and_no_update_all() {
+        let c = Config::default();
+        assert!(c.cargo_tools.is_empty());
+        assert!(!c.cargo_update_all);
+        assert!(
+            !c.steps
+                .iter()
+                .find(|step| step.id == "cargo-tools")
+                .unwrap()
+                .enabled
+        );
+    }
+    #[test]
+    fn parses_cargo_table() {
+        let mut c = Config::default();
+        c.apply_str(
+            "[cargo]\ntools = [\"cargo-edit\", \"cargo_nextest\", \"ripgrep\"]\nupdate_all = true",
+            "x",
+        )
+        .unwrap();
+        assert_eq!(
+            c.cargo_tools,
+            vec!["cargo-edit", "cargo_nextest", "ripgrep"]
+        );
+        assert!(c.cargo_update_all);
+        c.apply_str("[cargo]\ntools = []", "x").unwrap();
+        assert!(c.cargo_tools.is_empty());
+        assert!(c.cargo_update_all, "unset update_all keeps the prior layer");
+    }
+    #[test]
+    fn rejects_invalid_cargo_table() {
+        let long = format!("[cargo]\ntools = [\"{}\"]", "a".repeat(65));
+        for bad in [
+            "cargo = []",
+            "[cargo]\nunknown = []",
+            "[cargo]\ntools = \"cargo-edit\"",
+            "[cargo]\ntools = [1]",
+            "[cargo]\nupdate_all = \"yes\"",
+            "[cargo]\ntools = [\"--git\"]",
+            "[cargo]\ntools = [\"-f\"]",
+            "[cargo]\ntools = [\"_x\"]",
+            "[cargo]\ntools = [\"\"]",
+            "[cargo]\ntools = [\"a b\"]",
+            "[cargo]\ntools = [\"a@1.0\"]",
+            "[cargo]\ntools = [\"a/b\"]",
+            "[cargo]\ntools = [\"a;rm\"]",
+            "[cargo]\ntools = [\"é\"]",
+            "[cargo]\ntools = [\"dup\", \"dup\"]",
+            long.as_str(),
+        ] {
+            assert!(Config::default().apply_str(bad, "x").is_err(), "{bad}");
+        }
+    }
+    #[test]
+    fn validates_cargo_crate_names() {
+        for ok in ["cargo-edit", "cargo_nextest", "ripgrep", "0x", "A1"] {
+            assert!(valid_cargo_crate(ok), "{ok}");
+        }
+        for bad in ["", "-x", "_x", "--locked", "a.b", "a+b", "a b"] {
+            assert!(!valid_cargo_crate(bad), "{bad}");
+        }
+    }
+    #[test]
+    fn user_template_documents_cargo_table() {
+        assert!(USER_CONFIG_TEMPLATE.contains("#[cargo]"));
+        assert!(USER_CONFIG_TEMPLATE.contains("#update_all = false"));
     }
     #[test]
     fn layers_groups() {

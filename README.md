@@ -165,6 +165,36 @@ Values must match `[A-Za-z0-9._-]` and must not start with `-`; anything else
 is rejected as a configuration error. Exact SDK version pinning is out of scope
 for the recurring update step.
 
+### Cargo-installed tools
+
+Rust maintenance is split by ownership:
+
+| Owner | Covers | Managed by |
+|---|---|---|
+| `rust` step (default) | Rust toolchains and their components | `rustup update` |
+| rustup components (e.g. `clippy`, `rustfmt`) | Toolchain components | rustup itself; never listed in `[cargo]` |
+| `cargo-tools` step (opt-in) | Explicit `[cargo].tools` crates | `cargo install` + cargo-update |
+
+```toml
+steps = [{ id = "cargo-tools", enabled = true }]
+
+[cargo]
+tools = ["cargo-edit", "cargo-nextest"]
+update_all = false
+```
+
+The `cargo-tools` step is opt-in because updates can trigger long native
+builds; `manul cargo-tools` runs it explicitly. It is skipped when Cargo is
+unavailable. It reads `cargo install --list`, runs `cargo install <crate>` for
+missing tools, and `cargo install-update <crate>` for each installed one, so
+every tool is reported separately. Other Cargo-installed binaries are left
+alone unless `update_all = true`, which additionally runs
+`cargo install-update --all`. `manul init` installs
+[cargo-update](https://github.com/nabijaczleweli/cargo-update) when Cargo
+tools are configured; without it, updates are skipped. Crate names must start
+with an ASCII letter or digit and contain only `[A-Za-z0-9_-]`; unknown
+`[cargo]` keys are rejected. `--dry-run` only queries the installed list.
+
 ## Project skills
 
 Projects declare their skill requirements in a safe, literal-only

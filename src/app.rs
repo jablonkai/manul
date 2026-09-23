@@ -2826,6 +2826,9 @@ fn write_brew_config(config: &mut Config) -> Result<(), String> {
 }
 fn project_command(config: &Config, args: &[String]) -> Result<i32, String> {
     let action = args.first().map(String::as_str).unwrap_or("");
+    if action == "hooks" {
+        return project_hooks_command(config, &args[1..]);
+    }
     let supplied = args
         .get(1)
         .map(PathBuf::from)
@@ -2902,13 +2905,118 @@ fn project_command(config: &Config, args: &[String]) -> Result<i32, String> {
             app.runner.summary();
             return Ok(i32::from(app.runner.failed));
         }
-        _ => return Err("usage: manul project add|remove|list|prune|init|refresh [PATH]".into()),
+        _ => {
+            return Err(format!(
+                "usage: manul project add|remove|list|prune|init|refresh [PATH]\n       {PROJECT_HOOKS_USAGE}"
+            ));
+        }
     }
     Ok(0)
 }
+const PROJECT_HOOKS_USAGE: &str = "usage: manul project hooks [-n|--dry-run] [--all | PATH]";
+
+#[derive(Debug, Default, PartialEq)]
+struct HooksOptions {
+    dry_run: bool,
+    all: bool,
+    path: Option<PathBuf>,
+}
+
+fn parse_hooks_args(args: &[String]) -> Result<HooksOptions, String> {
+    let mut o = HooksOptions::default();
+    for arg in args {
+        match arg.as_str() {
+            "-n" | "--dry-run" => o.dry_run = true,
+            "--all" => o.all = true,
+            a if a.starts_with('-') => {
+                return Err(format!("error: unknown option {a}\n{PROJECT_HOOKS_USAGE}"));
+            }
+            _ if o.path.is_some() => {
+                return Err(format!(
+                    "error: only one PATH allowed\n{PROJECT_HOOKS_USAGE}"
+                ));
+            }
+            _ => o.path = Some(PathBuf::from(arg)),
+        }
+    }
+    if o.all && o.path.is_some() {
+        return Err(format!(
+            "error: --all and PATH are mutually exclusive\n{PROJECT_HOOKS_USAGE}"
+        ));
+    }
+    Ok(o)
+}
+
+/// `manul project hooks`: installs pre-commit hooks for one registered
+/// project (PATH, default the current directory, like the other `project`
+/// subcommands) or every registered project with `--all`. Trust-sensitive:
+/// pre-commit fetches and installs hook code the repository declares, so the
+/// command is explicit and never part of the normal step sequence.
+fn project_hooks_command(config: &Config, args: &[String]) -> Result<i32, String> {
+    let options = parse_hooks_args(args)?;
+    let registered = Registry::new(config).entries()?;
+    let targets = if options.all {
+        registered
+    } else {
+        let supplied = match options.path {
+            Some(path) => path,
+            None => env::current_dir().map_err(|e| e.to_string())?,
+        };
+        if !supplied.is_dir() {
+            return Err(format!("error: no such directory: {}", supplied.display()));
+        }
+        let root = projects::registered_root(&supplied, &registered).ok_or_else(|| {
+            format!(
+                "error: {} is not a registered project (see 'manul project add')",
+                supplied.display()
+            )
+        })?;
+        vec![root]
+    };
+    let mut runner = Runner::new(options.dry_run);
+    runner.step("Project hooks: install pre-commit hooks");
+    install_project_hooks(&mut runner, &targets);
+    runner.summary();
+    Ok(i32::from(runner.failed))
+}
+
+fn install_project_hooks(runner: &mut Runner, targets: &[PathBuf]) {
+    if targets.is_empty() {
+        runner.skip(
+            "pre-commit hooks",
+            "no registered projects (see 'project add')",
+        );
+        return;
+    }
+    let mut eligible = Vec::new();
+    for root in targets {
+        match projects::hooks_skip_reason(root) {
+            Some(reason) => runner.skip(format!("pre-commit hooks {}", root.display()), reason),
+            None => eligible.push(root),
+        }
+    }
+    if eligible.is_empty() {
+        return;
+    }
+    if !have("pre-commit") {
+        runner.fail(
+            "pre-commit hooks",
+            "pre-commit not found on PATH; add \"pre-commit\" to [uv] tools and run 'manul --only uv-tools'",
+        );
+        return;
+    }
+    for root in eligible {
+        runner.command_at(
+            format!("pre-commit hooks {}", root.display()),
+            root,
+            "pre-commit",
+            projects::PRE_COMMIT_INSTALL_ARGS,
+        );
+    }
+}
 fn usage(config: &Config) {
     println!(
-        "Usage: manul [options] [step-id ...]\n\nOptions:\n  -h, --help\n  -V, --version\n  -n, --dry-run\n  -l, --list\n  -o, --only IDS\n  -s, --skip IDS\n\nSubcommands:\n  init\n  project add|remove|list|prune|init|refresh [PATH]\n  brew install|update|uninstall [--]TYPE PACKAGE\n    TYPE: brew|formula|cask|mas|vscode|whalebrew\n  config [--path]\n\nAvailable steps:"
+        "Usage: manul [options] [step-id ...]\n\nOptions:\n  -h, --help\n  -V, --version\n  -n, --dry-run\n  -l, --list\n  -o, --only IDS\n  -s, --skip IDS\n\nSubcommands:\n  init\n  project add|remove|list|prune|init|refresh [PATH]\n  project hooks [-n|--dry-run] [--all | PATH]\n  brew install|update|uninstall [--]TYPE PACKAGE\n    TYPE: brew|formula|cask|mas|vscode|whalebrew\n  config [--path]\n\nAvailable steps:"
     );
     list_steps(config);
 }
@@ -2997,12 +3105,23 @@ fn verify_manul_binary(staged: &Path, expected_version: &str) -> Result<(), Stri
             return Err("replacement binary is not executable".to_owned());
         }
     }
-    let output = Command::new(staged)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|e| format!("replacement binary does not run: {e}"))?;
+    // A process forked concurrently while the staged file was still open for
+    // writing can briefly hold that descriptor, making exec fail with ETXTBSY.
+    let mut attempts = 0;
+    let output = loop {
+        match Command::new(staged)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 20 => {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            result => break result.map_err(|e| format!("replacement binary does not run: {e}"))?,
+        }
+    };
     let reported = String::from_utf8_lossy(&output.stdout);
     let reported = reported.trim();
     if !output.status.success() || reported != format!("manul {expected_version}") {
@@ -3067,6 +3186,36 @@ mod tests {
     use crate::config::FlutterUpgradeMode;
     #[cfg(unix)]
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    #[test]
+    fn parses_project_hooks_arguments() {
+        let args = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(parse_hooks_args(&[]).unwrap(), HooksOptions::default());
+        assert_eq!(
+            parse_hooks_args(&args(&["--dry-run", "repo"])).unwrap(),
+            HooksOptions {
+                dry_run: true,
+                all: false,
+                path: Some(PathBuf::from("repo")),
+            }
+        );
+        assert!(parse_hooks_args(&args(&["-n", "--all"])).unwrap().all);
+        assert!(parse_hooks_args(&args(&["--all", "repo"])).is_err());
+        assert!(parse_hooks_args(&args(&["a", "b"])).is_err());
+        assert!(parse_hooks_args(&args(&["--overwrite"])).is_err());
+    }
+    #[test]
+    fn project_hooks_skip_ineligible_projects_without_running_anything() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut runner = Runner::new(true);
+        install_project_hooks(&mut runner, &[dir.path().to_owned()]);
+        assert!(!runner.failed);
+        assert_eq!(runner.results.len(), 1);
+        assert_eq!(runner.results[0].kind, ResultKind::Skipped);
+        assert_eq!(runner.results[0].detail, "no .pre-commit-config.yaml");
+        let mut runner = Runner::new(true);
+        install_project_hooks(&mut runner, &[]);
+        assert_eq!(runner.results[0].kind, ResultKind::Skipped);
+    }
     #[test]
     fn flutter_upgrade_command_follows_mode() {
         assert_eq!(

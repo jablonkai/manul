@@ -287,10 +287,33 @@ manul project list
 manul project refresh [PATH]
 manul project remove [PATH]
 manul project prune
+manul project hooks [--dry-run] [--all | PATH]
 ```
 
 A normal run inside a project automatically registers its root unless
 `--dry-run` is active.
+
+### Pre-commit hooks
+
+`manul project hooks` runs `pre-commit install --install-hooks` inside a
+registered project that contains `.pre-commit-config.yaml`. Like the other
+`project` subcommands it defaults to the current directory (or the registered
+`.manul.conf` root above it); `--all` processes every registered project and
+reports each one separately. Unregistered paths are rejected; registered
+projects without `.pre-commit-config.yaml`, or whose directory is missing, are
+skipped with a reason. `--dry-run` only prints the commands.
+
+This is **trust-sensitive**: pre-commit downloads, installs, and later runs the
+hook code the repository declares, so only use it for repositories you trust.
+It is an explicit command and never part of the normal update run. Manul does
+not pass `--overwrite` (pre-commit keeps its existing-hook migration), never
+installs global hooks, and never changes `init.templateDir` or `core.hooksPath`.
+`pre-commit autoupdate` is intentionally not run, because it rewrites
+`.pre-commit-config.yaml`.
+
+Manul does not install pre-commit itself; when it is missing, the command fails
+with a hint. Manage it with uv by adding `"pre-commit"` to `[uv].tools` and
+running `manul --only uv-tools`.
 
 ## Bootstrap and security
 

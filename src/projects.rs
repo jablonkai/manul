@@ -288,6 +288,41 @@ impl Registry {
     }
 }
 
+/// The pre-commit configuration a project must declare before `manul project
+/// hooks` will install its Git hooks.
+pub const PRE_COMMIT_CONFIG: &str = ".pre-commit-config.yaml";
+
+/// Arguments passed to `pre-commit` (run with the project as its working
+/// directory). Deliberately fixed: no `--overwrite` (pre-commit keeps its
+/// legacy-hook migration), no `autoupdate`, and no global
+/// `init.templateDir`/`core.hooksPath` changes. No project-derived value is
+/// ever appended, so nothing can be turned into an option.
+pub const PRE_COMMIT_INSTALL_ARGS: [&str; 2] = ["install", "--install-hooks"];
+
+/// Why a registered project cannot have its hooks installed, or `None` when
+/// it is eligible. Only inspects the filesystem; never reads or runs the
+/// pre-commit configuration itself.
+pub fn hooks_skip_reason(root: &Path) -> Option<String> {
+    if !root.is_dir() {
+        return Some("missing directory (run 'manul project prune')".into());
+    }
+    if !root.join(PRE_COMMIT_CONFIG).is_file() {
+        return Some(format!("no {PRE_COMMIT_CONFIG}"));
+    }
+    None
+}
+
+/// Resolves the registered project that `start` (an existing directory)
+/// belongs to: `start` itself when registered, otherwise its nearest
+/// `.manul.conf` root when that is registered.
+pub fn registered_root(start: &Path, registered: &[PathBuf]) -> Option<PathBuf> {
+    let start = start.canonicalize().ok()?;
+    if registered.contains(&start) {
+        return Some(start);
+    }
+    find_root(&start).filter(|root| registered.contains(root))
+}
+
 pub const PROJECT_CONFIG_TEMPLATE: &str = r#"# .manul.conf — safe per-project skill config
 SKILL_GROUPS=()
 #EXTRA_SKILLS=("gh:owner/repo|skills/my-skill")
@@ -297,6 +332,43 @@ SKILL_GROUPS=()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pre_commit_install_never_overwrites_or_updates() {
+        assert_eq!(PRE_COMMIT_INSTALL_ARGS, ["install", "--install-hooks"]);
+        assert!(!PRE_COMMIT_INSTALL_ARGS.contains(&"--overwrite"));
+    }
+    #[test]
+    fn hooks_require_directory_and_pre_commit_config() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            hooks_skip_reason(&dir.path().join("gone")).unwrap(),
+            "missing directory (run 'manul project prune')"
+        );
+        assert_eq!(
+            hooks_skip_reason(dir.path()).unwrap(),
+            "no .pre-commit-config.yaml"
+        );
+        fs::create_dir(dir.path().join(PRE_COMMIT_CONFIG)).unwrap();
+        assert!(hooks_skip_reason(dir.path()).is_some());
+        fs::remove_dir(dir.path().join(PRE_COMMIT_CONFIG)).unwrap();
+        fs::write(dir.path().join(PRE_COMMIT_CONFIG), "repos: []\n").unwrap();
+        assert_eq!(hooks_skip_reason(dir.path()), None);
+    }
+    #[test]
+    fn registered_root_requires_registration() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let sub = root.join("src");
+        fs::create_dir(&sub).unwrap();
+        assert_eq!(registered_root(&root, &[]), None);
+        let registered = vec![root.clone()];
+        assert_eq!(registered_root(&root, &registered), Some(root.clone()));
+        // A subdirectory resolves only through a registered .manul.conf root.
+        assert_eq!(registered_root(&sub, &registered), None);
+        fs::write(root.join(".manul.conf"), "SKILL_GROUPS=()\n").unwrap();
+        assert_eq!(registered_root(&sub, &registered), Some(root));
+    }
     #[test]
     fn accepts_literals() {
         let c = parse("SKILL_GROUPS=(base 'kmp')\nEXTRA_SKILLS+=(\"gh:o/r|x\")\nTARGETS=(agents)")

@@ -2127,3 +2127,160 @@ fn rejects_option_like_uv_tool_specs() {
         );
     }
 }
+
+/// Sets up a config dir, a fake `pre-commit` that logs its argv and working
+/// directory, and two registered projects: `with` (has a pre-commit config)
+/// and `without` (does not). Returns (tempdir, bin, config, log, with, without).
+#[cfg(unix)]
+fn hooks_fixture() -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let log = dir.path().join("commands.log");
+    let with = dir.path().join("with");
+    let without = dir.path().join("without");
+    for d in [&bin, &config, &with, &without] {
+        fs::create_dir_all(d).unwrap();
+    }
+    make_executable(
+        &bin.join("pre-commit"),
+        "#!/bin/sh\nprintf 'pre-commit %s @ %s\\n' \"$*\" \"$(pwd -P)\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+    fs::write(with.join(".pre-commit-config.yaml"), "repos: []\n").unwrap();
+    let (with, without) = (
+        with.canonicalize().unwrap(),
+        without.canonicalize().unwrap(),
+    );
+    fs::write(
+        config.join("projects"),
+        format!("{}\n{}\n", with.display(), without.display()),
+    )
+    .unwrap();
+    (dir, bin, config, log, with, without)
+}
+
+#[cfg(unix)]
+#[test]
+fn project_hooks_installs_pre_commit_hooks_in_the_project() {
+    let (_dir, bin, config, log, with, _) = hooks_fixture();
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("PATH", &bin)
+        .args(["project", "hooks"])
+        .arg(&with)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        fs::read_to_string(&log).unwrap(),
+        format!("pre-commit install --install-hooks @ {}\n", with.display())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn project_hooks_all_skips_projects_without_pre_commit_config() {
+    let (_dir, bin, config, log, with, without) = hooks_fixture();
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("PATH", &bin)
+        .args(["project", "hooks", "--all"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains(&format!(
+        "pre-commit hooks {} — no .pre-commit-config.yaml",
+        without.display()
+    )));
+    assert_eq!(
+        fs::read_to_string(&log).unwrap(),
+        format!("pre-commit install --install-hooks @ {}\n", with.display())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn project_hooks_dry_run_runs_nothing() {
+    let (_dir, bin, config, log, with, _) = hooks_fixture();
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("PATH", &bin)
+        .current_dir(&with)
+        .args(["project", "hooks", "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .contains("[dry-run] $ pre-commit install --install-hooks")
+    );
+    assert!(!log.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn project_hooks_requires_a_registered_project() {
+    let (dir, bin, config, log, _, _) = hooks_fixture();
+    let other = dir.path().join("other");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join(".pre-commit-config.yaml"), "repos: []\n").unwrap();
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("PATH", &bin)
+        .args(["project", "hooks"])
+        .arg(&other)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("is not a registered project"));
+    assert!(!log.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn project_hooks_fails_with_hint_when_pre_commit_is_missing() {
+    let (dir, _bin, config, log, with, _) = hooks_fixture();
+    let empty = dir.path().join("empty-bin");
+    fs::create_dir(&empty).unwrap();
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("PATH", &empty)
+        .args(["project", "hooks"])
+        .arg(&with)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("[uv] tools"));
+    assert!(!log.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn project_hooks_reports_pre_commit_failure() {
+    let (_dir, bin, config, log, with, _) = hooks_fixture();
+    make_executable(&bin.join("pre-commit"), "#!/bin/sh\nexit 1\n");
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("PATH", &bin)
+        .args(["project", "hooks", "--all"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .contains(&format!("✗ pre-commit hooks {}", with.display()))
+    );
+}

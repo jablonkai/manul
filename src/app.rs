@@ -426,14 +426,11 @@ impl App {
                 }
             }
             "android-skills" => self.install_skills(true, None),
-            "flutter" => self.simple_if(
-                "flutter",
-                "flutter upgrade --force",
-                "flutter",
-                &["upgrade", "--force"],
-                "not installed",
-                true,
-            ),
+            "flutter" => {
+                let args = self.config.flutter_upgrade_mode.upgrade_args();
+                let label = flutter_upgrade_label(args);
+                self.simple_if("flutter", &label, "flutter", args, "not installed", true);
+            }
             "sdk" => self.sdk(),
             "rust" => self.simple_if(
                 "rustup",
@@ -1556,6 +1553,15 @@ impl FlutterPlatform {
     }
 }
 
+/// Human-readable label for the `flutter` step command, e.g.
+/// `flutter upgrade` or `flutter upgrade --force`.
+fn flutter_upgrade_label(args: &[&str]) -> String {
+    std::iter::once("flutter")
+        .chain(args.iter().copied())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn flutter_platform(os: &str) -> Result<FlutterPlatform, String> {
     match os {
         "macos" => Ok(FlutterPlatform {
@@ -2385,8 +2391,20 @@ pub fn verify_sha(label: &str, bytes: &[u8], pins: &[String]) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::FlutterUpgradeMode;
     #[cfg(unix)]
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    #[test]
+    fn flutter_upgrade_command_follows_mode() {
+        assert_eq!(
+            flutter_upgrade_label(FlutterUpgradeMode::Safe.upgrade_args()),
+            "flutter upgrade"
+        );
+        assert_eq!(
+            flutter_upgrade_label(FlutterUpgradeMode::Force.upgrade_args()),
+            "flutter upgrade --force"
+        );
+    }
     #[test]
     fn selection_rules() {
         assert!(should_run("rust", &[], &[], false));

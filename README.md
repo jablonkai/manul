@@ -142,6 +142,16 @@ steps. Install the CLI with `brew install --cask macpaw/taps/cleanmymac-cli`.
 Both cleanup commands retain CleanMyMac CLI's interactive review and
 confirmation; Manul does not pass `--force`.
 
+The `flutter` step runs `flutter upgrade`, which preserves local Flutter SDK
+framework or engine changes. To discard them and run `flutter upgrade --force`
+instead, opt in explicitly:
+
+```toml
+flutter_upgrade_mode = "force"  # "safe" (default) or "force"
+```
+
+Any other value is rejected as a configuration error.
+
 ## Project skills
 
 Projects declare their skill requirements in a safe, literal-only

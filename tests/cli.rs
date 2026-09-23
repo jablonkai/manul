@@ -191,6 +191,66 @@ fn runs_explicit_cleanmymac_maintenance_steps() {
     assert_eq!(fs::read_to_string(log).unwrap(), "clean\noptimize\npurge\n");
 }
 
+#[cfg(unix)]
+fn run_flutter_step(config_toml: Option<&str>) -> (std::process::Output, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let log = dir.path().join("commands.log");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(
+        &bin.join("flutter"),
+        "#!/bin/sh\nprintf 'flutter %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+    if let Some(text) = config_toml {
+        fs::write(config.join("config.toml"), text).unwrap();
+    }
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("PATH", &bin)
+        .args(["--only", "flutter"])
+        .output()
+        .unwrap();
+    (output, fs::read_to_string(log).unwrap_or_default())
+}
+
+#[cfg(unix)]
+#[test]
+fn flutter_upgrade_is_safe_by_default() {
+    let (output, log) = run_flutter_step(None);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(log, "flutter upgrade\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn flutter_upgrade_force_is_opt_in() {
+    let (output, log) = run_flutter_step(Some("flutter_upgrade_mode = \"force\"\n"));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(log, "flutter upgrade --force\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_unknown_flutter_upgrade_mode() {
+    let (output, log) = run_flutter_step(Some("flutter_upgrade_mode = \"yolo\"\n"));
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("invalid flutter_upgrade_mode 'yolo'")
+    );
+    assert!(log.is_empty());
+}
+
 #[test]
 fn rejects_unknown_steps() {
     let output = manul()

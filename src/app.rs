@@ -1461,21 +1461,11 @@ impl App {
     /// can drive the unsupported-platform gate without needing to compile for
     /// (or run on) an actually-unsupported OS.
     fn install_flutter_for(&mut self, os: &str) {
-        if !have("jq") && have("brew") {
-            self.runner
-                .command("brew install jq", "brew", ["install", "jq"]);
-        }
-        if !have("jq") {
-            self.runner.skip(
-                "install Flutter SDK",
-                "jq is required to read the release manifest",
-            );
-            return;
-        }
+        const LABEL: &str = "install Flutter SDK";
         let platform = match flutter_platform(os) {
             Ok(platform) => platform,
             Err(e) => {
-                self.runner.fail("install Flutter SDK", e);
+                self.runner.fail(LABEL, e);
                 return;
             }
         };
@@ -1499,11 +1489,9 @@ impl App {
                     .map(|(_, h)| h)
             })
             .unwrap_or("");
-        if !pin.is_empty() && (pin.len() != 64 || !pin.chars().all(|c| c.is_ascii_hexdigit())) {
-            self.runner.fail(
-                "install Flutter SDK",
-                "flutter pin must be a 64-character SHA-256",
-            );
+        if !pin.is_empty() && !is_sha256_hex(pin) {
+            self.runner
+                .fail(LABEL, "flutter pin must be a 64-character SHA-256");
             return;
         }
         let archive_name = platform.archive_name();
@@ -1513,29 +1501,56 @@ impl App {
             r#"set -e
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-json=$(curl -fsSL https://storage.googleapis.com/flutter_infra_release/releases/releases_{manifest_os}.json)
-base=$(printf '%s' "$json" | jq -r '.base_url')
-archive=$(printf '%s' "$json" | jq -r --arg a "$MANUL_ARCH" '.current_release.stable as $h | .releases[] | select(.hash==$h and .dart_sdk_arch==$a) | .archive' | head -1)
-expected=$(printf '%s' "$json" | jq -r --arg a "$MANUL_ARCH" '.current_release.stable as $h | .releases[] | select(.hash==$h and .dart_sdk_arch==$a) | .sha256' | head -1)
-test -n "$archive" -a "$archive" != null -a -n "$expected" -a "$expected" != null
-curl -fsSL "$base/$archive" -o "$tmp/{archive_name}"
+test -n "$MANUL_URL" -a -n "$MANUL_EXPECTED"
+curl -fsSL "$MANUL_URL" -o "$tmp/{archive_name}"
 actual=$({checksum_tool} "$tmp/{archive_name}" | cut -d' ' -f1)
-test "$actual" = "$expected"
+test "$actual" = "$MANUL_EXPECTED"
 test -z "$MANUL_PIN" || test "$actual" = "$MANUL_PIN"
 mkdir -p "$MANUL_PARENT"
 {extract_cmd}
 "#,
-            manifest_os = platform.manifest_os,
             archive_name = archive_name,
             checksum_tool = platform.checksum_tool,
             extract_cmd = extract_cmd,
         );
+        let manifest_url = platform.manifest_url();
+        // Resolve the archive before anything is downloaded or extracted: an
+        // unknown version or an incompatible platform/arch fails here. A
+        // dry run never touches the network, so it only shows the command.
+        let release = if self.runner.dry_run {
+            FlutterRelease::default()
+        } else {
+            let selected = fetch_text(&manifest_url).and_then(|manifest| {
+                select_flutter_release(
+                    &manifest,
+                    &self.config.flutter_version,
+                    arch,
+                    platform.archive_ext,
+                )
+            });
+            match selected {
+                Ok(release) => release,
+                Err(e) => {
+                    self.runner.fail(LABEL, e);
+                    return;
+                }
+            }
+        };
+        let label = if self.config.flutter_version.is_empty() {
+            LABEL.to_owned()
+        } else {
+            format!("{LABEL} {}", self.config.flutter_version)
+        };
         self.runner.command_env(
-            "install Flutter SDK",
+            label,
             "bash",
             ["-c", script.as_str()],
             &[
-                (OsString::from("MANUL_ARCH"), OsString::from(arch)),
+                (OsString::from("MANUL_URL"), OsString::from(release.url)),
+                (
+                    OsString::from("MANUL_EXPECTED"),
+                    OsString::from(release.sha256),
+                ),
                 (OsString::from("MANUL_PIN"), OsString::from(pin)),
                 (
                     OsString::from("MANUL_PARENT"),
@@ -1544,6 +1559,107 @@ mkdir -p "$MANUL_PARENT"
             ],
         );
     }
+}
+
+/// Downloads a small text document (the Flutter release manifest) into memory.
+fn fetch_text(url: &str) -> Result<String, String> {
+    let output = Command::new("curl")
+        .args(["-fsSL", url])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("could not download Flutter release manifest: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "could not download Flutter release manifest ({})",
+            output.status
+        ));
+    }
+    String::from_utf8(output.stdout)
+        .map_err(|_| "Flutter release manifest is not valid UTF-8".to_owned())
+}
+
+fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// The archive `manul init` downloads, resolved from the release manifest.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct FlutterRelease {
+    url: String,
+    sha256: String,
+}
+
+/// Selects the Flutter SDK archive from an official release manifest.
+///
+/// An empty `version` selects the manifest's current stable release;
+/// otherwise the release whose `version` matches exactly. The archive must be
+/// built for `arch` (a missing `dart_sdk_arch` means x64, as in old
+/// manifests) and have the platform's `archive_ext`. The manifest SHA-256 is
+/// required and normalized to lowercase so it can be compared with
+/// `shasum`/`sha256sum` output.
+fn select_flutter_release(
+    manifest: &str,
+    version: &str,
+    arch: &str,
+    archive_ext: &str,
+) -> Result<FlutterRelease, String> {
+    let value: serde_json::Value = serde_json::from_str(manifest)
+        .map_err(|e| format!("invalid Flutter release manifest: {e}"))?;
+    let base_url = value
+        .get("base_url")
+        .and_then(serde_json::Value::as_str)
+        .filter(|u| u.starts_with("https://"))
+        .ok_or("Flutter release manifest has no https base_url")?;
+    let releases = value
+        .get("releases")
+        .and_then(serde_json::Value::as_array)
+        .ok_or("Flutter release manifest has no releases")?;
+    fn field<'a>(r: &'a serde_json::Value, k: &str) -> Option<&'a str> {
+        r.get(k).and_then(serde_json::Value::as_str)
+    }
+    let (wanted, candidates): (String, Vec<&serde_json::Value>) = if version.is_empty() {
+        let hash = value
+            .pointer("/current_release/stable")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("Flutter release manifest has no current stable release")?;
+        (
+            "latest stable Flutter release".to_owned(),
+            releases
+                .iter()
+                .filter(|r| field(r, "hash") == Some(hash))
+                .collect(),
+        )
+    } else {
+        let matches: Vec<_> = releases
+            .iter()
+            .filter(|r| field(r, "version") == Some(version))
+            .collect();
+        if matches.is_empty() {
+            return Err(format!(
+                "Flutter version {version} not found in the release manifest"
+            ));
+        }
+        (format!("Flutter version {version}"), matches)
+    };
+    let suffix = format!(".{archive_ext}");
+    let release = candidates
+        .into_iter()
+        .find(|r| {
+            field(r, "dart_sdk_arch").unwrap_or("x64") == arch
+                && field(r, "archive").is_some_and(|a| a.ends_with(&suffix))
+        })
+        .ok_or_else(|| format!("{wanted} has no {arch} {archive_ext} archive"))?;
+    let archive = field(release, "archive").unwrap_or_default();
+    if archive.starts_with('/') || archive.split('/').any(|part| part == "..") {
+        return Err(format!("{wanted} has an unsafe archive path"));
+    }
+    let sha256 = field(release, "sha256")
+        .filter(|h| is_sha256_hex(h))
+        .ok_or_else(|| format!("{wanted} has no valid SHA-256 in the manifest"))?;
+    Ok(FlutterRelease {
+        url: format!("{}/{archive}", base_url.trim_end_matches('/')),
+        sha256: sha256.to_ascii_lowercase(),
+    })
 }
 
 /// Official Flutter release manifest/archive selection for the current OS.
@@ -1560,6 +1676,12 @@ struct FlutterPlatform {
 impl FlutterPlatform {
     fn archive_name(&self) -> String {
         format!("flutter.{}", self.archive_ext)
+    }
+    fn manifest_url(&self) -> String {
+        format!(
+            "https://storage.googleapis.com/flutter_infra_release/releases/releases_{}.json",
+            self.manifest_os
+        )
     }
     fn extract_command(&self, archive_path: &str, dest_dir: &str) -> String {
         match self.archive_ext {
@@ -2665,6 +2787,116 @@ mod tests {
             "tar -xJf \"$tmp/flutter.tar.xz\" -C \"$MANUL_PARENT\""
         );
     }
+    const FLUTTER_MANIFEST: &str = r#"{
+        "base_url": "https://storage.googleapis.com/flutter_infra_release/releases/",
+        "current_release": {"beta": "b1", "stable": "s2"},
+        "releases": [
+            {"hash": "b1", "channel": "beta", "version": "3.27.0-0.1.pre", "dart_sdk_arch": "arm64",
+             "archive": "beta/macos/flutter_macos_arm64_3.27.0-0.1.pre-beta.zip",
+             "sha256": "1111111111111111111111111111111111111111111111111111111111111111"},
+            {"hash": "s2", "channel": "stable", "version": "3.24.3", "dart_sdk_arch": "x64",
+             "archive": "stable/macos/flutter_macos_3.24.3-stable.zip",
+             "sha256": "2222222222222222222222222222222222222222222222222222222222222222"},
+            {"hash": "s2", "channel": "stable", "version": "3.24.3", "dart_sdk_arch": "arm64",
+             "archive": "stable/macos/flutter_macos_arm64_3.24.3-stable.zip",
+             "sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
+            {"hash": "s1", "channel": "stable", "version": "3.22.0", "dart_sdk_arch": "arm64",
+             "archive": "stable/macos/flutter_macos_arm64_3.22.0-stable.zip",
+             "sha256": "3333333333333333333333333333333333333333333333333333333333333333"},
+            {"hash": "s1", "channel": "stable", "version": "3.22.0", "dart_sdk_arch": "x64",
+             "archive": "stable/macos/flutter_macos_3.22.0-stable.zip",
+             "sha256": "not-a-checksum"},
+            {"hash": "s0", "channel": "stable", "version": "v1.12.13+hotfix.9",
+             "archive": "stable/macos/flutter_macos_v1.12.13+hotfix.9-stable.zip",
+             "sha256": "4444444444444444444444444444444444444444444444444444444444444444"}
+        ]
+    }"#;
+    const FLUTTER_BASE: &str = "https://storage.googleapis.com/flutter_infra_release/releases";
+    #[test]
+    fn flutter_release_empty_version_selects_latest_stable_for_arch() {
+        let r = select_flutter_release(FLUTTER_MANIFEST, "", "x64", "zip").unwrap();
+        assert_eq!(
+            r.url,
+            format!("{FLUTTER_BASE}/stable/macos/flutter_macos_3.24.3-stable.zip")
+        );
+        assert_eq!(r.sha256, "2".repeat(64));
+        let r = select_flutter_release(FLUTTER_MANIFEST, "", "arm64", "zip").unwrap();
+        assert!(r.url.ends_with("flutter_macos_arm64_3.24.3-stable.zip"));
+        // Manifest checksums are normalized to shasum's lowercase output.
+        assert_eq!(r.sha256, "a".repeat(64));
+    }
+    #[test]
+    fn flutter_release_exact_version_selects_matching_archive() {
+        let r = select_flutter_release(FLUTTER_MANIFEST, "3.22.0", "arm64", "zip").unwrap();
+        assert!(r.url.ends_with("flutter_macos_arm64_3.22.0-stable.zip"));
+        assert_eq!(r.sha256, "3".repeat(64));
+        let r = select_flutter_release(FLUTTER_MANIFEST, "3.27.0-0.1.pre", "arm64", "zip").unwrap();
+        assert!(r.url.ends_with("3.27.0-0.1.pre-beta.zip"));
+        // Old manifest entries without dart_sdk_arch are x64-only.
+        let r =
+            select_flutter_release(FLUTTER_MANIFEST, "v1.12.13+hotfix.9", "x64", "zip").unwrap();
+        assert_eq!(r.sha256, "4".repeat(64));
+        assert!(
+            select_flutter_release(FLUTTER_MANIFEST, "v1.12.13+hotfix.9", "arm64", "zip").is_err()
+        );
+    }
+    #[test]
+    fn flutter_release_unknown_version_is_rejected() {
+        for version in ["9.9.9", "3.24", "3.24.3.1"] {
+            assert_eq!(
+                select_flutter_release(FLUTTER_MANIFEST, version, "x64", "zip").unwrap_err(),
+                format!("Flutter version {version} not found in the release manifest")
+            );
+        }
+    }
+    #[test]
+    fn flutter_release_platform_or_arch_mismatch_is_rejected() {
+        assert_eq!(
+            select_flutter_release(FLUTTER_MANIFEST, "3.24.3", "x64", "tar.xz").unwrap_err(),
+            "Flutter version 3.24.3 has no x64 tar.xz archive"
+        );
+        assert_eq!(
+            select_flutter_release(FLUTTER_MANIFEST, "3.27.0-0.1.pre", "x64", "zip").unwrap_err(),
+            "Flutter version 3.27.0-0.1.pre has no x64 zip archive"
+        );
+        assert_eq!(
+            select_flutter_release(FLUTTER_MANIFEST, "", "riscv64", "zip").unwrap_err(),
+            "latest stable Flutter release has no riscv64 zip archive"
+        );
+    }
+    #[test]
+    fn flutter_release_requires_valid_manifest_checksum() {
+        assert_eq!(
+            select_flutter_release(FLUTTER_MANIFEST, "3.22.0", "x64", "zip").unwrap_err(),
+            "Flutter version 3.22.0 has no valid SHA-256 in the manifest"
+        );
+        let missing = r#"{"base_url":"https://x","current_release":{"stable":"h"},
+            "releases":[{"hash":"h","version":"1.0.0","archive":"a.zip"}]}"#;
+        assert!(select_flutter_release(missing, "", "x64", "zip").is_err());
+    }
+    #[test]
+    fn flutter_release_rejects_malformed_manifests() {
+        for manifest in [
+            "",
+            "{}",
+            r#"{"base_url":"http://insecure","current_release":{"stable":"h"},"releases":[]}"#,
+            r#"{"base_url":"https://x","releases":[]}"#,
+            r#"{"base_url":"https://x","current_release":{"stable":"h"},"releases":[
+                {"hash":"h","version":"1","archive":"../evil.zip","sha256":"1111111111111111111111111111111111111111111111111111111111111111"}]}"#,
+        ] {
+            assert!(
+                select_flutter_release(manifest, "", "x64", "zip").is_err(),
+                "{manifest}"
+            );
+        }
+    }
+    #[test]
+    fn flutter_platform_manifest_url() {
+        assert_eq!(
+            flutter_platform("linux").unwrap().manifest_url(),
+            "https://storage.googleapis.com/flutter_infra_release/releases/releases_linux.json"
+        );
+    }
     #[test]
     fn flutter_platform_rejects_unsupported_os() {
         assert!(flutter_platform("windows").is_err());
@@ -2972,7 +3204,7 @@ esac
     // installer trust boundary (`install_script_args` / `install_flutter_for`
     // in this file), so a download or verification failure can never fall
     // through to script execution. Each test drives the real `App` methods
-    // with fake `curl`/`jq`/`shasum` executables shadowing `$PATH` — no real
+    // with fake `curl`/`shasum`/`unzip` executables shadowing `$PATH` — no real
     // network access, no dependency on any tool actually being installed.
     #[cfg(unix)]
     mod installer_trust_boundary {
@@ -2990,12 +3222,13 @@ esac
 
         /// Fake `curl`. Recognizes the two Flutter-manifest URL shapes used
         /// by [`super::super::install_flutter_for`]'s generated script (the
-        /// release manifest, and the archive download naming
-        /// `fake-flutter-archive`, which is what the fake `jq` below always
-        /// reports as the selected archive) and answers those deterministically;
+        /// release manifest, answered with a fixture listing 3.2.0 (current
+        /// stable) and 3.1.0 for both arches with `MANUL_TEST_EXPECTED_SHA`
+        /// as checksum, and archive downloads naming `fake-flutter-archive`) and answers those deterministically;
         /// every other invocation is a generic `install_script_args` download,
         /// controlled by `MANUL_TEST_CURL_MODE`/`MANUL_TEST_CURL_BODY`.
         const FAKE_CURL: &str = r#"#!/bin/sh
+[ -n "$MANUL_TEST_CURL_LOG" ] && echo "$*" >> "$MANUL_TEST_CURL_LOG"
 out=""
 prev=""
 for a in "$@"; do
@@ -3004,7 +3237,13 @@ for a in "$@"; do
 done
 case "$*" in
   *"releases_"*".json"*)
-    printf '{}'
+    sha="${MANUL_TEST_EXPECTED_SHA:-}"
+    printf '{"base_url":"https://example.invalid","current_release":{"stable":"h2"},"releases":['
+    printf '{"hash":"h2","version":"3.2.0","dart_sdk_arch":"x64","archive":"stable/macos/fake-flutter-archive_x64_3.2.0.zip","sha256":"%s"},' "$sha"
+    printf '{"hash":"h2","version":"3.2.0","dart_sdk_arch":"arm64","archive":"stable/macos/fake-flutter-archive_arm64_3.2.0.zip","sha256":"%s"},' "$sha"
+    printf '{"hash":"h1","version":"3.1.0","dart_sdk_arch":"x64","archive":"stable/macos/fake-flutter-archive_x64_3.1.0.zip","sha256":"%s"},' "$sha"
+    printf '{"hash":"h1","version":"3.1.0","dart_sdk_arch":"arm64","archive":"stable/macos/fake-flutter-archive_arm64_3.1.0.zip","sha256":"%s"}' "$sha"
+    printf ']}'
     exit 0
     ;;
   *"fake-flutter-archive"*)
@@ -3036,17 +3275,10 @@ case "$*" in
 esac
 "#;
 
-        /// Fake `jq`. Ignores stdin entirely and answers by pattern-matching
-        /// the filter expression manul's Flutter script passes on argv, so
-        /// tests control the "manifest" purely through environment variables
-        /// instead of needing a real JSON document or a real `jq` binary.
-        const FAKE_JQ: &str = r#"#!/bin/sh
-case "$*" in
-  *".base_url"*) echo "https://example.invalid" ;;
-  *".archive"*) echo "fake-flutter-archive" ;;
-  *".sha256"*) echo "${MANUL_TEST_EXPECTED_SHA:-}" ;;
-  *) echo "null" ;;
-esac
+        /// Fake `unzip`. Invoked as `unzip -q <archive> -d <dest>`; creates
+        /// `<dest>/flutter/bin/flutter` so a successful install is observable.
+        const FAKE_UNZIP: &str = r#"#!/bin/sh
+mkdir -p "$4/flutter/bin" && touch "$4/flutter/bin/flutter"
 "#;
 
         /// Fake `shasum`. Ignores the file it's pointed at and reports
@@ -3291,7 +3523,7 @@ echo "${MANUL_TEST_ACTUAL_SHA:-0000000000000000000000000000000000000000000000000
             let dir = tempfile::tempdir().unwrap();
             let bin = dir.path().join("bin");
             fs::create_dir_all(&bin).unwrap();
-            make_fake_executable(&bin.join("jq"), FAKE_JQ);
+            make_fake_executable(&bin.join("curl"), FAKE_CURL);
             let (config, flutter_root) = flutter_config(dir.path());
             let mut app = new_app(config);
 
@@ -3321,7 +3553,7 @@ echo "${MANUL_TEST_ACTUAL_SHA:-0000000000000000000000000000000000000000000000000
             let dir = tempfile::tempdir().unwrap();
             let bin = dir.path().join("bin");
             fs::create_dir_all(&bin).unwrap();
-            make_fake_executable(&bin.join("jq"), FAKE_JQ);
+            make_fake_executable(&bin.join("curl"), FAKE_CURL);
             let (mut config, flutter_root) = flutter_config(dir.path());
             config.pin_sha256 = vec!["flutter|not-a-valid-pin".to_string()];
             let mut app = new_app(config);
@@ -3349,7 +3581,6 @@ echo "${MANUL_TEST_ACTUAL_SHA:-0000000000000000000000000000000000000000000000000
             let dir = tempfile::tempdir().unwrap();
             let bin = dir.path().join("bin");
             fs::create_dir_all(&bin).unwrap();
-            make_fake_executable(&bin.join("jq"), FAKE_JQ);
             make_fake_executable(&bin.join("curl"), FAKE_CURL);
             make_fake_executable(&bin.join("shasum"), FAKE_SHASUM);
             let (config, flutter_root) = flutter_config(dir.path());
@@ -3381,7 +3612,6 @@ echo "${MANUL_TEST_ACTUAL_SHA:-0000000000000000000000000000000000000000000000000
             let dir = tempfile::tempdir().unwrap();
             let bin = dir.path().join("bin");
             fs::create_dir_all(&bin).unwrap();
-            make_fake_executable(&bin.join("jq"), FAKE_JQ);
             make_fake_executable(&bin.join("curl"), FAKE_CURL);
             make_fake_executable(&bin.join("shasum"), FAKE_SHASUM);
             let (mut config, flutter_root) = flutter_config(dir.path());
@@ -3409,6 +3639,111 @@ echo "${MANUL_TEST_ACTUAL_SHA:-0000000000000000000000000000000000000000000000000
                 !flutter_root.exists(),
                 "a pin mismatch must never extract the archive, even once the manifest checksum matches"
             );
+        }
+
+        fn curl_log(path: &Path) -> String {
+            fs::read_to_string(path).unwrap_or_default()
+        }
+
+        #[test]
+        fn flutter_unknown_version_fails_before_download() {
+            let dir = tempfile::tempdir().unwrap();
+            let bin = dir.path().join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            make_fake_executable(&bin.join("curl"), FAKE_CURL);
+            make_fake_executable(&bin.join("shasum"), FAKE_SHASUM);
+            let log = dir.path().join("curl.log");
+            let (mut config, flutter_root) = flutter_config(dir.path());
+            config.flutter_version = "9.9.9".into();
+            let mut app = new_app(config);
+
+            with_installer_env(
+                &bin,
+                &[
+                    ("MANUL_TEST_EXPECTED_SHA", &"a".repeat(64)),
+                    ("MANUL_TEST_CURL_LOG", log.to_str().unwrap()),
+                ],
+                || app.install_flutter_for("macos"),
+            );
+
+            assert!(app.runner.failed);
+            assert_eq!(app.runner.results.len(), 1);
+            assert_eq!(app.runner.results[0].label, "install Flutter SDK");
+            assert_eq!(
+                app.runner.results[0].detail,
+                "Flutter version 9.9.9 not found in the release manifest"
+            );
+            let log = curl_log(&log);
+            assert!(log.contains("releases_macos.json"), "{log}");
+            assert!(!log.contains("fake-flutter-archive"), "{log}");
+            assert!(!flutter_root.exists());
+        }
+
+        #[test]
+        fn flutter_platform_mismatch_fails_before_download() {
+            // The fixture manifest only lists .zip archives, so a Linux
+            // install (which needs .tar.xz) has no compatible archive.
+            let dir = tempfile::tempdir().unwrap();
+            let bin = dir.path().join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            make_fake_executable(&bin.join("curl"), FAKE_CURL);
+            let log = dir.path().join("curl.log");
+            let (mut config, flutter_root) = flutter_config(dir.path());
+            config.flutter_version = "3.1.0".into();
+            let mut app = new_app(config);
+
+            with_installer_env(
+                &bin,
+                &[
+                    ("MANUL_TEST_EXPECTED_SHA", &"a".repeat(64)),
+                    ("MANUL_TEST_CURL_LOG", log.to_str().unwrap()),
+                ],
+                || app.install_flutter_for("linux"),
+            );
+
+            assert!(app.runner.failed);
+            assert_eq!(app.runner.results.len(), 1);
+            assert!(
+                app.runner.results[0].detail.contains("has no"),
+                "{}",
+                app.runner.results[0].detail
+            );
+            assert!(!curl_log(&log).contains("fake-flutter-archive"));
+            assert!(!flutter_root.exists());
+        }
+
+        #[test]
+        fn flutter_exact_version_downloads_verifies_and_extracts_that_archive() {
+            let dir = tempfile::tempdir().unwrap();
+            let bin = dir.path().join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            make_fake_executable(&bin.join("curl"), FAKE_CURL);
+            make_fake_executable(&bin.join("shasum"), FAKE_SHASUM);
+            make_fake_executable(&bin.join("unzip"), FAKE_UNZIP);
+            let log = dir.path().join("curl.log");
+            let sha = "e".repeat(64);
+            let (mut config, flutter_root) = flutter_config(dir.path());
+            config.flutter_version = "3.1.0".into();
+            config.pin_sha256 = vec![format!("flutter|{sha}")];
+            let mut app = new_app(config);
+
+            with_installer_env(
+                &bin,
+                &[
+                    ("MANUL_TEST_EXPECTED_SHA", &sha),
+                    ("MANUL_TEST_ACTUAL_SHA", &sha),
+                    ("MANUL_TEST_CURL_LOG", log.to_str().unwrap()),
+                ],
+                || app.install_flutter_for("macos"),
+            );
+
+            assert!(!app.runner.failed, "{:?}", app.runner.results);
+            assert_eq!(app.runner.results.len(), 1);
+            assert_eq!(app.runner.results[0].label, "install Flutter SDK 3.1.0");
+            let log = curl_log(&log);
+            assert!(log.contains("_3.1.0.zip"), "{log}");
+            assert!(!log.contains("_3.2.0.zip"), "{log}");
+            assert!(flutter_root.join("flutter/bin/flutter").is_file());
         }
     }
 }

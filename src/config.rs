@@ -27,6 +27,9 @@ pub struct Config {
     /// Optional Flutter channel selected before upgrading; empty leaves the
     /// SDK's current channel unchanged.
     pub flutter_channel: String,
+    /// Optional exact Flutter SDK version `manul init` installs; empty means
+    /// the manifest's latest stable release. Never used by the update step.
+    pub flutter_version: String,
     pub source_repo: String,
     pub agents_path: String,
     pub claude_md_path: String,
@@ -92,6 +95,31 @@ pub fn validate_flutter_channel(value: &str) -> Result<(), String> {
     {
         return Err(format!(
             "invalid flutter_channel '{value}' (allowed characters: A-Z a-z 0-9 . _ -)"
+        ));
+    }
+    Ok(())
+}
+
+/// Validates a `flutter_version` value. Empty means "latest stable".
+/// Otherwise it is matched literally against the release manifest's
+/// `version` field, so it must not look like an option and must only contain
+/// `[A-Za-z0-9._+-]` (e.g. `3.24.3`, `3.27.0-0.1.pre`, `v1.12.13+hotfix.9`).
+pub fn validate_flutter_version(value: &str) -> Result<(), String> {
+    if value.is_empty() {
+        return Ok(());
+    }
+    if value.starts_with('-') {
+        return Err(format!(
+            "invalid flutter_version '{value}' (must not start with '-')"
+        ));
+    }
+    if value.len() > 64
+        || !value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
+    {
+        return Err(format!(
+            "invalid flutter_version '{value}' (allowed characters: A-Z a-z 0-9 . _ + -, max 64)"
         ));
     }
     Ok(())
@@ -233,6 +261,7 @@ impl Default for Config {
             flutter_dir: home_dir().unwrap_or_default().join("Utils/flutter"),
             flutter_upgrade_mode: FlutterUpgradeMode::Safe,
             flutter_channel: String::new(),
+            flutter_version: String::new(),
             source_repo: "jablonkai/agent-tools".into(),
             agents_path: "agents".into(),
             claude_md_path: "instructions/CLAUDE.md".into(),
@@ -338,6 +367,12 @@ impl Config {
                     validate_flutter_channel(&channel)
                         .map_err(|e| format!("manul: {source}: {e}"))?;
                     self.flutter_channel = channel;
+                }
+                "flutter_version" => {
+                    let version = string(value, source, &key)?;
+                    validate_flutter_version(&version)
+                        .map_err(|e| format!("manul: {source}: {e}"))?;
+                    self.flutter_version = version;
                 }
                 "source_repo" => self.source_repo = string(value, source, &key)?,
                 "agents_path" => self.agents_path = string(value, source, &key)?,
@@ -684,6 +719,7 @@ fn is_root_key(key: &str) -> bool {
             | "flutter_dir"
             | "flutter_upgrade_mode"
             | "flutter_channel"
+            | "flutter_version"
             | "source_repo"
             | "agents_path"
             | "claude_md_path"
@@ -725,6 +761,9 @@ pub const USER_CONFIG_TEMPLATE: &str = r#"# manul user config (TOML)
 # Optional Flutter channel (e.g. "stable", "beta") selected via
 # `flutter channel` before upgrading; empty (default) keeps the current one.
 #flutter_channel = ""
+# Optional exact Flutter SDK version `manul init` installs (e.g. "3.24.3");
+# empty (default) installs the latest stable. Not used by the `flutter` step.
+#flutter_version = ""
 
 #[brew]
 #taps = ["tw93/tap"]
@@ -822,6 +861,48 @@ mod tests {
                 .unwrap_err();
             assert!(err.contains("flutter_channel"), "{bad}: {err}");
         }
+    }
+    #[test]
+    fn flutter_version_defaults_to_empty() {
+        assert!(Config::default().flutter_version.is_empty());
+    }
+    #[test]
+    fn parses_flutter_version() {
+        let mut c = Config::default();
+        for ok in ["3.24.3", "3.27.0-0.1.pre", "v1.12.13+hotfix.9"] {
+            c.apply_str(&format!("flutter_version = \"{ok}\""), "x")
+                .unwrap();
+            assert_eq!(c.flutter_version, ok);
+        }
+        c.apply_str("flutter_version = \"\"", "x").unwrap();
+        assert!(c.flutter_version.is_empty());
+    }
+    #[test]
+    fn rejects_invalid_flutter_version() {
+        let too_long = format!("\"{}\"", "1".repeat(65));
+        for bad in [
+            "\"-3.24.3\"",
+            "\"--help\"",
+            "\"3.24 .3\"",
+            "\" 3.24.3\"",
+            "\"3.24.3\\n\"",
+            "\"3.24.3;rm\"",
+            "\"3.24/3\"",
+            "\"$(id)\"",
+            "\"3.24.3é\"",
+            too_long.as_str(),
+            "3",
+            "[\"3.24.3\"]",
+        ] {
+            let err = Config::default()
+                .apply_str(&format!("flutter_version = {bad}"), "x")
+                .unwrap_err();
+            assert!(err.contains("flutter_version"), "{bad}: {err}");
+        }
+    }
+    #[test]
+    fn user_template_documents_flutter_version() {
+        assert!(USER_CONFIG_TEMPLATE.contains("#flutter_version = \"\""));
     }
     #[test]
     fn user_template_documents_flutter_channel() {

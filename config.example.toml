@@ -116,6 +116,14 @@ steps = [
 # . _ - (must not start with '-'); anything else is an error.
 #flutter_channel = "stable"
 
+# Optional exact Flutter SDK version `manul init` installs (e.g. "3.24.3"),
+# resolved from the official release manifest for this platform/arch. Empty
+# (default) installs the latest stable. Init fails before downloading if the
+# version or a compatible archive is missing. Not used by the `flutter` update
+# step. Allowed characters: A-Z a-z 0-9 . _ + - (max 64, must not start with
+# '-'); anything else is an error.
+#flutter_version = "3.24.3"
+
 # Android SDK packages `manul init` installs via sdkmanager.
 #android_sdk_packages = [
 #  "platform-tools",

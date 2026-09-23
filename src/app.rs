@@ -1363,6 +1363,14 @@ impl App {
             );
             return;
         }
+        let platform = match flutter_platform(env::consts::OS) {
+            Ok(platform) => platform,
+            Err(e) => {
+                self.runner.failed = true;
+                eprintln!("error: {e}");
+                return;
+            }
+        };
         let parent = self
             .config
             .flutter_dir
@@ -1388,25 +1396,34 @@ impl App {
             eprintln!("error: flutter pin must be a 64-character SHA-256");
             return;
         }
-        let script = r#"set -e
+        let archive_name = platform.archive_name();
+        let extract_cmd =
+            platform.extract_command(&format!("$tmp/{archive_name}"), "$MANUL_PARENT");
+        let script = format!(
+            r#"set -e
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-json=$(curl -fsSL https://storage.googleapis.com/flutter_infra_release/releases/releases_macos.json)
+json=$(curl -fsSL https://storage.googleapis.com/flutter_infra_release/releases/releases_{manifest_os}.json)
 base=$(printf '%s' "$json" | jq -r '.base_url')
 archive=$(printf '%s' "$json" | jq -r --arg a "$MANUL_ARCH" '.current_release.stable as $h | .releases[] | select(.hash==$h and .dart_sdk_arch==$a) | .archive' | head -1)
 expected=$(printf '%s' "$json" | jq -r --arg a "$MANUL_ARCH" '.current_release.stable as $h | .releases[] | select(.hash==$h and .dart_sdk_arch==$a) | .sha256' | head -1)
 test -n "$archive" -a "$archive" != null -a -n "$expected" -a "$expected" != null
-curl -fsSL "$base/$archive" -o "$tmp/flutter.zip"
-actual=$(shasum -a 256 "$tmp/flutter.zip" | cut -d' ' -f1)
+curl -fsSL "$base/$archive" -o "$tmp/{archive_name}"
+actual=$({checksum_tool} "$tmp/{archive_name}" | cut -d' ' -f1)
 test "$actual" = "$expected"
 test -z "$MANUL_PIN" || test "$actual" = "$MANUL_PIN"
 mkdir -p "$MANUL_PARENT"
-unzip -q "$tmp/flutter.zip" -d "$MANUL_PARENT"
-"#;
+{extract_cmd}
+"#,
+            manifest_os = platform.manifest_os,
+            archive_name = archive_name,
+            checksum_tool = platform.checksum_tool,
+            extract_cmd = extract_cmd,
+        );
         self.runner.command_env(
             "install Flutter SDK",
             "bash",
-            ["-c", script],
+            ["-c", script.as_str()],
             &[
                 (OsString::from("MANUL_ARCH"), OsString::from(arch)),
                 (OsString::from("MANUL_PIN"), OsString::from(pin)),
@@ -1416,6 +1433,47 @@ unzip -q "$tmp/flutter.zip" -d "$MANUL_PARENT"
                 ),
             ],
         );
+    }
+}
+
+/// Official Flutter release manifest/archive selection for the current OS.
+///
+/// Kept pure and independent of `cfg!(target_os = ..)` so the decision can be
+/// unit-tested for every supported (and unsupported) platform without a
+/// network call; the caller supplies `std::env::consts::OS` at runtime.
+struct FlutterPlatform {
+    manifest_os: &'static str,
+    archive_ext: &'static str,
+    checksum_tool: &'static str,
+}
+
+impl FlutterPlatform {
+    fn archive_name(&self) -> String {
+        format!("flutter.{}", self.archive_ext)
+    }
+    fn extract_command(&self, archive_path: &str, dest_dir: &str) -> String {
+        match self.archive_ext {
+            "zip" => format!("unzip -q \"{archive_path}\" -d \"{dest_dir}\""),
+            _ => format!("tar -xJf \"{archive_path}\" -C \"{dest_dir}\""),
+        }
+    }
+}
+
+fn flutter_platform(os: &str) -> Result<FlutterPlatform, String> {
+    match os {
+        "macos" => Ok(FlutterPlatform {
+            manifest_os: "macos",
+            archive_ext: "zip",
+            checksum_tool: "shasum -a 256",
+        }),
+        "linux" => Ok(FlutterPlatform {
+            manifest_os: "linux",
+            archive_ext: "tar.xz",
+            checksum_tool: "sha256sum",
+        }),
+        other => Err(format!(
+            "unsupported platform for Flutter SDK install: {other}"
+        )),
     }
 }
 
@@ -2034,6 +2092,34 @@ mod tests {
         let hash = format!("{:x}", Sha256::digest(b"x"));
         assert!(verify_sha("x", b"x", &[format!("x|{hash}")]).is_ok());
         assert!(verify_sha("x", b"y", &[format!("x|{hash}")]).is_err());
+    }
+    #[test]
+    fn flutter_platform_selects_macos_manifest_and_zip() {
+        let platform = flutter_platform("macos").unwrap();
+        assert_eq!(platform.manifest_os, "macos");
+        assert_eq!(platform.archive_ext, "zip");
+        assert_eq!(platform.archive_name(), "flutter.zip");
+        assert_eq!(
+            platform.extract_command("$tmp/flutter.zip", "$MANUL_PARENT"),
+            "unzip -q \"$tmp/flutter.zip\" -d \"$MANUL_PARENT\""
+        );
+    }
+    #[test]
+    fn flutter_platform_selects_linux_manifest_and_tar_xz() {
+        let platform = flutter_platform("linux").unwrap();
+        assert_eq!(platform.manifest_os, "linux");
+        assert_eq!(platform.archive_ext, "tar.xz");
+        assert_eq!(platform.archive_name(), "flutter.tar.xz");
+        assert_eq!(
+            platform.extract_command("$tmp/flutter.tar.xz", "$MANUL_PARENT"),
+            "tar -xJf \"$tmp/flutter.tar.xz\" -C \"$MANUL_PARENT\""
+        );
+    }
+    #[test]
+    fn flutter_platform_rejects_unsupported_os() {
+        assert!(flutter_platform("windows").is_err());
+        assert!(flutter_platform("freebsd").is_err());
+        assert!(flutter_platform("").is_err());
     }
     #[cfg(unix)]
     #[test]

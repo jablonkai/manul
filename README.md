@@ -359,6 +359,65 @@ failed install, runtimes after a failed install/select) are skipped.
 still runs the local, read-only `xcodes installed` query, but not the
 network-backed `xcodes runtimes` listing.
 
+### Dotfiles (chezmoi)
+
+manul can bootstrap and update dotfiles managed with
+[chezmoi](https://www.chezmoi.io/). chezmoi owns shell, Git, editor, terminal
+and similar dotfiles; manul keeps owning packages, SDKs, agent skills and
+project synchronization.
+
+```toml
+[chezmoi]
+repo = "git@github.com:user/dotfiles.git"
+apply_on_init = true   # default true
+run_scripts = false    # default false
+```
+
+`repo` accepts `https://host/path`, `ssh://[user@]host[:port]/path`,
+`user@host:path`, or chezmoi's GitHub shorthand `owner` / `owner/repo`.
+Leading `-`, whitespace, control characters, other schemes (`file://`,
+`http://`) and git `transport::address` forms are rejected, and unknown
+`[chezmoi]` keys are configuration errors; arbitrary chezmoi arguments cannot
+be configured.
+
+When a repository is configured, `manul init` (right after Homebrew) installs
+chezmoi with `brew install chezmoi` if it is missing and, only when no chezmoi
+source directory exists yet (`chezmoi source-path`, by default
+`~/.local/share/chezmoi`), runs
+`chezmoi init --apply --exclude=scripts -- <repo>`. An existing source
+directory is never replaced or reinitialized, so `init` stays idempotent. With
+`apply_on_init = false` only `chezmoi init -- <repo>` runs. After a successful
+apply manul reloads its configuration, so a chezmoi-managed
+`~/.config/manul/config.toml` drives the rest of `init` and the following
+steps; if the reloaded file is invalid the failure is recorded and the
+previous configuration stays in effect.
+
+On a fresh machine, where the manul config itself comes from the dotfiles
+repository, pass the repository on the command line (validated exactly like
+`[chezmoi].repo`; it overrides the configured value):
+
+```bash
+manul init --chezmoi-repo git@github.com:user/dotfiles.git
+```
+
+The opt-in `chezmoi` step (disabled by default; run `manul chezmoi` or
+`--only chezmoi`) runs `chezmoi update --exclude=scripts` — git pull and apply
+— and skips with a reason when chezmoi is not installed or not initialized.
+`--force` is never passed, so chezmoi keeps its normal conflict handling and
+prompts. `--dry-run` prints the `brew`/`chezmoi init`/`chezmoi update` commands
+without cloning, applying or installing (it still runs the read-only
+`chezmoi source-path`).
+
+Ownership and security:
+
+- Keep Homebrew and other packages in manul (`[brew]`, `[npm]`, ...) rather
+  than in chezmoi `run_onchange_` package scripts.
+- Do not let chezmoi manage paths manul generates, such as agent and skill
+  directories.
+- chezmoi scripts are excluded unless `run_scripts = true`. Enabling them is
+  an explicit trust decision: scripts from the configured repository execute
+  local commands.
+
 ## Bootstrap and security
 
 `manul init` installs missing tools idempotently, then continues with the normal

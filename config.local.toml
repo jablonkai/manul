@@ -213,3 +213,10 @@ casks = []
 mas = []
 vscode = []
 whalebrew = []
+
+# Global npm CLIs installed by `manul init` and kept current by `npm-tools`.
+[npm]
+tools = [
+  "ctx7@latest",
+  "@playwright/cli@latest",
+]

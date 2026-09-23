@@ -48,6 +48,10 @@ pub struct Config {
     pub cargo_tools: Vec<String>,
     /// `[cargo].update_all`: also run `cargo install-update --all`.
     pub cargo_update_all: bool,
+    /// Global npm packages (`[npm].tools`) the `npm-tools` step installs and
+    /// updates one by one. Each entry is a registry spec such as
+    /// `ctx7@latest` or `@playwright/cli@latest`.
+    pub npm_tools: Vec<String>,
     pub config_dir: PathBuf,
 }
 
@@ -173,6 +177,7 @@ fn default_steps() -> Vec<StepConfig> {
         ("sdk", true),
         ("rust", true),
         ("cargo-tools", false),
+        ("npm-tools", true),
         ("pipx", true),
         ("gh-ext", true),
         ("skills", true),
@@ -283,6 +288,7 @@ impl Default for Config {
             legacy_brew_packages: Vec::new(),
             cargo_tools: Vec::new(),
             cargo_update_all: false,
+            npm_tools: Vec::new(),
             config_dir: env::var_os("MANUL_CONFIG_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| home_dir().unwrap_or_default().join(".config/manul")),
@@ -393,6 +399,7 @@ impl Config {
                 "skill_groups_extra" => apply_groups(&mut self.groups, value, true, source)?,
                 "brew" => self.apply_brew(value, source)?,
                 "cargo" => self.apply_cargo(value, source)?,
+                "npm" => self.apply_npm(value, source)?,
                 _ => return Err(format!("manul: {source}: unknown key '{key}'")),
             }
         }
@@ -475,6 +482,35 @@ impl Config {
                     })?;
                 }
                 _ => return Err(format!("manul: {source}: unknown key '{key}' in [cargo]")),
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_npm(&mut self, value: toml::Value, source: &str) -> Result<(), String> {
+        let table = value
+            .as_table()
+            .ok_or_else(|| format!("manul: {source}: [npm] must be a table"))?;
+        for (key, value) in table {
+            match key.as_str() {
+                "tools" => {
+                    let tools = strings(value.clone(), source, key)?;
+                    let mut seen = std::collections::BTreeSet::new();
+                    for tool in &tools {
+                        let name = npm_package_name(tool).ok_or_else(|| {
+                            format!(
+                                "manul: {source}: invalid npm package spec '{tool}' in [npm].tools (expected name, @scope/name, optionally followed by @version-or-tag; no leading '-', whitespace or control characters)"
+                            )
+                        })?;
+                        if !seen.insert(name) {
+                            return Err(format!(
+                                "manul: {source}: duplicate npm package '{name}' in [npm].tools"
+                            ));
+                        }
+                    }
+                    self.npm_tools = tools;
+                }
+                _ => return Err(format!("manul: {source}: unknown key '{key}' in [npm]")),
             }
         }
         Ok(())
@@ -780,6 +816,55 @@ pub fn valid_cargo_crate(s: &str) -> bool {
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
+/// Returns the package name of a registry spec passed to `npm install -g` as
+/// a single argument (`name`, `@scope/name`, each optionally followed by
+/// `@<version, range or dist-tag>`), or `None` when the spec is invalid.
+///
+/// Name segments must start with an ASCII alphanumeric (so the spec can never
+/// be read as an option, a path, a URL or a git/file specifier) and contain
+/// only `[A-Za-z0-9._~-]`. Version specs are limited to
+/// `[A-Za-z0-9.+_~^<>=*-]`, which excludes whitespace, control characters and
+/// `||` ranges.
+pub fn npm_package_name(spec: &str) -> Option<&str> {
+    fn segment(s: &str) -> bool {
+        s.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._~-".contains(c))
+    }
+    if spec.len() > 256 {
+        return None;
+    }
+    let (name, version) = match spec.strip_prefix('@') {
+        Some(rest) => {
+            let (scope, tail) = rest.split_once('/')?;
+            let pkg_len = tail.find('@').unwrap_or(tail.len());
+            if !segment(scope) || !segment(&tail[..pkg_len]) {
+                return None;
+            }
+            let name_len = 1 + scope.len() + 1 + pkg_len;
+            (&spec[..name_len], &spec[name_len..])
+        }
+        None => {
+            let name_len = spec.find('@').unwrap_or(spec.len());
+            if !segment(&spec[..name_len]) {
+                return None;
+            }
+            (&spec[..name_len], &spec[name_len..])
+        }
+    };
+    if name.len() > 214 {
+        return None;
+    }
+    if let Some(version) = version.strip_prefix('@')
+        && (version.is_empty()
+            || !version
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || ".+_~^<>=*-".contains(c)))
+    {
+        return None;
+    }
+    Some(name)
+}
 pub fn valid_brew_package(s: &str) -> bool {
     !s.is_empty()
         && !s.starts_with('-')
@@ -834,6 +919,13 @@ pub const USER_CONFIG_TEMPLATE: &str = r#"# manul user config (TOML)
 #[cargo]
 #tools = ["cargo-edit", "cargo-nextest"]
 #update_all = false
+
+# Global npm CLIs managed by the `npm-tools` step (and installed by
+# `manul init`). Only these packages are installed/updated, one by one, with
+# `npm install --global <spec>`; other global npm packages are left alone. Keep
+# scoped names and version specs/dist-tags as you want npm to resolve them.
+#[npm]
+#tools = ["ctx7@latest", "@playwright/cli@latest"]
 
 #[skill_groups]
 #web = ["gh:owner/repo|skills/react-skill"]
@@ -1036,6 +1128,98 @@ mod tests {
         for bad in ["", "-x", "_x", "--locked", "a.b", "a+b", "a b"] {
             assert!(!valid_cargo_crate(bad), "{bad}");
         }
+    }
+    #[test]
+    fn npm_defaults_migrate_init_tools() {
+        let c = Config::default();
+        assert_eq!(c.npm_tools, vec!["ctx7@latest", "@playwright/cli@latest"]);
+        assert!(
+            c.steps
+                .iter()
+                .find(|step| step.id == "npm-tools")
+                .unwrap()
+                .enabled
+        );
+    }
+    #[test]
+    fn parses_npm_table_and_replaces_defaults() {
+        let mut c = Config::default();
+        c.apply_str(
+            "[npm]\ntools = [\"typescript@^5.4.0\", \"@scope/pkg\", \"eslint@>=9\"]",
+            "x",
+        )
+        .unwrap();
+        assert_eq!(
+            c.npm_tools,
+            vec!["typescript@^5.4.0", "@scope/pkg", "eslint@>=9"]
+        );
+        c.apply_str("[npm]\ntools = []", "x").unwrap();
+        assert!(c.npm_tools.is_empty());
+    }
+    #[test]
+    fn rejects_invalid_npm_table() {
+        let long = format!("[npm]\ntools = [\"{}\"]", "a".repeat(215));
+        for bad in [
+            "npm = []",
+            "[npm]\nunknown = []",
+            "[npm]\ntools = \"ctx7\"",
+            "[npm]\ntools = [1]",
+            "[npm]\ntools = [\"--global\"]",
+            "[npm]\ntools = [\"-g\"]",
+            "[npm]\ntools = [\"a b\"]",
+            "[npm]\ntools = [\"a@1 || 2\"]",
+            "[npm]\ntools = [\"a\\tb\"]",
+            "[npm]\ntools = [\"a\\u0007\"]",
+            "[npm]\ntools = [\"ctx7\", \"ctx7@latest\"]",
+            long.as_str(),
+        ] {
+            assert!(Config::default().apply_str(bad, "x").is_err(), "{bad}");
+        }
+    }
+    #[test]
+    fn validates_npm_package_specs() {
+        for (spec, name) in [
+            ("ctx7", "ctx7"),
+            ("ctx7@latest", "ctx7"),
+            ("@playwright/cli@latest", "@playwright/cli"),
+            ("@scope/pkg", "@scope/pkg"),
+            ("typescript@5.4.2", "typescript"),
+            ("eslint@^9.0.0", "eslint"),
+            ("pkg@>=1.2.0-beta.1", "pkg"),
+            ("JSONStream@1.x", "JSONStream"),
+        ] {
+            assert_eq!(npm_package_name(spec), Some(name), "{spec}");
+        }
+        for bad in [
+            "",
+            "-g",
+            "--prefix=/tmp",
+            "@",
+            "@scope",
+            "@scope/",
+            "@/pkg",
+            "@-x/pkg",
+            "pkg@",
+            ".hidden",
+            "_private",
+            "../x",
+            "a/b",
+            "github:user/repo",
+            "https://example.com/x.tgz",
+            "file:../x",
+            "a b",
+            "a\tb",
+            "a\nb",
+            "pkg@1 || 2",
+            "pkg@$(id)",
+            "é",
+        ] {
+            assert_eq!(npm_package_name(bad), None, "{bad:?}");
+        }
+    }
+    #[test]
+    fn user_template_documents_npm_table() {
+        assert!(USER_CONFIG_TEMPLATE.contains("#[npm]"));
     }
     #[test]
     fn user_template_documents_cargo_table() {

@@ -7,7 +7,7 @@
 # The config is loaded after the built-in defaults; an assignment here
 # REPLACES the default value (except [skill_groups_extra], which appends).
 # The file is parsed as standard TOML. Supported manul values are strings,
-# string arrays, booleans, and the [brew], [cargo], [skill_groups] /
+# string arrays, booleans, and the [brew], [cargo], [npm], [skill_groups] /
 # [skill_groups_extra] tables.
 # Unknown keys or sections are hard errors, so typos don't pass silently.
 #
@@ -35,6 +35,7 @@ steps = [
   { id = "sdk", enabled = true }, # Update SDKMAN and warm up the Kotlin toolchain.
   { id = "rust", enabled = true }, # Update the Rust toolchain with rustup.
   { id = "cargo-tools", enabled = false }, # Install/update the [cargo] tools (native builds can be slow).
+  { id = "npm-tools", enabled = true }, # Install/update only the [npm] tools, one package at a time.
   { id = "pipx", enabled = true }, # Upgrade all packages installed through pipx.
   { id = "gh-ext", enabled = true }, # Upgrade all installed GitHub CLI extensions.
   { id = "skills", enabled = true }, # Install or update globally configured agent skills.
@@ -188,6 +189,23 @@ steps = [
 #[cargo]
 #tools = ["cargo-edit", "cargo-nextest"]
 #update_all = false
+
+# ---------------------------------------------------------------------------
+# Global npm tools — used by the `npm-tools` step and `manul init`
+# ---------------------------------------------------------------------------
+
+# Only these packages are installed/updated, each with its own
+# `npm install --global <spec>`; other global npm packages are never touched
+# (no blanket `npm update --global`). Assigning `tools` replaces the embedded
+# defaults below; `tools = []` disables the step. A package whose executable
+# already belongs to another manager (e.g. Homebrew) is not installed with npm.
+# Specs: `name` or `@scope/name`, optionally `@<version|range|tag>`; no
+# leading '-', whitespace, control characters, URLs, paths or git specs.
+#[npm]
+#tools = [
+#  "ctx7@latest",
+#  "@playwright/cli@latest",
+#]
 
 # ---------------------------------------------------------------------------
 # Skill group tables — keep these LAST (see note at the top)

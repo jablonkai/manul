@@ -264,10 +264,18 @@ the latest stable GitHub Release of `manul_repo` (drafts and prereleases are
 excluded; only `vMAJOR.MINOR.PATCH` tags are accepted) and compares it
 numerically with the installed version. When the release is not newer it
 reports manul as up to date without building anything; otherwise it builds that
-release tag with Cargo and replaces only an installed `manul_install_path`.
-Missing or malformed release metadata and API errors fail the step and leave
-the installed binary untouched. Running from a checkout never overwrites the
-installed binary, and `--dry-run` does not query GitHub.
+release tag with Cargo into a temporary root and replaces only an installed
+`manul_install_path`. Activation is transactional: the build is staged as a
+temporary file in the install directory and verified (non-empty, executable,
+and `--version` must report exactly the release version); the current binary
+is then copied to `<manul_install_path>.bak` (a single rollback copy, replaced
+on each successful update) and the staged binary is activated with an atomic
+rename. Temporary files are removed on every path. Missing or malformed release
+metadata, API errors, build or verification failures, and staging, backup, or
+activation errors fail the step and leave the installed binary untouched. To
+roll back, move the `.bak` file over `manul_install_path`. Running from a
+checkout never overwrites the installed binary, and `--dry-run` does not query
+GitHub, build, back up, or install anything.
 
 ## Development
 

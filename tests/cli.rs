@@ -1298,10 +1298,7 @@ fn typed_uninstall_uses_native_tools_and_removes_config_entries() {
 /// API with `release_json`, or failing when it is `None`) and fake `cargo`
 /// (logging its argv and "building" a replacement binary).
 #[cfg(unix)]
-fn run_self_step(
-    release_json: Option<&str>,
-    extra_args: &[&str],
-) -> (std::process::Output, String, String) {
+fn run_self_step(release_json: Option<&str>, extra_args: &[&str], bad_build: bool) -> SelfStep {
     let dir = tempfile::tempdir().unwrap();
     let root = fs::canonicalize(dir.path()).unwrap();
     let bin = root.join("bin");
@@ -1327,13 +1324,20 @@ fn run_self_step(
         "#!/bin/sh\nprintf 'curl %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n\
          [ -n \"$FAKE_RELEASE\" ] || exit 22\nprintf '%s' \"$FAKE_RELEASE\"\n",
     );
+    // The fake build reports the requested tag's version unless
+    // FAKE_BAD_BUILD asks for a binary that fails verification.
     make_executable(
         &bin.join("cargo"),
         "#!/bin/sh\nprintf 'cargo %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n\
          while [ \"$#\" -gt 0 ]; do\n\
-           if [ \"$1\" = --root ]; then /bin/mkdir -p \"$2/bin\" && printf 'new' > \"$2/bin/manul\"; fi\n\
+           case \"$1\" in --tag) tag=\"$2\" ;; --root) root=\"$2\" ;; esac\n\
            shift\n\
-         done\n",
+         done\n\
+         /bin/mkdir -p \"$root/bin\"\n\
+         version=\"${tag#v}\"\n\
+         [ -z \"$FAKE_BAD_BUILD\" ] || version=0.0.0\n\
+         printf '#!/bin/sh\\necho \"manul %s\"\\n' \"$version\" > \"$root/bin/manul\"\n\
+         /bin/chmod 755 \"$root/bin/manul\"\n",
     );
     let mut cmd = Command::new(&installed);
     cmd.env("MANUL_CONFIG_DIR", &config)
@@ -1341,6 +1345,9 @@ fn run_self_step(
         .env("PATH", &bin)
         .args(["--only", "self"])
         .args(extra_args);
+    if bad_build {
+        cmd.env("FAKE_BAD_BUILD", "1");
+    }
     if let Some(json) = release_json {
         cmd.env("FAKE_RELEASE", json);
     }
@@ -1352,7 +1359,32 @@ fn run_self_step(
     } else {
         String::from_utf8_lossy(&after).into_owned()
     };
-    (output, log, changed)
+    let mut entries: Vec<String> = fs::read_dir(&install)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    entries.sort();
+    let backup = match fs::read(install.join("manul.bak")) {
+        Ok(bytes) if bytes == original => "original".to_owned(),
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(_) => "none".to_owned(),
+    };
+    SelfStep {
+        output,
+        log,
+        installed: changed,
+        backup,
+        entries,
+    }
+}
+
+#[cfg(unix)]
+struct SelfStep {
+    output: std::process::Output,
+    log: String,
+    installed: String,
+    backup: String,
+    entries: Vec<String>,
 }
 
 #[cfg(unix)]
@@ -1364,7 +1396,12 @@ fn release_json(tag: &str) -> String {
 #[test]
 fn self_update_skips_build_when_latest_release_is_not_newer() {
     for tag in [format!("v{}", env!("CARGO_PKG_VERSION")), "v0.0.1".into()] {
-        let (output, log, installed) = run_self_step(Some(&release_json(&tag)), &[]);
+        let SelfStep {
+            output,
+            log,
+            installed,
+            ..
+        } = run_self_step(Some(&release_json(&tag)), &[], false);
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success(), "{stdout}");
         assert!(stdout.contains("up to date"), "{stdout}");
@@ -1380,17 +1417,37 @@ fn self_update_skips_build_when_latest_release_is_not_newer() {
 #[cfg(unix)]
 #[test]
 fn self_update_builds_newer_stable_release_tag() {
-    let (output, log, installed) = run_self_step(Some(&release_json("v999.10.0")), &[]);
+    let step = run_self_step(Some(&release_json("v999.10.0")), &[], false);
     assert!(
-        output.status.success(),
+        step.output.status.success(),
         "{}",
-        String::from_utf8_lossy(&output.stdout)
+        String::from_utf8_lossy(&step.output.stdout)
     );
     assert!(
-        log.contains("cargo install --git https://github.com/example/manul.git --tag v999.10.0"),
-        "{log}"
+        step.log
+            .contains("cargo install --git https://github.com/example/manul.git --tag v999.10.0"),
+        "{}",
+        step.log
     );
-    assert_eq!(installed, "new");
+    assert!(
+        step.installed.contains("manul 999.10.0"),
+        "{}",
+        step.installed
+    );
+    assert_eq!(step.backup, "original");
+    assert_eq!(step.entries, ["manul", "manul.bak"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn self_update_rejects_unverified_build_without_touching_install() {
+    let step = run_self_step(Some(&release_json("v999.10.0")), &[], true);
+    let stdout = String::from_utf8_lossy(&step.output.stdout);
+    assert!(!step.output.status.success(), "{stdout}");
+    assert!(stdout.contains("install failed"), "{stdout}");
+    assert_eq!(step.installed, "unchanged");
+    assert_eq!(step.backup, "none");
+    assert_eq!(step.entries, ["manul"]);
 }
 
 #[cfg(unix)]
@@ -1406,7 +1463,12 @@ fn self_update_fails_without_touching_install_on_bad_release_metadata() {
         Some(malformed.as_str()),
         Some("not json"),
     ] {
-        let (output, log, installed) = run_self_step(release, &[]);
+        let SelfStep {
+            output,
+            log,
+            installed,
+            ..
+        } = run_self_step(release, &[], false);
         assert!(!output.status.success(), "{release:?}");
         assert!(!log.contains("cargo"), "{log}");
         assert_eq!(installed, "unchanged");
@@ -1416,12 +1478,20 @@ fn self_update_fails_without_touching_install_on_bad_release_metadata() {
 #[cfg(unix)]
 #[test]
 fn self_update_dry_run_does_not_query_releases() {
-    let (output, log, installed) = run_self_step(Some(&release_json("v999.0.0")), &["--dry-run"]);
+    let SelfStep {
+        output,
+        log,
+        installed,
+        backup,
+        entries,
+    } = run_self_step(Some(&release_json("v999.0.0")), &["--dry-run"], false);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{stdout}");
     assert!(stdout.contains("--tag <latest-release-tag>"), "{stdout}");
     assert!(log.is_empty(), "{log}");
     assert_eq!(installed, "unchanged");
+    assert_eq!(backup, "none");
+    assert_eq!(entries, ["manul"]);
 }
 
 /// Runs the opt-in `cargo-tools` step against a fake `cargo` that logs its

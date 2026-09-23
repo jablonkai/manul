@@ -937,7 +937,10 @@ impl App {
         ) && !self.runner.dry_run
         {
             let built = temp.path().join("bin/manul");
-            if let Err(e) = replace_executable(&built, &self.config.manul_install_path) {
+            let expected = tag.strip_prefix('v').unwrap_or(&tag).to_owned();
+            if let Err(e) = install_executable(&built, &self.config.manul_install_path, |staged| {
+                verify_manul_binary(staged, &expected)
+            }) {
                 self.runner
                     .fail("manul self-update", format!("install failed: {e}"));
             }
@@ -2695,14 +2698,23 @@ fn append_line_once(path: &Path, line: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     writeln!(file, "{line}").map_err(|e| e.to_string())
 }
-fn replace_executable(source: &Path, destination: &Path) -> Result<(), String> {
-    let parent = destination
-        .parent()
-        .ok_or_else(|| format!("{} has no parent directory", destination.display()))?;
+/// The single rollback copy kept next to an installed executable.
+fn backup_path(destination: &Path) -> PathBuf {
+    let mut name = destination.as_os_str().to_owned();
+    name.push(".bak");
+    PathBuf::from(name)
+}
+/// Copies `source` into a temporary file in `dir`, preserving its
+/// permissions and syncing it to disk. The file is deleted when the returned
+/// path is dropped unless it is persisted.
+fn stage_copy(source: &Path, dir: &Path, prefix: &str) -> Result<tempfile::TempPath, String> {
     let mut source_file = fs::File::open(source).map_err(|e| e.to_string())?;
-    let mut replacement = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
-    std::io::copy(&mut source_file, replacement.as_file_mut()).map_err(|e| e.to_string())?;
-    replacement
+    let mut staged = tempfile::Builder::new()
+        .prefix(prefix)
+        .tempfile_in(dir)
+        .map_err(|e| e.to_string())?;
+    std::io::copy(&mut source_file, staged.as_file_mut()).map_err(|e| e.to_string())?;
+    staged
         .as_file()
         .set_permissions(
             fs::metadata(source)
@@ -2710,13 +2722,63 @@ fn replace_executable(source: &Path, destination: &Path) -> Result<(), String> {
                 .permissions(),
         )
         .map_err(|e| e.to_string())?;
-    replacement
-        .as_file()
-        .sync_all()
-        .map_err(|e| e.to_string())?;
-    replacement
+    staged.as_file().sync_all().map_err(|e| e.to_string())?;
+    // Close the handle so the staged executable can be run for verification.
+    Ok(staged.into_temp_path())
+}
+/// Checks that a staged executable is a non-empty, executable manul binary
+/// reporting `expected_version`.
+fn verify_manul_binary(staged: &Path, expected_version: &str) -> Result<(), String> {
+    let metadata = fs::metadata(staged).map_err(|e| e.to_string())?;
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Err("replacement binary is empty or not a file".to_owned());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return Err("replacement binary is not executable".to_owned());
+        }
+    }
+    let output = Command::new(staged)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("replacement binary does not run: {e}"))?;
+    let reported = String::from_utf8_lossy(&output.stdout);
+    let reported = reported.trim();
+    if !output.status.success() || reported != format!("manul {expected_version}") {
+        return Err(format!(
+            "replacement binary reported {reported:?}, expected \"manul {expected_version}\""
+        ));
+    }
+    Ok(())
+}
+/// Transactionally replaces `destination` with `source`: the replacement is
+/// staged next to `destination`, verified, the current executable is copied to
+/// the single `<destination>.bak` rollback path, and the replacement is
+/// activated with an atomic rename. Temporary files are removed on every path
+/// and `destination` is left untouched on any failure.
+fn install_executable(
+    source: &Path,
+    destination: &Path,
+    verify: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let parent = destination
+        .parent()
+        .ok_or_else(|| format!("{} has no parent directory", destination.display()))?;
+    let staged = stage_copy(source, parent, ".manul-update-")?;
+    verify(&staged)?;
+    if destination.exists() {
+        let backup = stage_copy(destination, parent, ".manul-backup-")?;
+        backup
+            .persist(backup_path(destination))
+            .map_err(|e| format!("backup failed: {}", e.error))?;
+    }
+    staged
         .persist(destination)
-        .map_err(|e| e.error.to_string())?;
+        .map_err(|e| format!("activation failed: {}", e.error))?;
     Ok(())
 }
 fn print_auth_reminder() {
@@ -3212,22 +3274,126 @@ mod tests {
         assert!(flutter_platform("").is_err());
     }
     #[cfg(unix)]
+    fn write_script(path: &Path, body: &str) {
+        fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fn dir_entries(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+    #[cfg(unix)]
     #[test]
     fn executable_replacement_uses_a_new_inode_and_preserves_permissions() {
+        let src = tempfile::tempdir().unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let source = dir.path().join("source");
-        let destination = dir.path().join("destination");
-        fs::write(&source, b"new executable").unwrap();
-        fs::write(&destination, b"old executable").unwrap();
-        fs::set_permissions(&source, fs::Permissions::from_mode(0o755)).unwrap();
+        let source = src.path().join("manul");
+        let destination = dir.path().join("manul");
+        write_script(&source, "echo 'manul 9.9.9'");
+        write_script(&destination, "echo 'manul 1.0.0'");
+        let old = fs::read(&destination).unwrap();
         let old_inode = fs::metadata(&destination).unwrap().ino();
 
-        replace_executable(&source, &destination).unwrap();
+        install_executable(&source, &destination, |p| verify_manul_binary(p, "9.9.9")).unwrap();
 
         let metadata = fs::metadata(&destination).unwrap();
-        assert_eq!(fs::read(&destination).unwrap(), b"new executable");
+        assert_eq!(fs::read(&destination).unwrap(), fs::read(&source).unwrap());
         assert_eq!(metadata.permissions().mode() & 0o777, 0o755);
         assert_ne!(metadata.ino(), old_inode);
+        assert_eq!(fs::read(backup_path(&destination)).unwrap(), old);
+        assert_eq!(dir_entries(dir.path()), ["manul", "manul.bak"]);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn executable_replacement_keeps_exactly_one_backup_of_the_previous_version() {
+        let src = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("manul");
+        write_script(&destination, "echo 'manul 1.0.0'");
+        for version in ["1.0.1", "1.0.2"] {
+            let source = src.path().join(version);
+            write_script(&source, &format!("echo 'manul {version}'"));
+            install_executable(&source, &destination, |p| verify_manul_binary(p, version)).unwrap();
+        }
+        assert!(
+            String::from_utf8(fs::read(&destination).unwrap())
+                .unwrap()
+                .contains("manul 1.0.2")
+        );
+        assert!(
+            String::from_utf8(fs::read(backup_path(&destination)).unwrap())
+                .unwrap()
+                .contains("manul 1.0.1")
+        );
+        assert_eq!(dir_entries(dir.path()), ["manul", "manul.bak"]);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn failed_verification_leaves_the_installed_executable_and_backup_untouched() {
+        let src = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("manul");
+        write_script(&destination, "echo 'manul 1.0.0'");
+        fs::write(backup_path(&destination), b"previous backup").unwrap();
+        let old = fs::read(&destination).unwrap();
+        let old_inode = fs::metadata(&destination).unwrap().ino();
+        let cases: [(&str, &[u8], u32); 5] = [
+            ("empty", b"", 0o755),
+            ("not-executable", b"#!/bin/sh\necho 'manul 2.0.0'\n", 0o644),
+            ("failing", b"#!/bin/sh\nexit 1\n", 0o755),
+            ("wrong-version", b"#!/bin/sh\necho 'manul 1.9.9'\n", 0o755),
+            ("not-manul", b"#!/bin/sh\necho 'other 2.0.0'\n", 0o755),
+        ];
+        for (name, body, mode) in cases {
+            let source = src.path().join(name);
+            fs::write(&source, body).unwrap();
+            fs::set_permissions(&source, fs::Permissions::from_mode(mode)).unwrap();
+            let result =
+                install_executable(&source, &destination, |p| verify_manul_binary(p, "2.0.0"));
+            assert!(result.is_err(), "{name} was installed");
+            assert_eq!(fs::read(&destination).unwrap(), old, "{name}");
+            assert_eq!(fs::metadata(&destination).unwrap().ino(), old_inode);
+            assert_eq!(
+                fs::read(backup_path(&destination)).unwrap(),
+                b"previous backup"
+            );
+            assert_eq!(dir_entries(dir.path()), ["manul", "manul.bak"], "{name}");
+        }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn failed_staging_leaves_the_installed_executable_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("manul");
+        write_script(&destination, "echo 'manul 1.0.0'");
+        let old = fs::read(&destination).unwrap();
+        let missing = dir.path().join("missing");
+        assert!(install_executable(&missing, &destination, |_| Ok(())).is_err());
+        assert_eq!(fs::read(&destination).unwrap(), old);
+        assert_eq!(dir_entries(dir.path()), ["manul"]);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn failed_backup_or_activation_cleans_temporary_files_and_keeps_the_install() {
+        let src = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        // A directory at the install path cannot be replaced by a rename.
+        let destination = dir.path().join("manul");
+        fs::create_dir(&destination).unwrap();
+        fs::write(destination.join("keep"), b"x").unwrap();
+        let source = src.path().join("manul");
+        write_script(&source, "echo 'manul 2.0.0'");
+        assert!(install_executable(&source, &destination, |_| Ok(())).is_err());
+        assert!(destination.join("keep").exists());
+        assert!(
+            dir_entries(dir.path())
+                .iter()
+                .all(|n| !n.starts_with(".manul-"))
+        );
     }
     #[test]
     fn save_brew_preserves_root_settings_misplaced_after_brew_table() {

@@ -770,7 +770,7 @@ impl App {
         let temp = match tempfile::tempdir() {
             Ok(t) => t,
             Err(e) => {
-                self.runner.skip("manul self-update", e.to_string());
+                self.runner.fail("manul self-update", e.to_string());
                 return;
             }
         };
@@ -790,8 +790,8 @@ impl App {
         {
             let built = temp.path().join("bin/manul");
             if let Err(e) = replace_executable(&built, &self.config.manul_install_path) {
-                self.runner.failed = true;
-                eprintln!("self-update install failed: {e}");
+                self.runner
+                    .fail("manul self-update", format!("install failed: {e}"));
             }
         }
     }
@@ -815,7 +815,7 @@ impl App {
         let resolved = match skills::resolve(&self.config.groups, selected, extras) {
             Ok(r) => r,
             Err(e) => {
-                self.runner.skip("skills", e);
+                self.runner.fail("skills", e);
                 return;
             }
         };
@@ -968,7 +968,7 @@ impl App {
         for root in entries {
             match projects::load(&root) {
                 Ok(p) => self.install_skills(false, Some((&root, &p))),
-                Err(e) => self.runner.skip(format!("project {}", root.display()), e),
+                Err(e) => self.runner.fail(format!("project {}", root.display()), e),
             }
         }
     }
@@ -1077,23 +1077,15 @@ impl App {
                         label,
                         detail: dest.display().to_string(),
                     }),
-                    Err(e) => {
-                        self.runner.failed = true;
-                        self.runner.results.push(RunResult {
-                            kind: ResultKind::Failed,
-                            label,
-                            detail: e.to_string(),
-                        });
-                    }
+                    Err(e) => self.runner.fail(label, e.to_string()),
                 }
             }
             Ok(o) => {
-                self.runner.failed = true;
-                eprintln!("{}", String::from_utf8_lossy(&o.stderr));
+                self.runner
+                    .fail(label, String::from_utf8_lossy(&o.stderr).trim().to_owned());
             }
             Err(e) => {
-                self.runner.failed = true;
-                eprintln!("{e}");
+                self.runner.fail(label, e.to_string());
             }
         }
     }
@@ -1350,8 +1342,7 @@ impl App {
                 self.config.flutter_dir.display()
             );
             if let Err(e) = append_line_once(&home.join(".zprofile"), &line) {
-                self.runner.failed = true;
-                eprintln!("failed to update ~/.zprofile: {e}");
+                self.runner.fail("update ~/.zprofile", e);
             }
         }
         if home.join(".sdkman/bin/sdkman-init.sh").is_file() {
@@ -1382,7 +1373,7 @@ impl App {
         let temp = match tempfile::NamedTempFile::new() {
             Ok(file) => file,
             Err(e) => {
-                self.runner.skip(format!("install {label}"), e.to_string());
+                self.runner.fail(format!("install {label}"), e.to_string());
                 return;
             }
         };
@@ -1398,14 +1389,12 @@ impl App {
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(e) => {
-                self.runner.failed = true;
-                eprintln!("{e}");
+                self.runner.fail(format!("install {label}"), e.to_string());
                 return;
             }
         };
         if let Err(e) = verify_sha(pin_label, &bytes, &self.config.pin_sha256) {
-            self.runner.failed = true;
-            eprintln!("error: {e}");
+            self.runner.fail(format!("install {label}"), e);
             return;
         }
         if self.runner.command(
@@ -1434,8 +1423,7 @@ impl App {
         let platform = match flutter_platform(env::consts::OS) {
             Ok(platform) => platform,
             Err(e) => {
-                self.runner.failed = true;
-                eprintln!("error: {e}");
+                self.runner.fail("install Flutter SDK", e);
                 return;
             }
         };
@@ -1460,8 +1448,10 @@ impl App {
             })
             .unwrap_or("");
         if !pin.is_empty() && (pin.len() != 64 || !pin.chars().all(|c| c.is_ascii_hexdigit())) {
-            self.runner.failed = true;
-            eprintln!("error: flutter pin must be a 64-character SHA-256");
+            self.runner.fail(
+                "install Flutter SDK",
+                "flutter pin must be a 64-character SHA-256",
+            );
             return;
         }
         let archive_name = platform.archive_name();

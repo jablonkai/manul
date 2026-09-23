@@ -75,6 +75,21 @@ impl Runner {
             detail: reason,
         });
     }
+    /// Records a genuine error (malformed input, unknown/invalid selection,
+    /// filesystem or validation failure) as a failed `RunResult`, sets
+    /// `failed`, and prints it — the single path every such error should go
+    /// through so the summary tally and exit code always agree. `Skipped`
+    /// stays reserved for intentionally-unavailable-or-inapplicable work.
+    pub fn fail(&mut self, label: impl Into<String>, detail: impl Into<String>) {
+        let (label, detail) = (label.into(), detail.into());
+        println!("{} {label} — {detail}", self.style("31", "✗"));
+        self.failed = true;
+        self.results.push(RunResult {
+            kind: ResultKind::Failed,
+            label,
+            detail,
+        });
+    }
     pub fn skip_without_summary(&mut self, label: impl Into<String>, reason: impl Into<String>) {
         self.skip(label, reason);
         self.hidden_summary_indexes.push(self.results.len() - 1);
@@ -292,4 +307,29 @@ pub fn have(program: &str) -> bool {
         return false;
     };
     std::env::split_paths(&path).any(|dir| dir.join(program).is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fail_sets_the_flag_and_records_exactly_one_failed_result() {
+        let mut runner = Runner::new(false);
+        runner.fail("skills", "unknown skill group: bogus");
+        assert!(runner.failed);
+        assert_eq!(runner.results.len(), 1);
+        assert_eq!(runner.results[0].kind, ResultKind::Failed);
+        assert_eq!(runner.results[0].label, "skills");
+        assert_eq!(runner.results[0].detail, "unknown skill group: bogus");
+    }
+
+    #[test]
+    fn skip_never_sets_the_failed_flag() {
+        let mut runner = Runner::new(false);
+        runner.skip("brew install", "Homebrew not installed");
+        assert!(!runner.failed);
+        assert_eq!(runner.results.len(), 1);
+        assert_eq!(runner.results[0].kind, ResultKind::Skipped);
+    }
 }

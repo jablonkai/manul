@@ -30,7 +30,7 @@ steps = [
   { id = "brew-mas", enabled = true }, # Update configured Mac App Store applications.
   { id = "brew-vscode", enabled = true }, # Update configured Visual Studio Code extensions.
   { id = "brew-whalebrew", enabled = true }, # Update configured Whalebrew images.
-  { id = "android", enabled = true }, # Update the Android CLI and configured SDK packages.
+  { id = "android", enabled = true }, # Update the android CLI and all installed SDK packages; skipped when the CLI is missing.
   { id = "android-skills", enabled = true }, # Install or update Android agent skills.
   { id = "flutter", enabled = true }, # Upgrade the Flutter SDK.
   { id = "sdk", enabled = true }, # Update SDKMAN and warm up the Kotlin toolchain.
@@ -130,7 +130,8 @@ steps = [
 # '-'); anything else is an error.
 #flutter_version = "3.24.3"
 
-# Android SDK packages `manul init` installs via sdkmanager.
+# Android SDK packages `manul init` installs via sdkmanager. Install-time only:
+# the recurring `android` step updates every installed package (unscoped).
 #android_sdk_packages = [
 #  "platform-tools",
 #  "emulator",

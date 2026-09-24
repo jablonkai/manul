@@ -89,7 +89,7 @@ pub(crate) const STEPS: &[Step] = &[
     },
     Step {
         id: "rust",
-        title: "Rust toolchain: rustup update",
+        title: "Rust toolchains: rustup update (Cargo binaries: cargo-tools)",
     },
     Step {
         id: "cargo-tools",

@@ -118,13 +118,24 @@ split into independent steps:
 The deprecated `brew` step alias expands to update, formula upgrade, cask
 upgrade, and cleanup; it intentionally excludes `brew-doctor`.
 
-Mole cleanup and optimization run by default. Its more destructive,
-project-scanning operations are separate opt-in steps:
+[Mole](https://mole.fit) (`mo`, installed from `tw93/tap/mole`) is split into
+independent steps, mirroring the CleanMyMac CLI and Homebrew splits. Each step
+runs a single bare `mo` subcommand with no extra flags, and is recorded as
+skipped when `mo` is not on `PATH`:
 
-| Step | Default | Behavior |
-|---|---|---|
-| `mo-purge` | opt-in | Removes project build artifacts from configured scan paths. |
-| `mo-installer` | opt-in | Finds and removes downloaded installer files. |
+| Step | Default | Runs | Behavior |
+|---|---|---|---|
+| `mo-clean` | yes | `mo clean` | Frees disk space by deleting caches, logs, temporary files and leftovers of already-uninstalled apps. Paths protected with `mo clean --whitelist` are kept. |
+| `mo-optimize` | yes | `mo optimize` | Refreshes system caches and services and repairs safe maintenance issues. Items protected with `mo optimize --whitelist` are left alone. |
+| `mo-purge` | opt-in | `mo purge` | Removes project build artifacts from configured scan paths. |
+| `mo-installer` | opt-in | `mo installer` | Finds and removes downloaded installer files. |
+
+`mo-clean` is destructive, aimed at regenerable data; `mo-optimize` mainly
+changes system state (caches, services). Mole may prompt interactively; Manul does not pass `--dry-run` or any
+force flag, and `manul --dry-run` only prints the commands. Preview the effect
+with `mo clean --dry-run` or `mo optimize --dry-run`. Clean runs before optimize.
+To skip either step once, use `manul --skip mo-clean,mo-optimize`; to disable it
+permanently, set `enabled = false` for its entry in the `steps` list of the user config.
 
 Configure project scan directories with `mo purge --paths` and preview either
 operation with `mo purge --dry-run` or `mo installer --dry-run` before enabling

@@ -40,7 +40,7 @@ steps = [
   { id = "npm-tools", enabled = true }, # Install/update only the [npm] tools, one package at a time.
   { id = "uv-tools", enabled = true }, # Install/upgrade only the [uv] tools, one tool at a time.
   { id = "pipx", enabled = true }, # Upgrade all packages installed through pipx.
-  { id = "gh-ext", enabled = true }, # Upgrade all installed GitHub CLI extensions.
+  { id = "gh-ext", enabled = true }, # List installed GitHub CLI extensions and upgrade them all.
   { id = "skills", enabled = true }, # Install or update globally configured agent skills.
   { id = "projects", enabled = true }, # Refresh skills for registered projects.
   { id = "agents", enabled = true }, # Sync custom agents from the configured repository.

@@ -8,6 +8,7 @@ mod cleanup;
 pub(crate) mod flutter;
 mod gh_ext;
 mod npm;
+mod pipx;
 mod sdkman;
 pub(crate) mod self_update;
 mod uv;
@@ -106,7 +107,7 @@ pub(crate) const STEPS: &[Step] = &[
     },
     Step {
         id: "pipx",
-        title: "pipx: upgrade all packages",
+        title: "pipx: upgrade all packages (reinstall venvs after Python changes)",
     },
     Step {
         id: "gh-ext",
@@ -307,14 +308,7 @@ impl App {
             "cargo-tools" => self.cargo_tools(),
             "npm-tools" => self.npm_tools(true),
             "uv-tools" => self.uv_tools(),
-            "pipx" => self.simple_if(
-                "pipx",
-                "pipx upgrade-all",
-                "pipx",
-                &["upgrade-all"],
-                "not installed",
-                true,
-            ),
+            "pipx" => self.pipx(),
             "gh-ext" => self.gh_extensions(),
             "skills" => self.install_skills(false, None),
             "projects" => self.refresh_projects(),

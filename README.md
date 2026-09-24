@@ -267,6 +267,12 @@ or digit. Leading `-`, whitespace, control characters, URLs, paths,
 environment markers, duplicates (after normalization) and unknown `[uv]` keys
 are rejected. `--dry-run` only queries `uv tool list`.
 
+The `pipx` step runs `pipx upgrade-all`. It first reads `pipx list --short`;
+when a venv reports an invalid (missing) Python interpreter, typically after
+a Homebrew Python upgrade, it runs `pipx reinstall-all` before upgrading.
+Failures are reported per command, not per package. `--dry-run` only queries
+`pipx list --short` and prints the commands it would run.
+
 ## GitHub CLI extensions
 
 The `gh-ext` step first reads `gh extension list`. When no extensions are

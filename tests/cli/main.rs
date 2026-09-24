@@ -8,6 +8,7 @@ mod cleanup;
 mod flutter;
 mod general;
 mod macos;
+mod mise;
 mod npm;
 mod projects;
 mod sdkman;

@@ -1,5 +1,6 @@
 use crate::app::App;
 use crate::app::paths::append_line_once;
+use crate::app::steps::configured_step_disabled;
 use crate::config::home_dir;
 use crate::runner::have;
 use std::env;
@@ -111,6 +112,10 @@ impl App {
                     ["install", "--cask", package],
                 );
             }
+        }
+        // mise is only needed by the opt-in `mise-projects` step.
+        if !configured_step_disabled(&self.config, "mise-projects") {
+            self.ensure("mise", "mise", "brew", &["install", "mise"]);
         }
         self.brew_install();
         for entry in self.config.rtk_agents.clone() {

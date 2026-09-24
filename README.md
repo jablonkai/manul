@@ -413,6 +413,50 @@ Manul does not install pre-commit itself; when it is missing, the command fails
 with a hint. Manage it with uv by adding `"pre-commit"` to `[uv].tools` and
 running `manul --only uv-tools`.
 
+### Project toolchains (mise)
+
+The opt-in `mise-projects` step installs the tool versions that registered
+projects pin with [mise](https://mise.jdx.dev/). Enable it in `steps`, or run
+it once with `manul mise-projects`:
+
+```toml
+steps = [{ id = "mise-projects", enabled = true }]
+```
+
+- It iterates only registered projects (`manul project add`); the registry is
+  the trust boundary, and there is no extra `.manul.conf` opt-in key.
+- A project is eligible when its root contains `mise.toml`, `.mise.toml` or
+  `.tool-versions`. Other projects, and registered directories that no longer
+  exist, are skipped with a reason.
+- Manul runs exactly `mise install` with the project as the working directory,
+  with no project-derived arguments. It never runs `mise upgrade` or `mise use`
+  and never edits version declarations. A `mise.lock` is honored by mise when
+  present but is not required.
+- Each project is reported separately; one failure does not stop the others.
+  `--dry-run` only prints each project's command.
+- Worktrees are not required to be clean. For Git projects, manul compares
+  `git status --porcelain` for tracked files before and after `mise install`
+  and prints a warning listing any unexpected tracked changes; it does not
+  revert them.
+- The step is skipped as "not installed" when `mise` is not on `PATH`.
+  `manul init` installs mise with Homebrew only when this step is enabled.
+- mise refuses untrusted `mise.toml`/`.mise.toml` files; run `mise trust` once
+  in the project yourself. Manul does not trust configs on your behalf.
+
+**Ownership boundary.** mise does not replace any existing step: `rust`,
+`sdk`, `flutter`, `npm-tools`, `uv-tools`, `pipx` and the others keep owning
+the global toolchains and tools they manage. mise only installs the versions a
+project pins. Avoid declaring the same tool (for example Java, Rust, Node,
+Python or Flutter) both in a project's mise config and through a global step
+unless you intend the project-pinned version to shadow the global one inside
+that project; manul does not detect or reconcile such overlaps.
+
+**PATH and activation.** Manul does not edit shell configuration. To use the
+installed versions, set up mise yourself, either with `mise activate` in your
+shell rc (for example `eval "$(mise activate zsh)"` in `~/.zshrc`) or by adding
+mise's shims directory to `PATH`. See the
+[mise getting-started guide](https://mise.jdx.dev/getting-started.html).
+
 ### Xcode versions (xcodes)
 
 The opt-in `xcode` step manages one exact Xcode version with

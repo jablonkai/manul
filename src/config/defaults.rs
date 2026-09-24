@@ -24,6 +24,7 @@ fn default_steps() -> Vec<StepConfig> {
         ("npm-tools", true),
         ("uv-tools", true),
         ("pipx", true),
+        ("mise-projects", false),
         ("gh-ext", true),
         ("skills", true),
         ("projects", true),

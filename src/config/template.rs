@@ -20,6 +20,11 @@ pub const USER_CONFIG_TEMPLATE: &str = r#"# manul user config (TOML)
 # empty (default) installs the latest stable. Not used by the `flutter` step.
 #flutter_version = ""
 
+# The opt-in `mise-projects` step runs `mise install` (never upgrade) in each
+# registered project with mise.toml, .mise.toml or .tool-versions; enable it
+# with { id = "mise-projects", enabled = true } in `steps`. `manul init` then
+# installs mise with Homebrew.
+
 #[brew]
 #taps = ["tw93/tap"]
 #brews = ["jq", "ffmpeg"]

@@ -312,6 +312,53 @@ pub fn hooks_skip_reason(root: &Path) -> Option<String> {
     None
 }
 
+/// Project-root files that declare mise-managed tool versions. Only their
+/// presence is checked; manul never reads, sources or rewrites them.
+pub const MISE_CONFIG_FILES: [&str; 3] = ["mise.toml", ".mise.toml", ".tool-versions"];
+
+/// Arguments passed to `mise` (run with the project as its working
+/// directory). Deliberately fixed: never `upgrade` or `use`, which would
+/// change or bypass the project's version declarations, and no
+/// project-derived value is ever appended, so nothing can become an option.
+pub const MISE_INSTALL_ARGS: [&str; 1] = ["install"];
+
+/// Why a registered project is not eligible for `mise install`, or `None`
+/// when it declares tool versions in one of [`MISE_CONFIG_FILES`].
+pub fn mise_skip_reason(root: &Path) -> Option<String> {
+    if !root.is_dir() {
+        return Some("missing directory (run 'manul project prune')".into());
+    }
+    if MISE_CONFIG_FILES
+        .iter()
+        .any(|name| root.join(name).is_file())
+    {
+        return None;
+    }
+    Some("no mise.toml, .mise.toml or .tool-versions".into())
+}
+
+/// Tracked-file entries of `git status --porcelain` (v1) output: untracked
+/// (`??`) and ignored (`!!`) lines are dropped, as is anything blank.
+pub fn tracked_status_entries(porcelain: &str) -> Vec<String> {
+    porcelain
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .filter(|line| !line.starts_with("??") && !line.starts_with("!!"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Tracked-file status entries present `after` a command that were not
+/// present `before` it, in `after` order. An entry whose status letters
+/// changed (for example ` M` to `MM`) counts as a new change.
+pub fn unexpected_tracked_changes(before: &str, after: &str) -> Vec<String> {
+    let before = tracked_status_entries(before);
+    tracked_status_entries(after)
+        .into_iter()
+        .filter(|entry| !before.contains(entry))
+        .collect()
+}
+
 /// Resolves the registered project that `start` (an existing directory)
 /// belongs to: `start` itself when registered, otherwise its nearest
 /// `.manul.conf` root when that is registered.
@@ -354,6 +401,53 @@ mod tests {
         fs::remove_dir(dir.path().join(PRE_COMMIT_CONFIG)).unwrap();
         fs::write(dir.path().join(PRE_COMMIT_CONFIG), "repos: []\n").unwrap();
         assert_eq!(hooks_skip_reason(dir.path()), None);
+    }
+    #[test]
+    fn mise_install_never_upgrades_or_changes_declarations() {
+        assert_eq!(MISE_INSTALL_ARGS, ["install"]);
+    }
+    #[test]
+    fn mise_requires_directory_and_a_supported_config_file() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            mise_skip_reason(&dir.path().join("gone")).unwrap(),
+            "missing directory (run 'manul project prune')"
+        );
+        assert_eq!(
+            mise_skip_reason(dir.path()).unwrap(),
+            "no mise.toml, .mise.toml or .tool-versions"
+        );
+        // Unsupported names and directories do not count.
+        fs::write(dir.path().join("mise.local.toml"), "").unwrap();
+        fs::create_dir(dir.path().join("mise.toml")).unwrap();
+        assert!(mise_skip_reason(dir.path()).is_some());
+        for name in MISE_CONFIG_FILES {
+            let project = tempfile::tempdir().unwrap();
+            fs::write(project.path().join(name), "").unwrap();
+            assert_eq!(mise_skip_reason(project.path()), None, "{name}");
+        }
+    }
+    #[test]
+    fn tracked_status_entries_ignore_untracked_and_ignored_files() {
+        let porcelain = " M src/lib.rs\n?? new.txt\n!! target/\nA  added.rs\n\n";
+        assert_eq!(
+            tracked_status_entries(porcelain),
+            vec![" M src/lib.rs", "A  added.rs"]
+        );
+    }
+    #[test]
+    fn unexpected_tracked_changes_reports_only_new_entries() {
+        assert!(unexpected_tracked_changes("", "").is_empty());
+        assert!(unexpected_tracked_changes(" M a\n", " M a\n").is_empty());
+        assert!(unexpected_tracked_changes("", "?? lockfile\n").is_empty());
+        assert_eq!(
+            unexpected_tracked_changes(" M a\n", " M a\n M mise.toml\n D b\n"),
+            vec![" M mise.toml", " D b"]
+        );
+        // A changed status for an already-dirty file is reported.
+        assert_eq!(unexpected_tracked_changes(" M a\n", "MM a\n"), vec!["MM a"]);
+        // Changes that disappear are not unexpected.
+        assert!(unexpected_tracked_changes(" M a\n", "").is_empty());
     }
     #[test]
     fn registered_root_requires_registration() {

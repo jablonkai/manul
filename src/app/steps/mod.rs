@@ -8,6 +8,7 @@ mod cleanup;
 pub(crate) mod flutter;
 mod gh_ext;
 mod macos;
+mod mise;
 mod npm;
 mod pipx;
 mod sdkman;
@@ -109,6 +110,10 @@ pub(crate) const STEPS: &[Step] = &[
     Step {
         id: "pipx",
         title: "pipx: upgrade all packages (reinstall venvs after Python changes)",
+    },
+    Step {
+        id: "mise-projects",
+        title: "mise: install project-pinned toolchains in registered projects (opt-in)",
     },
     Step {
         id: "gh-ext",
@@ -297,6 +302,7 @@ impl App {
             "npm-tools" => self.npm_tools(true),
             "uv-tools" => self.uv_tools(),
             "pipx" => self.pipx(),
+            "mise-projects" => self.mise_projects(),
             "gh-ext" => self.gh_extensions(),
             "skills" => self.install_skills(false, None),
             "projects" => self.refresh_projects(),
@@ -447,6 +453,22 @@ mod tests {
             &args(&["uv-tools"]),
             &args(&["uv-tools"]),
             false
+        ));
+    }
+
+    #[test]
+    fn mise_projects_is_opt_in_and_follows_the_toolchain_steps() {
+        let config = Config::default();
+        let ids: Vec<_> = ordered_steps(&config).iter().map(|s| s.id).collect();
+        let pipx = ids.iter().position(|id| *id == "pipx").unwrap();
+        assert_eq!(ids[pipx + 1], "mise-projects");
+        assert!(configured_step_disabled(&config, "mise-projects"));
+        assert!(!should_run("mise-projects", &[], &[], true));
+        assert!(should_run(
+            "mise-projects",
+            &args(&["mise-projects"]),
+            &[],
+            true
         ));
     }
 

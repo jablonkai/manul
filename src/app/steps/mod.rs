@@ -7,6 +7,7 @@ mod chezmoi;
 mod cleanup;
 pub(crate) mod flutter;
 mod gh_ext;
+mod macos;
 mod npm;
 mod pipx;
 mod sdkman;
@@ -357,14 +358,7 @@ impl App {
                 "not installed",
                 true,
             ),
-            "macos" => self.simple_if(
-                "softwareupdate",
-                "softwareupdate -l",
-                "softwareupdate",
-                &["-l"],
-                "not available",
-                true,
-            ),
+            "macos" => self.macos_updates(),
             _ => {}
         }
     }

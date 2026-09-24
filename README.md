@@ -142,6 +142,13 @@ steps. Install the CLI with `brew install --cask macpaw/taps/cleanmymac-cli`.
 Both cleanup commands retain CleanMyMac CLI's interactive review and
 confirmation; Manul does not pass `--force`.
 
+The `macos` step is check-only: it runs `softwareupdate -l` (when available)
+and prints a concise summary such as `macOS: 2 update(s) pending (1 require
+restart)` followed by the pending update labels and titles, or `macOS: no
+updates pending`. Manul never installs OS updates itself, because they may
+restart the machine; install them manually with `softwareupdate -i -a`. A
+failing `softwareupdate` is recorded as a failed step.
+
 The `flutter` step runs `flutter upgrade`, which preserves local Flutter SDK
 framework or engine changes. To discard them and run `flutter upgrade --force`
 instead, opt in explicitly:

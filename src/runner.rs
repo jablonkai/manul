@@ -136,6 +136,22 @@ impl Runner {
     {
         self.command_in(label, Some(dir), program, args, &[])
     }
+    /// Like [`Runner::command`], but captures stdout and stderr instead of
+    /// streaming them. Returns the combined output on success; `None` in
+    /// dry-run (the command is only printed) or on failure, where the captured
+    /// output is printed for diagnosis and the failure is recorded as usual.
+    pub fn command_capture<I, S>(
+        &mut self,
+        label: impl Into<String>,
+        program: impl AsRef<OsStr>,
+        args: I,
+    ) -> Option<String>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        self.execute(label, None, program, args, &[], true)
+    }
     fn command_in<I, S>(
         &mut self,
         label: impl Into<String>,
@@ -144,6 +160,25 @@ impl Runner {
         args: I,
         envs: &[(OsString, OsString)],
     ) -> bool
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        self.execute(label, dir, program, args, envs, false)
+            .is_some()
+    }
+    /// Runs (or, in dry-run, prints) one command and records its result.
+    /// Returns `Some` on success (or dry-run when not capturing) carrying the
+    /// captured stdout+stderr when `capture` is set, else an empty string.
+    fn execute<I, S>(
+        &mut self,
+        label: impl Into<String>,
+        dir: Option<&Path>,
+        program: impl AsRef<OsStr>,
+        args: I,
+        envs: &[(OsString, OsString)],
+        capture: bool,
+    ) -> Option<String>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
@@ -162,7 +197,7 @@ impl Runner {
                 detail: "dry-run".into(),
             });
             self.last_status = 0;
-            return true;
+            return (!capture).then(String::new);
         }
         println!("{}", self.style("2", &format!("$ {display}")));
         let start = Instant::now();
@@ -174,11 +209,23 @@ impl Runner {
         for (k, v) in envs {
             command.env(k, v);
         }
-        let status = command
-            .stdin(Stdio::inherit())
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit())
-            .status();
+        let (status, captured) = if capture {
+            match command.stdin(Stdio::null()).output() {
+                Ok(output) => {
+                    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+                    text.push_str(&String::from_utf8_lossy(&output.stderr));
+                    (Ok(output.status), text)
+                }
+                Err(e) => (Err(e), String::new()),
+            }
+        } else {
+            let status = command
+                .stdin(Stdio::inherit())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .status();
+            (status, String::new())
+        };
         let (ok, code) = match status {
             Ok(s) => (s.success(), s.code().unwrap_or(1)),
             Err(e) => {
@@ -186,6 +233,9 @@ impl Runner {
                 (false, 1)
             }
         };
+        if !ok && !captured.trim().is_empty() {
+            println!("{}", captured.trim_end());
+        }
         self.last_status = code;
         let kind = if ok {
             ResultKind::Ok
@@ -200,7 +250,7 @@ impl Runner {
             label,
             detail: format!("{}s", start.elapsed().as_secs()),
         });
-        ok
+        ok.then_some(captured)
     }
     pub fn group_last_brew_result<I, S>(&mut self, kind: BrewSummaryKind, items: I)
     where
@@ -326,6 +376,30 @@ mod tests {
         assert_eq!(runner.results[0].kind, ResultKind::Failed);
         assert_eq!(runner.results[0].label, "skills");
         assert_eq!(runner.results[0].detail, "unknown skill group: bogus");
+    }
+
+    #[test]
+    fn command_capture_only_prints_in_dry_run() {
+        let mut runner = Runner::new(true);
+        assert_eq!(runner.command_capture("x", "false", ["-l"]), None);
+        assert!(!runner.failed);
+        assert_eq!(runner.results[0].kind, ResultKind::DryRun);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn command_capture_returns_output_or_records_failure() {
+        let mut runner = Runner::new(false);
+        let out = runner.command_capture("ok", "/bin/sh", ["-c", "echo out; echo err >&2"]);
+        assert_eq!(out.as_deref(), Some("out\nerr\n"));
+        assert!(!runner.failed);
+        assert_eq!(
+            runner.command_capture("bad", "/bin/sh", ["-c", "exit 3"]),
+            None
+        );
+        assert!(runner.failed);
+        assert_eq!(runner.last_status, 3);
+        assert_eq!(runner.results[1].kind, ResultKind::Failed);
     }
 
     #[test]

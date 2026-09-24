@@ -267,6 +267,14 @@ or digit. Leading `-`, whitespace, control characters, URLs, paths,
 environment markers, duplicates (after normalization) and unknown `[uv]` keys
 are rejected. `--dry-run` only queries `uv tool list`.
 
+## GitHub CLI extensions
+
+The `gh-ext` step first reads `gh extension list`. When no extensions are
+installed it reports `no gh extensions installed` and skips the upgrade;
+otherwise it runs `gh extension upgrade --all` once (a failure is recorded as a
+single step failure) and then prints each checked extension with its
+repository and version. `--dry-run` prints both commands without running them.
+
 ## Project skills
 
 Projects declare their skill requirements in a safe, literal-only

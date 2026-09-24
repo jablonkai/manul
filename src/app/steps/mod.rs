@@ -6,6 +6,7 @@ mod cargo;
 mod chezmoi;
 mod cleanup;
 pub(crate) mod flutter;
+mod gh_ext;
 mod npm;
 mod sdkman;
 pub(crate) mod self_update;
@@ -109,7 +110,7 @@ pub(crate) const STEPS: &[Step] = &[
     },
     Step {
         id: "gh-ext",
-        title: "GitHub CLI extensions: upgrade all",
+        title: "GitHub CLI extensions: list and upgrade installed extensions",
     },
     Step {
         id: "skills",
@@ -314,14 +315,7 @@ impl App {
                 "not installed",
                 true,
             ),
-            "gh-ext" => self.simple_if(
-                "gh",
-                "gh extension upgrade --all",
-                "gh",
-                &["extension", "upgrade", "--all"],
-                "not installed",
-                true,
-            ),
+            "gh-ext" => self.gh_extensions(),
             "skills" => self.install_skills(false, None),
             "projects" => self.refresh_projects(),
             "agents" => self.sync_agents(),

@@ -211,6 +211,20 @@ pub fn valid_cargo_crate(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
+/// Validates an SDKMAN candidate name (e.g. `java`, `kotlin`,
+/// `kotlintoolchain`) passed to `sdk install`/`sdk upgrade` as a single
+/// argument: it must start with an ASCII lowercase letter or digit (so it can
+/// never be read as an option) and contain only `[a-z0-9_-]`, at most 64
+/// characters.
+pub fn valid_sdkman_candidate(s: &str) -> bool {
+    s.len() <= 64
+        && s.chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
+
 /// Returns the package name of a registry spec passed to `npm install -g` as
 /// a single argument (`name`, `@scope/name`, each optionally followed by
 /// `@<version, range or dist-tag>`), or `None` when the spec is invalid.
@@ -347,6 +361,27 @@ pub fn valid_brew_package(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_sdkman_candidates() {
+        for ok in [
+            "java",
+            "kotlin",
+            "kotlintoolchain",
+            "jbang",
+            "spring-boot",
+            "a_1",
+            "0x",
+        ] {
+            assert!(valid_sdkman_candidate(ok), "{ok}");
+        }
+        let long = "a".repeat(65);
+        for bad in [
+            "", "-x", "--help", "_x", "Java", "a b", "a;rm", "a/b", "a.b", "a'b", "é", &long,
+        ] {
+            assert!(!valid_sdkman_candidate(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn validates_cargo_crate_names() {

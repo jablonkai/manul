@@ -84,7 +84,7 @@ pub(crate) const STEPS: &[Step] = &[
     },
     Step {
         id: "sdk",
-        title: "SDKMAN: update and warm up Kotlin toolchain",
+        title: "SDKMAN: update configured candidates",
     },
     Step {
         id: "xcode",

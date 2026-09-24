@@ -33,7 +33,7 @@ steps = [
   { id = "android", enabled = true }, # Update the android CLI and all installed SDK packages; skipped when the CLI is missing.
   { id = "android-skills", enabled = true }, # Install or update Android agent skills.
   { id = "flutter", enabled = true }, # Upgrade the Flutter SDK.
-  { id = "sdk", enabled = true }, # Update SDKMAN and warm up the Kotlin toolchain.
+  { id = "sdk", enabled = true }, # Update SDKMAN and only the [sdkman] candidates.
   { id = "xcode", enabled = false }, # Install/select the [xcode] version via xcodes (large downloads; `manul xcode`).
   { id = "rust", enabled = true }, # rustup update: all toolchains + components (not Cargo binaries).
   { id = "cargo-tools", enabled = false }, # Install/update the [cargo] tools (native builds can be slow).
@@ -232,6 +232,21 @@ steps = [
 #  "pre-commit",
 #  "mkdocs[i18n]>=1.6,<2",
 #]
+
+# ---------------------------------------------------------------------------
+# SDKMAN candidates — used by the `sdk` step
+# ---------------------------------------------------------------------------
+
+# The `sdk` step runs `sdk selfupdate` and `sdk update`, then handles only these
+# candidates, each as its own command: `sdk install <candidate>` when missing,
+# otherwise `sdk upgrade <candidate>`. A blanket `sdk upgrade` of every
+# installed candidate is never run. `candidates = []` updates SDKMAN itself
+# only. The `kotlin --version` warm-up runs only when "kotlin" or
+# "kotlintoolchain" is listed. SDKMAN prompts are answered with `yes`; your
+# ~/.sdkman/etc/config is not modified.
+# Names: a-z 0-9 _ - starting with a letter or digit; duplicates are rejected.
+#[sdkman]
+#candidates = ["kotlintoolchain"]
 
 # ---------------------------------------------------------------------------
 # Xcode versions — used by the opt-in `xcode` step and `manul init`

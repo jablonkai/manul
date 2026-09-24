@@ -15,9 +15,9 @@ use std::path::{Path, PathBuf};
 pub use template::USER_CONFIG_TEMPLATE;
 pub use validate::{
     XCODE_RUNTIME_PLATFORMS, normalize_python_name, npm_package_name, parse_xcode_version_file,
-    uv_tool_name, valid_brew_package, valid_cargo_crate, validate_chezmoi_repo,
-    validate_flutter_channel, validate_flutter_version, validate_xcode_version, xcode_runtime_key,
-    xcode_version_key,
+    uv_tool_name, valid_brew_package, valid_cargo_crate, valid_sdkman_candidate,
+    validate_chezmoi_repo, validate_flutter_channel, validate_flutter_version,
+    validate_xcode_version, xcode_runtime_key, xcode_version_key,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -73,6 +73,10 @@ pub struct Config {
     /// Each entry is a PEP 508-style requirement such as `ruff` or
     /// `mkdocs[i18n]>=1.6,<2`.
     pub uv_tools: Vec<String>,
+    /// SDKMAN candidates (`[sdkman].candidates`) the `sdk` step installs when
+    /// missing or upgrades one by one; other installed candidates are left
+    /// alone.
+    pub sdkman_candidates: Vec<String>,
     /// `[xcode].version`: exact stable Xcode version the opt-in `xcode` step
     /// (and `manul init`) installs with xcodes. Empty disables Xcode
     /// management entirely.

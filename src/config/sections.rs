@@ -2,8 +2,8 @@ use crate::config::Config;
 use crate::config::load::{string, strings};
 use crate::config::validate::{
     XCODE_RUNTIME_PLATFORMS, normalize_python_name, npm_package_name, uv_tool_name,
-    valid_brew_package, valid_cargo_crate, validate_chezmoi_repo, validate_xcode_version,
-    xcode_runtime_key,
+    valid_brew_package, valid_cargo_crate, valid_sdkman_candidate, validate_chezmoi_repo,
+    validate_xcode_version, xcode_runtime_key,
 };
 
 impl Config {
@@ -139,6 +139,35 @@ impl Config {
                     self.uv_tools = tools;
                 }
                 _ => return Err(format!("manul: {source}: unknown key '{key}' in [uv]")),
+            }
+        }
+        Ok(())
+    }
+    /// Applies the strictly validated `[sdkman]` table.
+    pub(crate) fn apply_sdkman(&mut self, value: toml::Value, source: &str) -> Result<(), String> {
+        let table = value
+            .as_table()
+            .ok_or_else(|| format!("manul: {source}: [sdkman] must be a table"))?;
+        for (key, value) in table {
+            match key.as_str() {
+                "candidates" => {
+                    let candidates = strings(value.clone(), source, key)?;
+                    let mut seen = std::collections::BTreeSet::new();
+                    for candidate in &candidates {
+                        if !valid_sdkman_candidate(candidate) {
+                            return Err(format!(
+                                "manul: {source}: invalid SDKMAN candidate '{candidate}' in [sdkman].candidates (must start with a-z or 0-9; allowed characters: a-z 0-9 _ -; max 64)"
+                            ));
+                        }
+                        if !seen.insert(candidate.as_str()) {
+                            return Err(format!(
+                                "manul: {source}: duplicate SDKMAN candidate '{candidate}' in [sdkman].candidates"
+                            ));
+                        }
+                    }
+                    self.sdkman_candidates = candidates;
+                }
+                _ => return Err(format!("manul: {source}: unknown key '{key}' in [sdkman]")),
             }
         }
         Ok(())
@@ -417,6 +446,50 @@ mod tests {
             "[uv]\ntools = [\"ruff\\tx\"]",
             "[uv]\ntools = [\"ruff\", \"Ruff>=0.5\"]",
             "[uv]\ntools = [\"pre_commit\", \"pre-commit\"]",
+        ] {
+            assert!(Config::default().apply_str(bad, "x").is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn sdkman_defaults_to_kotlintoolchain() {
+        let c = Config::default();
+        assert_eq!(c.sdkman_candidates, vec!["kotlintoolchain"]);
+    }
+
+    #[test]
+    fn parses_sdkman_table() {
+        let mut c = Config::default();
+        c.apply_str(
+            "[sdkman]\ncandidates = [\"java\", \"kotlin\", \"spring-boot\"]",
+            "x",
+        )
+        .unwrap();
+        assert_eq!(c.sdkman_candidates, vec!["java", "kotlin", "spring-boot"]);
+        c.apply_str("[sdkman]", "x").unwrap();
+        assert_eq!(
+            c.sdkman_candidates,
+            vec!["java", "kotlin", "spring-boot"],
+            "unset candidates keeps the prior layer"
+        );
+        c.apply_str("[sdkman]\ncandidates = []", "x").unwrap();
+        assert!(c.sdkman_candidates.is_empty());
+    }
+
+    #[test]
+    fn rejects_invalid_sdkman_table() {
+        for bad in [
+            "sdkman = []",
+            "[sdkman]\nunknown = []",
+            "[sdkman]\ncandidates = \"java\"",
+            "[sdkman]\ncandidates = [1]",
+            "[sdkman]\ncandidates = [\"\"]",
+            "[sdkman]\ncandidates = [\"--help\"]",
+            "[sdkman]\ncandidates = [\"-y\"]",
+            "[sdkman]\ncandidates = [\"java 21\"]",
+            "[sdkman]\ncandidates = [\"java;rm\"]",
+            "[sdkman]\ncandidates = [\"Java\"]",
+            "[sdkman]\ncandidates = [\"java\", \"java\"]",
         ] {
             assert!(Config::default().apply_str(bad, "x").is_err(), "{bad}");
         }

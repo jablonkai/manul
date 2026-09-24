@@ -254,6 +254,7 @@ impl Config {
                 "cargo" => self.apply_cargo(value, source)?,
                 "npm" => self.apply_npm(value, source)?,
                 "uv" => self.apply_uv(value, source)?,
+                "sdkman" => self.apply_sdkman(value, source)?,
                 "xcode" => self.apply_xcode(value, source)?,
                 "chezmoi" => self.apply_chezmoi(value, source)?,
                 "cleanup" => self.apply_cleanup(value, source)?,

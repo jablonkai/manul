@@ -51,6 +51,13 @@ pub const USER_CONFIG_TEMPLATE: &str = r#"# manul user config (TOML)
 #[uv]
 #tools = ["ruff", "pre-commit", "mkdocs>=1.6,<2"]
 
+# SDKMAN candidates managed by the `sdk` step (default: kotlintoolchain). After
+# `sdk selfupdate` and `sdk update`, each is installed when missing or upgraded
+# with `sdk upgrade <candidate>`; other candidates are left alone. The kotlin
+# warm-up runs only when kotlin or kotlintoolchain is listed.
+#[sdkman]
+#candidates = ["kotlintoolchain", "java"]
+
 # Exact Xcode version managed with xcodes by the opt-in `xcode` step
 # (`manul xcode`) and by `manul init`; never part of the default update run.
 # Only exact stable versions (e.g. "26.0", "16.4.1") are accepted. select = true
@@ -107,6 +114,12 @@ mod tests {
     #[test]
     fn user_template_documents_flutter_upgrade_mode() {
         assert!(USER_CONFIG_TEMPLATE.contains("#flutter_upgrade_mode = \"safe\""));
+    }
+
+    #[test]
+    fn user_template_documents_sdkman_table() {
+        assert!(USER_CONFIG_TEMPLATE.contains("#[sdkman]"));
+        assert!(USER_CONFIG_TEMPLATE.contains("#candidates = "));
     }
 
     #[test]

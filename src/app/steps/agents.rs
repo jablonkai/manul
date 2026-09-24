@@ -25,13 +25,23 @@ impl App {
                 &self.config.skill_targets,
             ),
         };
-        let resolved = match skills::resolve(&self.config.groups, selected, extras) {
-            Ok(r) => r,
-            Err(e) => {
-                self.runner.fail("skills", e);
-                return;
-            }
+        let resolved = skills::resolve(&self.config.groups, selected, extras);
+        // An unknown group fails only itself: record it for the summary and
+        // keep syncing every skill the known groups and extras resolved to.
+        let step = match (project, android_only) {
+            (Some((root, _)), _) => format!("project {}", root.display()),
+            (None, true) => "android skills".to_owned(),
+            (None, false) => "skills".to_owned(),
         };
+        for group in &resolved.unknown_groups {
+            eprintln!(
+                "warning: unknown skill group '{group}' skipped; syncing the remaining groups"
+            );
+            self.runner.fail(
+                format!("{step}: skill group {group}"),
+                format!("unknown skill group: {group}"),
+            );
+        }
         for warning in &resolved.warnings {
             eprintln!("warning: {warning}");
         }

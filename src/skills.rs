@@ -13,26 +13,27 @@ pub struct ResolvedSkills {
     pub github: Vec<GithubSkill>,
     pub android: Vec<String>,
     pub warnings: Vec<String>,
+    /// Selected groups missing from the group table. They are skipped so the
+    /// remaining groups still resolve; callers record one failure per entry.
+    pub unknown_groups: Vec<String>,
 }
 
 pub fn resolve(
     groups: &BTreeMap<String, Vec<String>>,
     selected: &[String],
     extras: &[String],
-) -> Result<ResolvedSkills, String> {
+) -> ResolvedSkills {
+    let mut out = ResolvedSkills::default();
     let mut entries = Vec::new();
     for group in selected {
-        entries.extend(
-            groups
-                .get(group)
-                .ok_or_else(|| format!("unknown skill group: {group}"))?
-                .iter()
-                .cloned(),
-        );
+        match groups.get(group) {
+            Some(members) => entries.extend(members.iter().cloned()),
+            None if !out.unknown_groups.contains(group) => out.unknown_groups.push(group.clone()),
+            None => {}
+        }
     }
     entries.extend_from_slice(extras);
     let mut seen = HashSet::new();
-    let mut out = ResolvedSkills::default();
     for entry in entries {
         if !seen.insert(entry.clone()) {
             continue;
@@ -69,7 +70,7 @@ pub fn resolve(
                 .push(format!("skipping skill entry with unknown prefix: {entry}"));
         }
     }
-    Ok(out)
+    out
 }
 
 fn valid_version(s: &str) -> bool {
@@ -167,8 +168,7 @@ mod tests {
             &groups,
             &["x".into()],
             &["android:b".into(), "gh:-x|--bad".into()],
-        )
-        .unwrap();
+        );
         assert_eq!(
             r.github,
             vec![GithubSkill {
@@ -188,8 +188,7 @@ mod tests {
                 "gh:o/r|skills/a@v1.2.0".into(),
                 "gh:o/r|skills/b@v1.2.0+3".into(),
             ],
-        )
-        .unwrap();
+        );
         assert_eq!(
             r.github,
             vec![
@@ -207,12 +206,35 @@ mod tests {
         );
     }
     #[test]
-    fn rejects_unknown_groups() {
-        assert!(
-            resolve(&BTreeMap::new(), &["missing".into()], &[])
-                .unwrap_err()
-                .contains("unknown skill group")
+    fn reports_unknown_groups() {
+        let r = resolve(&BTreeMap::new(), &["missing".into()], &[]);
+        assert_eq!(r.unknown_groups, vec!["missing"]);
+        assert!(r.github.is_empty() && r.android.is_empty());
+    }
+    #[test]
+    fn unknown_groups_do_not_block_known_groups_or_extras() {
+        let groups = BTreeMap::from([
+            ("a".into(), vec!["gh:o/r|skills/a".into()]),
+            ("b".into(), vec!["android:b".into()]),
+        ]);
+        let r = resolve(
+            &groups,
+            &[
+                "bogus".into(),
+                "a".into(),
+                "other".into(),
+                "b".into(),
+                "bogus".into(),
+            ],
+            &["gh:o/r|skills/extra".into()],
         );
+        assert_eq!(r.unknown_groups, vec!["bogus", "other"]);
+        assert_eq!(
+            r.github.iter().map(|s| s.path.as_str()).collect::<Vec<_>>(),
+            vec!["skills/a", "skills/extra"]
+        );
+        assert_eq!(r.android, vec!["b"]);
+        assert!(r.warnings.is_empty());
     }
     #[test]
     fn skips_injection_shaped_entries_but_keeps_valid_ones() {
@@ -228,8 +250,7 @@ mod tests {
                 "android:-rf".into(),
                 "other:value".into(),
             ],
-        )
-        .unwrap();
+        );
         assert_eq!(r.github.len(), 2);
         assert!(r.android.is_empty());
         assert_eq!(r.warnings.len(), 5);
@@ -247,8 +268,7 @@ mod tests {
                 "gh:owner/repo|nested/deep/--global".into(),
                 "gh:owner/repo|skills/ok".into(),
             ],
-        )
-        .unwrap();
+        );
         assert_eq!(
             r.github,
             vec![GithubSkill {
@@ -273,8 +293,7 @@ mod tests {
                 "android:foo/--bad".into(),
                 "android:good-name".into(),
             ],
-        )
-        .unwrap();
+        );
         assert_eq!(r.android, vec!["good-name"]);
         assert_eq!(r.warnings.len(), 3);
     }

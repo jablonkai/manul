@@ -149,6 +149,22 @@ updates pending`. Manul never installs OS updates itself, because they may
 restart the machine; install them manually with `softwareupdate -i -a`. A
 failing `softwareupdate` is recorded as a failed step.
 
+The opt-in `cleanup` step runs package-manager cache commands (`npm`, `pnpm`,
+`yarn`, `poetry`, `gem`, `dotnet`, `pip`) and removes only a curated list of
+developer cache directories beneath `$HOME` (for example
+`~/Library/Caches/deno`, `~/Library/Caches/ms-playwright`,
+`~/Library/Caches/go-build`, `~/.gradle/caches`, Xcode `DerivedData` and
+Android Studio caches). It never wipes all of `~/Library/Caches`, and every
+target is re-verified to lie strictly inside `$HOME`. Preview it with
+`manul --dry-run cleanup`. `docker system prune -f` removes stopped
+containers, unused networks, dangling images and build cache, so it runs only
+when explicitly enabled:
+
+```toml
+[cleanup]
+docker = false  # default; true adds `docker system prune -f`
+```
+
 The `flutter` step runs `flutter upgrade`, which preserves local Flutter SDK
 framework or engine changes. To discard them and run `flutter upgrade --force`
 instead, opt in explicitly:

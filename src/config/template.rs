@@ -79,6 +79,13 @@ pub const USER_CONFIG_TEMPLATE: &str = r#"# manul user config (TOML)
 #apply_on_init = true
 #run_scripts = false
 
+# The opt-in `cleanup` step runs package-manager cache commands and removes a
+# curated list of developer cache directories under $HOME (never the whole
+# ~/Library/Caches). docker = true also runs `docker system prune -f`, which
+# removes stopped containers, unused networks and dangling images.
+#[cleanup]
+#docker = false
+
 #[skill_groups]
 #web = ["gh:owner/repo|skills/react-skill"]
 "#;
@@ -106,6 +113,12 @@ mod tests {
     fn user_template_documents_chezmoi_table() {
         assert!(USER_CONFIG_TEMPLATE.contains("#[chezmoi]"));
         assert!(USER_CONFIG_TEMPLATE.contains("#run_scripts = false"));
+    }
+
+    #[test]
+    fn user_template_documents_cleanup_table() {
+        assert!(USER_CONFIG_TEMPLATE.contains("#[cleanup]"));
+        assert!(USER_CONFIG_TEMPLATE.contains("#docker = false"));
     }
 
     #[test]

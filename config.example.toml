@@ -7,7 +7,7 @@
 # The config is loaded after the built-in defaults; an assignment here
 # REPLACES the default value (except [skill_groups_extra], which appends).
 # The file is parsed as standard TOML. Supported manul values are strings,
-# string arrays, booleans, and the [brew], [cargo], [npm], [uv], [xcode], [chezmoi], [skill_groups] /
+# string arrays, booleans, and the [brew], [cargo], [npm], [uv], [xcode], [chezmoi], [cleanup], [skill_groups] /
 # [skill_groups_extra] tables.
 # Unknown keys or sections are hard errors, so typos don't pass silently.
 #
@@ -271,6 +271,20 @@ steps = [
 #repo = "git@github.com:user/dotfiles.git"
 #apply_on_init = true
 #run_scripts = false
+
+# ---------------------------------------------------------------------------
+# Cache cleanup — used by the opt-in `cleanup` step
+# ---------------------------------------------------------------------------
+
+# The `cleanup` step (enable it in `steps` or run `manul cleanup`) runs
+# package-manager cache commands (npm, pnpm, yarn, poetry, gem, dotnet, pip)
+# and removes only a curated, compiled-in list of developer cache directories
+# beneath $HOME (e.g. ~/Library/Caches/deno, ~/.gradle/caches, Xcode
+# DerivedData, Android Studio caches). It never wipes all of ~/Library/Caches.
+# docker = true additionally runs `docker system prune -f`, which removes
+# stopped containers, unused networks, dangling images and build cache.
+#[cleanup]
+#docker = false
 
 # ---------------------------------------------------------------------------
 # Skill group tables — keep these LAST (see note at the top)

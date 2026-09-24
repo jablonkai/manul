@@ -4,6 +4,7 @@
 mod brew;
 mod cargo;
 mod chezmoi;
+mod cleanup;
 mod flutter;
 mod general;
 mod macos;

@@ -172,6 +172,25 @@ Values must match `[A-Za-z0-9._-]` and must not start with `-`; anything else
 is rejected as a configuration error. Exact SDK version pinning is out of scope
 for the recurring update step.
 
+### Custom agents and global CLAUDE.md
+
+The `agents` step syncs each configured agent into `~/.claude/agents/<name>.md`
+and the `claude-md` step syncs `~/.claude/CLAUDE.md`, both from the configured
+source repository. Sync is additive: files are added or updated, never deleted.
+
+- Remote content is fetched in full first; if the fetch fails, the local file is
+  left untouched.
+- A local file identical to the fetched content is reported as unchanged and
+  not rewritten.
+- A local file that differs (for example, one you edited) is first copied to
+  `<file>.bak`, replacing any earlier backup, and the step reports where the
+  backup went. Restore local edits from that file if needed.
+- The new content is written to a temporary file in the same directory and
+  renamed into place, so an interrupted run never leaves a partial file.
+  Symlinked destinations are followed and existing permissions are kept.
+- `--dry-run` fetches the content and reports whether each file would be
+  created, updated (with its backup path), or is unchanged, without writing.
+
 ### Cargo-installed tools
 
 Rust maintenance is split by ownership:

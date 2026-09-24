@@ -10,6 +10,7 @@ mod general;
 mod macos;
 mod npm;
 mod projects;
+mod sdkman;
 mod self_update;
 mod uv;
 mod xcode;

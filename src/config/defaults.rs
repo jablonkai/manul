@@ -135,6 +135,7 @@ impl Default for Config {
             cargo_update_all: false,
             npm_tools: Vec::new(),
             uv_tools: Vec::new(),
+            sdkman_candidates: vec!["kotlintoolchain".to_owned()],
             xcode_version: String::new(),
             xcode_select: false,
             xcode_runtimes: Vec::new(),

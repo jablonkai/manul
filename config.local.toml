@@ -224,3 +224,7 @@ tools = [
 # Python CLIs managed with `uv tool` by the `uv-tools` step (none by default).
 [uv]
 tools = []
+
+# SDKMAN candidates installed (when missing) or upgraded by the `sdk` step.
+[sdkman]
+candidates = ["kotlintoolchain"]

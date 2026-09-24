@@ -323,6 +323,28 @@ otherwise it runs `gh extension upgrade --all` once (a failure is recorded as a
 single step failure) and then prints each checked extension with its
 repository and version. `--dry-run` prints both commands without running them.
 
+## SDKMAN candidates
+
+The `sdk` step (on by default, skipped when `~/.sdkman` is not installed) runs
+`sdk selfupdate` and `sdk update`, then manages only the candidates listed in
+`[sdkman].candidates` (default `["kotlintoolchain"]`):
+
+```toml
+[sdkman]
+candidates = ["kotlintoolchain", "java", "gradle"]
+```
+
+Each candidate is its own command: `sdk install <candidate>` when it is not
+installed yet, otherwise `sdk upgrade <candidate>`, so one failing candidate
+does not stop the others. A blanket `sdk upgrade` of every installed candidate
+is never run; `candidates = []` updates only SDKMAN itself. The
+`kotlin --version` warm-up runs only when `kotlin` or `kotlintoolchain` is
+listed. SDKMAN re-reads `~/.sdkman/etc/config` on every `sdk` call, so an
+environment `sdkman_auto_answer` cannot override it; manul therefore answers
+SDKMAN prompts by piping `yes` and never edits that file. Candidate names must
+use `[a-z0-9_-]` and start with a letter or digit; duplicates and unknown
+`[sdkman]` keys are rejected.
+
 ## Project skills
 
 Projects declare their skill requirements in a safe, literal-only

@@ -171,9 +171,15 @@ Rust maintenance is split by ownership:
 
 | Owner | Covers | Managed by |
 |---|---|---|
-| `rust` step (default) | Rust toolchains and their components | `rustup update` |
+| `rust` step (default) | Every installed Rust toolchain and its components | `rustup update` |
 | rustup components (e.g. `clippy`, `rustfmt`) | Toolchain components | rustup itself; never listed in `[cargo]` |
 | `cargo-tools` step (opt-in) | Explicit `[cargo].tools` crates | `cargo install` + cargo-update |
+| `cargo-tools` with `update_all = true` | Every other `cargo install`ed binary | `cargo install-update --all` |
+
+The `rust` step deliberately does not scope toolchains or components:
+`rustup update` already refreshes everything rustup installed. It never
+touches `cargo install`ed binaries; those belong to `cargo-tools`, and manul
+never installs cargo-update on its own during an update run.
 
 ```toml
 steps = [{ id = "cargo-tools", enabled = true }]

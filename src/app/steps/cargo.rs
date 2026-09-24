@@ -3,9 +3,6 @@ use crate::runner::have;
 use std::collections::HashSet;
 use std::process::Command;
 
-/// Runs `brew` with `args` and returns its stdout as a set of trimmed,
-/// non-empty lines, or `None` if the command could not be run or exited
-/// unsuccessfully.
 /// Runs the read-only `cargo install --list` query (also during dry-run) and
 /// returns the installed crate names.
 fn cargo_install_list() -> Result<HashSet<String>, String> {

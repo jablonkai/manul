@@ -35,7 +35,7 @@ steps = [
   { id = "flutter", enabled = true }, # Upgrade the Flutter SDK.
   { id = "sdk", enabled = true }, # Update SDKMAN and warm up the Kotlin toolchain.
   { id = "xcode", enabled = false }, # Install/select the [xcode] version via xcodes (large downloads; `manul xcode`).
-  { id = "rust", enabled = true }, # Update the Rust toolchain with rustup.
+  { id = "rust", enabled = true }, # rustup update: all toolchains + components (not Cargo binaries).
   { id = "cargo-tools", enabled = false }, # Install/update the [cargo] tools (native builds can be slow).
   { id = "npm-tools", enabled = true }, # Install/update only the [npm] tools, one package at a time.
   { id = "uv-tools", enabled = true }, # Install/upgrade only the [uv] tools, one tool at a time.

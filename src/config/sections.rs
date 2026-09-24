@@ -219,11 +219,54 @@ impl Config {
         }
         Ok(())
     }
+    /// Applies the strictly validated `[cleanup]` table. Only the broad,
+    /// non-path-scoped docker prune is configurable; cache paths are a
+    /// curated compiled-in list.
+    pub(crate) fn apply_cleanup(&mut self, value: toml::Value, source: &str) -> Result<(), String> {
+        let table = value
+            .as_table()
+            .ok_or_else(|| format!("manul: {source}: [cleanup] must be a table"))?;
+        for (key, value) in table {
+            match key.as_str() {
+                "docker" => {
+                    self.cleanup_docker = value.as_bool().ok_or_else(|| {
+                        format!("manul: {source}: 'docker' in [cleanup] expects a bool")
+                    })?;
+                }
+                _ => return Err(format!("manul: {source}: unknown key '{key}' in [cleanup]")),
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleanup_docker_defaults_off_and_parses_bool() {
+        let mut c = Config::default();
+        assert!(!c.cleanup_docker);
+        c.apply_str("[cleanup]\ndocker = true", "x").unwrap();
+        assert!(c.cleanup_docker);
+        c.apply_str("[cleanup]\n", "x").unwrap();
+        assert!(c.cleanup_docker, "unset docker keeps the prior layer");
+        c.apply_str("[cleanup]\ndocker = false", "x").unwrap();
+        assert!(!c.cleanup_docker);
+    }
+
+    #[test]
+    fn rejects_invalid_cleanup_table() {
+        for bad in [
+            "cleanup = true",
+            "[cleanup]\ndocker = \"yes\"",
+            "[cleanup]\ndocker = 1",
+            "[cleanup]\npaths = [\"Library/Caches\"]",
+        ] {
+            assert!(Config::default().apply_str(bad, "x").is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn cargo_defaults_to_no_tools_and_no_update_all() {

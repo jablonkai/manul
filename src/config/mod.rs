@@ -93,6 +93,10 @@ pub struct Config {
     /// `[chezmoi].run_scripts`: let chezmoi run the repository's scripts.
     /// Off by default, so `--exclude=scripts` is passed to apply/update.
     pub chezmoi_run_scripts: bool,
+    /// `[cleanup].docker`: let the opt-in `cleanup` step also run
+    /// `docker system prune -f` (removes stopped containers, unused networks
+    /// and dangling images). Off by default.
+    pub cleanup_docker: bool,
     pub config_dir: PathBuf,
 }
 

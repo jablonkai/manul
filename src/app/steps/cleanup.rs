@@ -32,7 +32,6 @@ impl App {
             ("poetry", &["cache", "clear", "--all"]),
             ("gem", &["cleanup"]),
             ("dotnet", &["nuget", "locals", "all", "--clear"]),
-            ("docker", &["system", "prune", "-f"]),
         ];
         for (cmd, args) in commands {
             self.simple_if(
@@ -42,6 +41,24 @@ impl App {
                 args,
                 "not installed",
                 false,
+            );
+        }
+        // `docker system prune` also removes stopped containers, unused
+        // networks and dangling images, so it only runs when explicitly
+        // enabled with `[cleanup].docker = true`.
+        if self.config.cleanup_docker {
+            self.simple_if(
+                "docker",
+                "docker system prune -f",
+                "docker",
+                &["system", "prune", "-f"],
+                "not installed",
+                false,
+            );
+        } else {
+            self.runner.skip_without_summary(
+                "docker system prune -f",
+                "disabled (set [cleanup].docker = true to enable)",
             );
         }
         if have("pip") {
@@ -98,27 +115,6 @@ impl App {
                 let label = format!(
                     "rm -rf ~/{path}",
                     path = path.strip_prefix(&home).unwrap_or(&path).display()
-                );
-                if is_strictly_within_home(&home, &path) {
-                    self.runner.command(
-                        label,
-                        "rm",
-                        [OsString::from("-rf"), path.into_os_string()],
-                    );
-                } else {
-                    self.runner.skip(
-                        label,
-                        "refusing: target is not a verified descendant of $HOME",
-                    );
-                }
-            }
-        }
-        let library_caches = home.join("Library/Caches");
-        if let Ok(entries) = fs::read_dir(&library_caches) {
-            for path in entries.flatten().map(|e| e.path()) {
-                let label = format!(
-                    "rm -rf ~/Library/Caches/{}",
-                    path.file_name().unwrap_or_default().to_string_lossy()
                 );
                 if is_strictly_within_home(&home, &path) {
                     self.runner.command(

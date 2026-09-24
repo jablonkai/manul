@@ -256,6 +256,7 @@ impl Config {
                 "uv" => self.apply_uv(value, source)?,
                 "xcode" => self.apply_xcode(value, source)?,
                 "chezmoi" => self.apply_chezmoi(value, source)?,
+                "cleanup" => self.apply_cleanup(value, source)?,
                 _ => return Err(format!("manul: {source}: unknown key '{key}'")),
             }
         }

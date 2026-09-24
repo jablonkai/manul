@@ -45,8 +45,8 @@ steps = [
   { id = "projects", enabled = true }, # Refresh skills for registered projects.
   { id = "agents", enabled = true }, # Sync custom agents from the configured repository.
   { id = "claude-md", enabled = true }, # Sync the global CLAUDE.md instructions.
-  { id = "mo-clean", enabled = true }, # Clean application and development caches with Mole.
-  { id = "mo-optimize", enabled = true }, # Apply Mole system optimization tasks.
+  { id = "mo-clean", enabled = true }, # `mo clean`: delete caches, logs, temp files and uninstalled-app leftovers.
+  { id = "mo-optimize", enabled = true }, # `mo optimize`: refresh system caches and services, repair safe issues.
   { id = "cleanmymac-clean", enabled = true }, # Scan and review system and developer junk with CleanMyMac CLI.
   { id = "cleanmymac-optimize", enabled = true }, # Run all CleanMyMac CLI maintenance tasks.
   { id = "macos", enabled = true }, # Check (never install) pending macOS system updates.

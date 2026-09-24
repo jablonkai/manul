@@ -17,7 +17,7 @@ mod xcode;
 
 use crate::app::App;
 use crate::config::Config;
-use crate::runner::{BrewSummaryKind, have};
+use crate::runner::{BrewSummaryKind, Runner, have};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Step {
@@ -280,20 +280,7 @@ impl App {
                 "Homebrew not installed",
                 true,
             ),
-            "android" => {
-                self.simple_if(
-                    "android",
-                    "android update",
-                    "android",
-                    &["update"],
-                    "not installed",
-                    true,
-                );
-                if have("android") {
-                    self.runner
-                        .command("android sdk update", "android", ["sdk", "update"]);
-                }
-            }
+            "android" => android_update(&mut self.runner, have("android")),
             "android-skills" => self.install_skills(true, None),
             "flutter" => self.flutter(),
             "sdk" => self.sdk(),
@@ -379,9 +366,41 @@ impl App {
     }
 }
 
+/// Recurring Android update: refreshes the `android` CLI and every installed
+/// SDK package (unscoped). `android_sdk_packages` is only the `manul init`
+/// install list. A missing CLI yields a single skip for the whole step.
+fn android_update(runner: &mut Runner, installed: bool) {
+    if !installed {
+        runner.skip("android", "android not installed");
+        return;
+    }
+    runner.command("android update", "android", ["update"]);
+    runner.command("android sdk update", "android", ["sdk", "update"]);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runner::ResultKind;
+
+    #[test]
+    fn android_step_skips_once_when_cli_is_missing() {
+        let mut runner = Runner::new(true);
+        android_update(&mut runner, false);
+        assert_eq!(runner.results.len(), 1);
+        assert_eq!(runner.results[0].kind, ResultKind::Skipped);
+        assert_eq!(runner.results[0].detail, "android not installed");
+        assert!(!runner.failed);
+    }
+
+    #[test]
+    fn android_step_updates_cli_then_all_sdk_packages() {
+        let mut runner = Runner::new(true);
+        android_update(&mut runner, true);
+        let labels: Vec<_> = runner.results.iter().map(|r| r.label.as_str()).collect();
+        assert_eq!(labels, ["android update", "android sdk update"]);
+        assert!(runner.results.iter().all(|r| r.kind == ResultKind::DryRun));
+    }
 
     #[test]
     fn cargo_tools_is_opt_in_and_follows_rust() {

@@ -49,7 +49,7 @@ steps = [
   { id = "mo-optimize", enabled = true }, # Apply Mole system optimization tasks.
   { id = "cleanmymac-clean", enabled = true }, # Scan and review system and developer junk with CleanMyMac CLI.
   { id = "cleanmymac-optimize", enabled = true }, # Run all CleanMyMac CLI maintenance tasks.
-  { id = "macos", enabled = true }, # Check for available macOS system updates.
+  { id = "macos", enabled = true }, # Check (never install) pending macOS system updates.
   { id = "brew-cleanup", enabled = false }, # Remove all cached Homebrew downloads.
   { id = "brew-doctor", enabled = false }, # Run Homebrew diagnostic checks.
   { id = "cleanup", enabled = false }, # Clean package-manager and developer caches.

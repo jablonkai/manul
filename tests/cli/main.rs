@@ -6,6 +6,7 @@ mod cargo;
 mod chezmoi;
 mod flutter;
 mod general;
+mod macos;
 mod npm;
 mod projects;
 mod self_update;

@@ -47,6 +47,18 @@ pub(crate) fn misplaced_root_settings(text: &str) -> Result<Vec<(String, toml::V
         .collect())
 }
 
+/// The table name when `line` is a TOML table header (`[name]` or
+/// `[[name]]`), optionally followed by a `# comment`.
+pub(crate) fn table_header(line: &str) -> Option<&str> {
+    let rest = line.trim().strip_prefix('[')?;
+    let (name, after) = match rest.strip_prefix('[') {
+        Some(rest) => rest.split_once("]]")?,
+        None => rest.split_once(']')?,
+    };
+    let after = after.trim_start();
+    (after.is_empty() || after.starts_with('#')).then(|| name.trim())
+}
+
 fn normalize_legacy_brew_toml(text: &str) -> Option<String> {
     let mut changed = false;
     let mut in_brew = false;
@@ -55,8 +67,8 @@ fn normalize_legacy_brew_toml(text: &str) -> Option<String> {
 
     for line in text.lines() {
         let trimmed = line.trim();
-        if !in_array && trimmed.starts_with('[') && trimmed.ends_with(']') {
-            in_brew = trimmed == "[brew]";
+        if !in_array && let Some(name) = table_header(line) {
+            in_brew = name == "brew";
             lines.push(line.to_owned());
             continue;
         }
@@ -158,6 +170,15 @@ fn normalize_legacy_brew_array_item(line: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::config::Config;
+
+    #[test]
+    fn table_header_accepts_trailing_comments() {
+        assert_eq!(table_header("[brew]"), Some("brew"));
+        assert_eq!(table_header("  [npm] # js tools"), Some("npm"));
+        assert_eq!(table_header("[[x.y]]#c"), Some("x.y"));
+        assert_eq!(table_header("[brew] x"), None);
+        assert_eq!(table_header("brews = [\"jq\"]"), None);
+    }
 
     #[test]
     fn recovers_legacy_brew_arrays_and_singular_tap_key() {

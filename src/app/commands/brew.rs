@@ -1,7 +1,7 @@
 use crate::app::steps::brew::{
     brew_item_installed, mas_app_installed, vscode_extension_installed, whalebrew_installed_command,
 };
-use crate::config::{Config, USER_CONFIG_TEMPLATE, valid_brew_package};
+use crate::config::{Config, USER_CONFIG_TEMPLATE, table_header, valid_brew_package};
 use crate::runner::have;
 use std::fs;
 use std::io::Write;
@@ -382,13 +382,11 @@ fn write_brew_config(config: &mut Config) -> Result<(), String> {
     let mut out = Vec::new();
     let mut in_brew = false;
     for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed == "[brew]" {
-            in_brew = true;
-            continue;
-        }
-        if in_brew && trimmed.starts_with('[') && trimmed.ends_with(']') {
-            in_brew = false;
+        if let Some(name) = table_header(line) {
+            in_brew = name == "brew";
+            if in_brew {
+                continue;
+            }
         }
         if !in_brew {
             out.push(line.to_owned());
@@ -568,6 +566,42 @@ mod tests {
             reloaded.legacy_brew_packages,
             vec!["totally-unknown-package-xyz".to_string()]
         );
+    }
+
+    fn write_and_reload(text: &str) -> (tempfile::TempDir, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config {
+            config_dir: dir.path().to_path_buf(),
+            ..Config::default()
+        };
+        let path = config.user_config();
+        fs::write(&path, text).unwrap();
+        config.apply_file(&path).unwrap();
+        config.brew_brews.push("gh".to_string());
+        write_brew_config(&mut config).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        (dir, saved)
+    }
+
+    #[test]
+    fn write_brew_config_keeps_table_after_commented_header() {
+        // GitHub issue #173: `[npm] # js tools` was not seen as a header, so
+        // it and its keys were dropped along with [brew].
+        let (_dir, saved) = write_and_reload(
+            "[brew]\nbrews = [\"jq\"]\n\n[npm] # js tools\ntools = [\"typescript\"]\n",
+        );
+        assert!(saved.contains("[npm] # js tools"), "{saved}");
+        let parsed: toml::Table = toml::from_str(&saved).unwrap();
+        assert_eq!(parsed["npm"]["tools"][0].as_str(), Some("typescript"));
+        assert_eq!(parsed["brew"]["brews"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn write_brew_config_replaces_commented_brew_header() {
+        let (_dir, saved) = write_and_reload("[brew] # packages\nbrews = [\"jq\"]\n");
+        assert_eq!(saved.matches("[brew]").count(), 1, "{saved}");
+        let parsed: toml::Table = toml::from_str(&saved).unwrap();
+        assert_eq!(parsed["brew"]["brews"].as_array().unwrap().len(), 2);
     }
 
     #[test]

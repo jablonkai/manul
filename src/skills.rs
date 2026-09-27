@@ -80,35 +80,40 @@ fn valid_version(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "._-+".contains(c))
 }
 
+/// One path segment or name that is used as (part of) a positional argument
+/// and a directory name: non-empty, not flag-shaped, not `.`/`..`, and
+/// limited to `[A-Za-z0-9._-]`.
+fn valid_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && !segment.starts_with('-')
+        && segment != "."
+        && segment != ".."
+        && segment
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
 /// A `gh:` skill path is forwarded to `gh skill install` as a single
-/// argument (safe even with embedded dashes), but its basename — see
-/// `skill_name` — is later forwarded on its own to `gh skill update`. Reject
-/// the whole path unless every `/`-separated segment is non-empty and does
-/// not start with `-`, so no reduction of it can ever look like a flag.
+/// argument, but its basename — see `skill_name` — is later forwarded on its
+/// own to `gh skill update` and joined into an on-disk path. Every
+/// `/`-separated segment must therefore be a `valid_segment`.
 fn valid_skill_path(path: &str) -> bool {
-    !path.is_empty()
-        && path
-            .split('/')
-            .all(|segment| !segment.is_empty() && !segment.starts_with('-'))
+    path.split('/').all(valid_segment)
 }
 
 /// An `android:` entry is a bare skill name (never a path) that is used
 /// directly as a positional argument to `gh skill install`/`gh skill
-/// update`, so it must be non-empty, not flag-shaped, and free of path
-/// separators.
+/// update`.
 fn valid_android_name(name: &str) -> bool {
-    !name.is_empty() && !name.starts_with('-') && !name.contains('/')
+    valid_segment(name)
 }
 
-fn valid_repo(s: &str) -> bool {
+/// `owner/repo`, where neither part may be flag-shaped or dot-only.
+pub fn valid_repo(s: &str) -> bool {
     let Some((owner, repo)) = s.split_once('/') else {
         return false;
     };
-    !owner.is_empty()
-        && !repo.is_empty()
-        && !repo.contains('/')
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || "_.-/".contains(c))
+    valid_segment(owner) && valid_segment(repo)
 }
 
 pub fn skill_name(path: &str) -> &str {
@@ -158,6 +163,28 @@ pub fn skill_targets(targets: &[String], base: &Path) -> (Vec<SkillTarget>, Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rejects_flag_shaped_owners_and_dot_segments() {
+        // GitHub issue #176.
+        for bad in [
+            "gh:-dfoo/x|skills/a",
+            "gh:o/-r|skills/a",
+            "gh:../r|skills/a",
+            "gh:o/.|skills/a",
+            "gh:o/r|skills/..",
+            "gh:o/r|./a",
+            "gh:o/r|skills/a b",
+            "android:..",
+            "android:.",
+            "android:a;b",
+        ] {
+            let r = resolve(&BTreeMap::new(), &[], &[bad.into()]);
+            assert!(r.github.is_empty() && r.android.is_empty(), "{bad}");
+            assert_eq!(r.warnings.len(), 1, "{bad}");
+        }
+        assert!(valid_repo("my-org/repo.name_2"));
+        assert!(valid_skill_path("skills/.hidden-ok/a_b.c"));
+    }
     #[test]
     fn resolves_and_deduplicates() {
         let groups = BTreeMap::from([(

@@ -342,3 +342,37 @@ fn project_hooks_reports_pre_commit_failure() {
             .contains(&format!("✗ pre-commit hooks {}", with.display()))
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn auto_register_failure_is_recorded_and_selected_steps_still_run() {
+    // GitHub issue #183: an unreadable projects registry used to abort the
+    // whole run with exit 2 before any step ran.
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let project = dir.path().join("project");
+    fs::create_dir_all(&bin).unwrap();
+    // A directory where the registry file is expected cannot be read.
+    fs::create_dir_all(config.join("projects")).unwrap();
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join(".manul.conf"), "SKILL_GROUPS=()\n").unwrap();
+
+    let output = manul()
+        .current_dir(&project)
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("PATH", &bin)
+        .args(["--only", "rust", "--dry-run"])
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout: {stdout}\nstderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(stdout.contains("auto-register project"), "stdout: {stdout}");
+    assert!(stdout.contains("rustup update"), "stdout: {stdout}");
+}

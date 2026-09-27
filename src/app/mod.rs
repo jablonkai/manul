@@ -79,7 +79,11 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
         xcode_done: false,
         chezmoi_done: false,
     };
-    app.auto_register()?;
+    // Like a failed step, a registry error is recorded for the summary but
+    // must not stop the selected steps from running.
+    if let Err(e) = app.auto_register() {
+        app.runner.fail("auto-register project", e);
+    }
     // A process resuming after a self-update handoff (or rollback) continues
     // after the `self` step: the parent already ran `init` and every step
     // ordered up to and including `self`, and skipping `self` prevents loops.

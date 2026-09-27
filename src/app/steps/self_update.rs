@@ -364,6 +364,7 @@ impl App {
                 &tag,
                 "--root",
                 temp.path().to_str().unwrap(),
+                "--locked",
                 "--force",
             ],
         ) && !self.runner.dry_run

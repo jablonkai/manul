@@ -367,7 +367,9 @@ Projects declare their skill requirements in a safe, literal-only
 
 Skills install via `gh skill install` (missing skills) and `gh skill update`
 (installed skills); an optional `@VERSION` suffix pins a skill to a git tag or
-commit SHA. Android skills are global-only — `android:` entries inside a
+commit SHA. A pinned skill is never updated; manul records the installed ref
+in `<skill>/.manul-version` and reinstalls the skill when the pin changes.
+Android skills are global-only — `android:` entries inside a
 project config are ignored with a warning. An unknown skill group (globally in
 `enabled_groups` or in a project's `SKILL_GROUPS`) prints a warning and is
 recorded as a failure for that group only; skills from every known group and

@@ -376,3 +376,62 @@ fn auto_register_failure_is_recorded_and_selected_steps_still_run() {
     assert!(stdout.contains("auto-register project"), "stdout: {stdout}");
     assert!(stdout.contains("rustup update"), "stdout: {stdout}");
 }
+
+#[cfg(unix)]
+#[test]
+fn changed_skill_pin_reinstalls_and_unchanged_pin_is_skipped() {
+    // GitHub issue #179: an installed pinned skill was never moved to a new
+    // pin because install was skipped and update is disabled for pins.
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let home = dir.path().join("home");
+    let log = dir.path().join("gh.log");
+    let skill = home.join(".claude/skills/a");
+    for d in [&bin, &config, &skill] {
+        fs::create_dir_all(d).unwrap();
+    }
+    fs::write(skill.join("SKILL.md"), "v1").unwrap();
+    fs::write(skill.join(".manul-version"), "v1").unwrap();
+    make_executable(
+        &bin.join("gh"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+    let run = |pin: &str| {
+        fs::write(
+            config.join("config.toml"),
+            format!(
+                "enabled_groups = []\nextra_skills = [\"gh:o/r|skills/a@{pin}\"]\nskill_targets = [\"claude-code\"]\n"
+            ),
+        )
+        .unwrap();
+        let _ = fs::remove_file(&log);
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("MANUL_TEST_LOG", &log)
+            .env("HOME", &home)
+            .env("PATH", &bin)
+            .args(["--only", "skills"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "stdout: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        fs::read_to_string(&log).unwrap_or_default()
+    };
+
+    assert_eq!(run("v1"), "", "unchanged pin must not call gh");
+
+    let calls = run("v2");
+    assert!(
+        calls.contains("skill install o/r skills/a@v2 --agent claude-code --scope user --force"),
+        "gh calls: {calls}"
+    );
+    assert!(!calls.contains("skill update"), "gh calls: {calls}");
+    assert_eq!(
+        fs::read_to_string(skill.join(".manul-version")).unwrap(),
+        "v2"
+    );
+}

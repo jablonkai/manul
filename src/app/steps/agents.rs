@@ -10,6 +10,15 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Written next to a pinned skill's `SKILL.md` after a successful install;
+/// holds the installed ref so a changed pin triggers a reinstall.
+const PINNED_VERSION_MARKER: &str = ".manul-version";
+
+/// The pinned ref recorded for an installed skill, if any.
+fn installed_pin(marker: &Path) -> Option<String> {
+    fs::read_to_string(marker).ok().map(|s| s.trim().to_owned())
+}
+
 impl App {
     pub(crate) fn install_skills(
         &mut self,
@@ -102,17 +111,38 @@ impl App {
         let mut installed_known = false;
         let mut installed_common: Option<&skills::SkillTarget> = None;
         for target in targets {
-            if target.dir.join(name).join("SKILL.md").is_file() {
-                if target.custom_dir {
-                    installed_common = Some(target);
-                } else {
-                    installed_known = true;
+            let skill_dir = target.dir.join(name);
+            let marker = skill_dir.join(PINNED_VERSION_MARKER);
+            if skill_dir.join("SKILL.md").is_file() {
+                match version {
+                    Some(wanted) if installed_pin(&marker).as_deref() == Some(wanted) => {
+                        self.runner.skip_without_summary(
+                            format!("gh skill install {name} → {}", target.name),
+                            format!("pinned version {wanted} already installed"),
+                        );
+                        continue;
+                    }
+                    // A different or unrecorded pinned ref: reinstall below.
+                    Some(_) => {}
+                    None => {
+                        // Unpinned skills are kept current by `gh skill
+                        // update`, so a stale marker would be wrong once the
+                        // skill is pinned again.
+                        if !self.runner.dry_run {
+                            let _ = fs::remove_file(&marker);
+                        }
+                        if target.custom_dir {
+                            installed_common = Some(target);
+                        } else {
+                            installed_known = true;
+                        }
+                        self.runner.skip_without_summary(
+                            format!("gh skill install {name} → {}", target.name),
+                            "already installed, will update",
+                        );
+                        continue;
+                    }
                 }
-                self.runner.skip_without_summary(
-                    format!("gh skill install {name} → {}", target.name),
-                    "already installed, will update",
-                );
-                continue;
             }
             let mut args: Vec<String> = vec![
                 "skill".into(),
@@ -134,21 +164,23 @@ impl App {
             }
             args.push("--force".into());
             let label = format!("gh skill install {name} → {}", target.name);
-            match root {
-                Some(dir) => {
-                    self.runner.command_at(label, dir, "gh", args);
-                }
-                None => {
-                    self.runner.command(label, "gh", args);
-                }
+            let installed = match root {
+                Some(dir) => self.runner.command_at(label, dir, "gh", args),
+                None => self.runner.command(label, "gh", args),
+            };
+            if let Some(v) = version
+                && installed
+                && !self.runner.dry_run
+                && let Err(e) = fs::write(&marker, v)
+            {
+                self.runner.warn(format!(
+                    "could not record pinned version in {}: {e}",
+                    marker.display()
+                ));
             }
         }
+        // Pinned skills never reach here: they are skipped or reinstalled.
         if !installed_known && installed_common.is_none() {
-            return;
-        }
-        if version.is_some() {
-            self.runner
-                .skip_without_summary(format!("gh skill update {name}"), "pinned version");
             return;
         }
         let mut run_update = |label: String, args: Vec<String>| match root {

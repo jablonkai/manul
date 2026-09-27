@@ -9,6 +9,55 @@ pub(crate) fn find_in_path(program: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+/// The file a write to `dest` should replace: a symlinked `dest` resolves to
+/// its target so the link itself is preserved.
+pub(crate) fn resolve_write_target(dest: &Path) -> io::Result<PathBuf> {
+    match fs::symlink_metadata(dest) {
+        Ok(meta) if meta.file_type().is_symlink() => fs::canonicalize(dest),
+        _ => Ok(dest.to_path_buf()),
+    }
+}
+
+/// Replaces `dest` with `content` atomically: a synced temp file in the same
+/// directory is renamed over the (symlink-resolved) target. An existing
+/// target keeps its permissions; a new one gets 0644 on Unix.
+pub(crate) fn write_atomic(dest: &Path, content: &[u8]) -> io::Result<()> {
+    let target = resolve_write_target(dest)?;
+    let parent = match target.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    fs::create_dir_all(&parent)?;
+    let permissions = match fs::metadata(&target) {
+        Ok(meta) => Some(meta.permissions()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let mut temp = tempfile::Builder::new()
+        .prefix(".manul-write-")
+        .tempfile_in(&parent)?;
+    temp.write_all(content)?;
+    temp.as_file().sync_all()?;
+    let permissions = match permissions {
+        Some(permissions) => permissions,
+        None => default_permissions(temp.as_file())?,
+    };
+    temp.as_file().set_permissions(permissions)?;
+    temp.persist(&target).map_err(|e| e.error)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn default_permissions(_file: &fs::File) -> io::Result<fs::Permissions> {
+    use std::os::unix::fs::PermissionsExt;
+    Ok(fs::Permissions::from_mode(0o644))
+}
+
+#[cfg(not(unix))]
+fn default_permissions(file: &fs::File) -> io::Result<fs::Permissions> {
+    Ok(file.metadata()?.permissions())
+}
+
 /// Appends `line` to `path` on its own line unless an identical line is
 /// already present. A missing file is created; any other read error is
 /// reported rather than treated as empty, so the line is never re-appended to

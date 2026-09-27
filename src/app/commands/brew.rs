@@ -241,8 +241,16 @@ fn config_remove(config: &mut Config, kind: &str, package: &str) -> bool {
         + config.brew_whalebrew.len()
         + config.legacy_brew_packages.len();
     match kind {
-        "brew" => config.brew_brews.retain(|item| item != package),
-        "cask" => config.brew_casks.retain(|item| item != package),
+        // `config_contains` also matches untyped legacy entries for these
+        // kinds; drop them too, or `save_brew` would migrate them back.
+        "brew" => {
+            config.brew_brews.retain(|item| item != package);
+            config.legacy_brew_packages.retain(|item| item != package);
+        }
+        "cask" => {
+            config.brew_casks.retain(|item| item != package);
+            config.legacy_brew_packages.retain(|item| item != package);
+        }
         "mas" => config.brew_mas.retain(|item| item != package),
         "vscode" => config.brew_vscode.retain(|item| item != package),
         "whalebrew" => config.brew_whalebrew.retain(|item| item != package),
@@ -474,6 +482,22 @@ mod tests {
             brew_info_kind(r#"{"unrelated": true}"#),
             BrewKind::Unresolved
         );
+    }
+
+    #[test]
+    fn explicit_type_uninstall_removes_legacy_entry() {
+        // GitHub issue #181: the leftover legacy entry was migrated back into
+        // `brews` on save and reinstalled on the next run.
+        for kind in ["brew", "cask"] {
+            let mut config = Config {
+                legacy_brew_packages: vec!["foo".to_string(), "bar".to_string()],
+                ..Config::default()
+            };
+            assert!(config_contains(&config, kind, "foo"));
+            assert!(config_remove(&mut config, kind, "foo"));
+            assert_eq!(config.legacy_brew_packages, vec!["bar".to_string()]);
+            assert!(!config_contains(&config, kind, "foo"));
+        }
     }
 
     #[test]

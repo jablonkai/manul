@@ -11,6 +11,22 @@ impl Config {
         let table = value
             .as_table()
             .ok_or_else(|| format!("manul: {source}: [brew] must be a table"))?;
+        // Keys are applied in alphabetical order, so aliases or a legacy
+        // `packages` next to typed keys would silently override each other.
+        for (a, b) in [
+            ("tap", "taps"),
+            ("brews", "formulas"),
+            ("packages", "brews"),
+            ("packages", "formulas"),
+            ("packages", "casks"),
+            ("packages", "unresolved_packages"),
+        ] {
+            if table.contains_key(a) && table.contains_key(b) {
+                return Err(format!(
+                    "manul: {source}: [brew] keys '{a}' and '{b}' conflict; use only one"
+                ));
+            }
+        }
         for (key, value) in table {
             let values = strings(value.clone(), source, key)?;
             if values.iter().any(|v| !valid_brew_package(v)) {
@@ -272,6 +288,31 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn conflicting_brew_keys_are_rejected() {
+        // GitHub issue #180: the alphabetically last key used to win.
+        for toml in [
+            "[brew]\nbrews = [\"jq\"]\npackages = [\"gh\"]",
+            "[brew]\ncasks = [\"docker\"]\npackages = [\"gh\"]",
+            "[brew]\nformulas = [\"jq\"]\npackages = [\"gh\"]",
+            "[brew]\nunresolved_packages = [\"x\"]\npackages = [\"gh\"]",
+            "[brew]\ntap = [\"a/b\"]\ntaps = [\"c/d\"]",
+            "[brew]\nbrews = [\"jq\"]\nformulas = [\"gh\"]",
+        ] {
+            let err = Config::default().apply_str(toml, "x").unwrap_err();
+            assert!(err.contains("conflict"), "{toml}: {err}");
+        }
+    }
+
+    #[test]
+    fn legacy_packages_with_tap_still_loads() {
+        let mut c = Config::default();
+        c.apply_str("[brew]\ntap = [\"a/b\"]\npackages = [\"gh\"]", "x")
+            .unwrap();
+        assert_eq!(c.brew_taps, vec!["a/b"]);
+        assert_eq!(c.legacy_brew_packages, vec!["gh"]);
+    }
 
     #[test]
     fn cleanup_docker_defaults_off_and_parses_bool() {

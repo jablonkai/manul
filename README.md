@@ -209,9 +209,13 @@ source repository. Sync is additive: files are added or updated, never deleted.
   left untouched.
 - A local file identical to the fetched content is reported as unchanged and
   not rewritten.
-- A local file that differs (for example, one you edited) is first copied to
-  `<file>.bak`, replacing any earlier backup, and the step reports where the
-  backup went. Restore local edits from that file if needed.
+- A local file that differs from what manul last synced there (for example,
+  one you edited) is first copied to `<file>.bak`, replacing any earlier
+  backup, and the step reports where the backup went. Restore local edits from
+  that file if needed. A file still holding manul's last synced content is
+  updated without a backup, so a later upstream change never overwrites the
+  backup of your edit. Hashes of synced content are kept in
+  `~/.config/manul/synced/`.
 - The new content is written to a temporary file in the same directory and
   renamed into place, so an interrupted run never leaves a partial file.
   Symlinked destinations are followed and existing permissions are kept.

@@ -1,6 +1,10 @@
 use crate::config::legacy::parse_recovering;
-use crate::config::validate::{validate_flutter_channel, validate_flutter_version};
+use crate::config::validate::{
+    valid_agent_name, valid_android_sdk_package, valid_init_brew_entry, valid_repo_content_path,
+    valid_rtk_agent, validate_flutter_channel, validate_flutter_version,
+};
 use crate::config::{Config, FlutterUpgradeMode, StepConfig, expand_home, home_dir};
+use crate::skills::valid_repo;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
@@ -93,6 +97,35 @@ pub(crate) fn string(value: toml::Value, source: &str, key: &str) -> Result<Stri
         .as_str()
         .map(str::to_owned)
         .ok_or_else(|| format!("manul: {source}: '{key}' expects a string"))
+}
+
+/// `strings`, rejecting any entry for which `valid` is false.
+fn checked_strings(
+    value: toml::Value,
+    source: &str,
+    key: &str,
+    valid: fn(&str) -> bool,
+) -> Result<Vec<String>, String> {
+    let values = strings(value, source, key)?;
+    match values.iter().find(|v| !valid(v)) {
+        Some(bad) => Err(format!("manul: {source}: invalid '{key}' entry '{bad}'")),
+        None => Ok(values),
+    }
+}
+
+/// `string`, rejecting a value for which `valid` is false.
+fn checked_string(
+    value: toml::Value,
+    source: &str,
+    key: &str,
+    valid: fn(&str) -> bool,
+) -> Result<String, String> {
+    let value = string(value, source, key)?;
+    if valid(&value) {
+        Ok(value)
+    } else {
+        Err(format!("manul: {source}: invalid '{key}' value '{value}'"))
+    }
 }
 
 fn apply_groups(
@@ -215,13 +248,24 @@ impl Config {
                     self.steps = merge_steps(configured, &self.steps);
                 }
                 "skill_targets" => self.skill_targets = strings(value, source, &key)?,
-                "agents" => self.agents = strings(value, source, &key)?,
+                "agents" => self.agents = checked_strings(value, source, &key, valid_agent_name)?,
                 "enabled_groups" => self.enabled_groups = strings(value, source, &key)?,
                 "extra_skills" => self.extra_skills = strings(value, source, &key)?,
-                "android_sdk_packages" => self.android_sdk_packages = strings(value, source, &key)?,
-                "init_brew_formulas" => self.init_brew_formulas = strings(value, source, &key)?,
-                "init_brew_casks" => self.init_brew_casks = strings(value, source, &key)?,
-                "rtk_agents" => self.rtk_agents = strings(value, source, &key)?,
+                "android_sdk_packages" => {
+                    self.android_sdk_packages =
+                        checked_strings(value, source, &key, valid_android_sdk_package)?
+                }
+                "init_brew_formulas" => {
+                    self.init_brew_formulas =
+                        checked_strings(value, source, &key, valid_init_brew_entry)?
+                }
+                "init_brew_casks" => {
+                    self.init_brew_casks =
+                        checked_strings(value, source, &key, valid_init_brew_entry)?
+                }
+                "rtk_agents" => {
+                    self.rtk_agents = checked_strings(value, source, &key, valid_rtk_agent)?
+                }
                 "pin_sha256" => self.pin_sha256 = pin_sha256_entries(value, source, &key)?,
                 "flutter_dir" => self.flutter_dir = expand_home(string(value, source, &key)?),
                 "flutter_upgrade_mode" => {
@@ -241,9 +285,16 @@ impl Config {
                         .map_err(|e| format!("manul: {source}: {e}"))?;
                     self.flutter_version = version;
                 }
-                "source_repo" => self.source_repo = string(value, source, &key)?,
-                "agents_path" => self.agents_path = string(value, source, &key)?,
-                "claude_md_path" => self.claude_md_path = string(value, source, &key)?,
+                "source_repo" => {
+                    self.source_repo = checked_string(value, source, &key, valid_repo)?
+                }
+                "agents_path" => {
+                    self.agents_path = checked_string(value, source, &key, valid_repo_content_path)?
+                }
+                "claude_md_path" => {
+                    self.claude_md_path =
+                        checked_string(value, source, &key, valid_repo_content_path)?
+                }
                 "manul_repo" => self.manul_repo = string(value, source, &key)?,
                 "manul_install_path" => {
                     self.manul_install_path = expand_home(string(value, source, &key)?)
@@ -444,14 +495,49 @@ mod tests {
     }
 
     #[test]
+    fn rejects_unsafe_agent_and_source_settings() {
+        // GitHub issue #177.
+        for toml in [
+            "agents = [\"../../.config/foo\"]",
+            "source_repo = \"-x/repo\"",
+            "agents_path = \"../secrets\"",
+            "claude_md_path = \"CLAUDE.md?ref=evil\"",
+            "init_brew_formulas = [\"gh|--force\"]",
+            "init_brew_casks = [\"gh\"]",
+            "android_sdk_packages = [\"--licenses\"]",
+            "rtk_agents = [\"Claude|-x|--global\"]",
+        ] {
+            let err = Config::default().apply_str(toml, "x").unwrap_err();
+            assert!(err.contains("invalid"), "{toml}: {err}");
+        }
+        let d = Config::default();
+        assert!(d.agents.iter().all(|a| valid_agent_name(a)));
+        assert!(
+            d.init_brew_formulas
+                .iter()
+                .all(|e| valid_init_brew_entry(e))
+        );
+        assert!(d.init_brew_casks.iter().all(|e| valid_init_brew_entry(e)));
+        assert!(
+            d.android_sdk_packages
+                .iter()
+                .all(|p| valid_android_sdk_package(p))
+        );
+        assert!(d.rtk_agents.iter().all(|e| valid_rtk_agent(e)));
+        assert!(valid_repo(&d.source_repo));
+        assert!(valid_repo_content_path(&d.agents_path));
+        assert!(valid_repo_content_path(&d.claude_md_path));
+    }
+
+    #[test]
     fn parses_multiline_arrays_and_hashes_in_strings() {
         let mut c = Config::default();
         c.apply_str(
-            "agents = [\n \"one\", # comment\n \"two#literal\",\n]\n",
+            "enabled_groups = [\n \"one\", # comment\n \"two#literal\",\n]\n",
             "x",
         )
         .unwrap();
-        assert_eq!(c.agents, vec!["one", "two#literal"]);
+        assert_eq!(c.enabled_groups, vec!["one", "two#literal"]);
     }
 
     #[test]

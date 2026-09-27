@@ -358,9 +358,91 @@ pub fn valid_brew_package(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "@+._/:-".contains(c))
 }
 
+/// An `agents` entry becomes the file name `~/.claude/agents/<name>.md`, so
+/// it must be a single safe path segment: `[A-Za-z0-9._-]`, not starting with
+/// `.` or `-`.
+pub fn valid_agent_name(s: &str) -> bool {
+    !s.starts_with(['.', '-'])
+        && !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+/// A path inside the source repository (`agents_path`, `claude_md_path`)
+/// that is interpolated into a `gh api repos/<repo>/contents/<path>` URL:
+/// no `..` segment and no `?`/`#` that would change the request.
+pub fn valid_repo_content_path(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('-')
+        && !s.contains(['?', '#'])
+        && !s.chars().any(char::is_whitespace)
+        && s.split('/').all(|segment| segment != "..")
+}
+
+/// An `init_brew_formulas`/`init_brew_casks` entry: `COMMAND|PACKAGE`, where
+/// the command is a bare program name and the package a Homebrew name.
+pub fn valid_init_brew_entry(s: &str) -> bool {
+    s.split_once('|')
+        .is_some_and(|(cmd, package)| valid_command_name(cmd) && valid_brew_package(package))
+}
+
+/// An `android_sdk_packages` entry passed to `android sdk install`, e.g.
+/// `platforms/android-35` or `system-images;android-35;google_apis;arm64-v8a`.
+pub fn valid_android_sdk_package(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('-')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-/;".contains(c))
+}
+
+/// An `rtk_agents` entry: `NAME|COMMAND|RTK INIT FLAGS`. The flags are passed
+/// to `rtk init` by design; the command is looked up on `PATH`.
+pub fn valid_rtk_agent(s: &str) -> bool {
+    let parts: Vec<_> = s.split('|').collect();
+    parts.len() == 3 && !parts[0].trim().is_empty() && valid_command_name(parts[1])
+}
+
+fn valid_command_name(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('-')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn validates_agent_names_and_repo_paths() {
+        assert!(valid_agent_name("code-reviewer_2.v1"));
+        for bad in ["", "../../.config/foo", "a/b", ".hidden", "-x", "a b"] {
+            assert!(!valid_agent_name(bad), "{bad}");
+        }
+        assert!(valid_repo_content_path("instructions/CLAUDE.md"));
+        for bad in ["", "../x", "a/../b", "a?ref=x", "a#b", "-x", "a b"] {
+            assert!(!valid_repo_content_path(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn validates_init_lists() {
+        assert!(valid_init_brew_entry("mo|tw93/tap/mole"));
+        for bad in ["gh", "-x|gh", "gh|-x", "|gh", "gh|"] {
+            assert!(!valid_init_brew_entry(bad), "{bad}");
+        }
+        assert!(valid_android_sdk_package("build-tools/35.0.0"));
+        assert!(valid_android_sdk_package(
+            "system-images;android-35;google_apis;arm64-v8a"
+        ));
+        for bad in ["", "--licenses", "a b"] {
+            assert!(!valid_android_sdk_package(bad), "{bad}");
+        }
+        assert!(valid_rtk_agent("Claude Code|claude|--global --auto-patch"));
+        for bad in ["Claude|claude", "Claude|-x|--global", "|claude|--global"] {
+            assert!(!valid_rtk_agent(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn validates_sdkman_candidates() {

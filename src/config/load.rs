@@ -13,7 +13,9 @@ use std::{env, fs};
 /// and the Flutter SDK zip pin) in src/app/bootstrap.rs and src/app/installer.rs actually recognizes for
 /// `pin_sha256` entries ("label|sha256"). Keep in sync with the pin_label
 /// literals used there so documentation and runtime support cannot drift.
-const PIN_SHA256_LABELS: &[&str] = &["android", "gen-ai", "sdkman", "rustup", "flutter"];
+const PIN_SHA256_LABELS: &[&str] = &[
+    "android", "gen-ai", "homebrew", "sdkman", "rustup", "flutter",
+];
 
 fn pin_sha256_entries(value: toml::Value, source: &str, key: &str) -> Result<Vec<String>, String> {
     let entries = strings(value, source, key)?;

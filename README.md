@@ -563,7 +563,7 @@ Ownership and security:
 ## Bootstrap and security
 
 `manul init` installs missing tools idempotently, then continues with the normal
-step run. Remote Android, gen-ai, SDKMAN, and rustup installers are downloaded to a
+step run. Remote Homebrew, Android, gen-ai, SDKMAN, and rustup installers are downloaded to a
 temporary file, optionally checked against `pin_sha256`, syntax-checked, and
 only then executed. Flutter is always verified against the SHA-256 in the
 official release manifest, with an optional additional user pin.
@@ -587,6 +587,7 @@ with `-`; anything else is rejected as a configuration error.
 pin_sha256 = [
   "android|<sha256>",
   "gen-ai|<sha256>",
+  "homebrew|<sha256>",
   "sdkman|<sha256>",
   "rustup|<sha256>",
   "flutter|<sha256>",

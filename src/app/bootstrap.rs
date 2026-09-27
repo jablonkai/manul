@@ -47,7 +47,17 @@ impl App {
                 );
             }
         }
-        self.ensure("brew", "Homebrew", "bash", &["-c", "NONINTERACTIVE=1 bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\""]);
+        if have("brew") {
+            self.runner.skip("install Homebrew", "already installed");
+        } else {
+            self.install_script_env(
+                "homebrew",
+                "Homebrew",
+                "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh",
+                &[],
+                &[("NONINTERACTIVE", "1")],
+            );
+        }
         // Dotfiles first, so a chezmoi-managed config.toml (reloaded after
         // apply) drives the remaining installs and steps.
         self.chezmoi_init(chezmoi_repo);

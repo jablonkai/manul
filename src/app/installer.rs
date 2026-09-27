@@ -16,6 +16,19 @@ impl App {
         url: &str,
         script_args: &[&str],
     ) {
+        self.install_script_env(pin_label, label, url, script_args, &[]);
+    }
+    /// Downloads `url` to a temp file, checks the optional `pin_sha256` entry
+    /// for `pin_label`, syntax-checks it with `bash -n`, then runs it with
+    /// `script_args` and the extra environment `envs`.
+    pub(crate) fn install_script_env(
+        &mut self,
+        pin_label: &str,
+        label: &str,
+        url: &str,
+        script_args: &[&str],
+        envs: &[(&str, &str)],
+    ) {
         let temp = match tempfile::NamedTempFile::new() {
             Ok(file) => file,
             Err(e) => {
@@ -50,8 +63,12 @@ impl App {
         ) {
             let mut args = vec![path.to_string_lossy().into_owned()];
             args.extend(script_args.iter().map(|s| (*s).to_owned()));
+            let envs: Vec<_> = envs
+                .iter()
+                .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+                .collect();
             self.runner
-                .command(format!("install {label}"), "bash", args);
+                .command_env(format!("install {label}"), "bash", args, &envs);
         }
     }
     pub(crate) fn install_flutter(&mut self) {
@@ -484,6 +501,42 @@ echo "${MANUL_TEST_ACTUAL_SHA:-0000000000000000000000000000000000000000000000000
                 sentinel.is_file(),
                 "the validated installer must actually have run"
             );
+        }
+
+        #[test]
+        fn installer_environment_reaches_the_validated_script() {
+            let dir = tempfile::tempdir().unwrap();
+            let bin = dir.path().join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            make_fake_executable(&bin.join("curl"), FAKE_CURL);
+            let sentinel = dir.path().join("env.marker");
+            let body = format!(
+                "#!/bin/sh\nprintf '%s' \"$NONINTERACTIVE\" > '{}'\n",
+                sentinel.display()
+            );
+            let mut app = new_app(Config::default());
+
+            with_installer_env(
+                &bin,
+                &[
+                    ("MANUL_TEST_CURL_MODE", "ok"),
+                    ("MANUL_TEST_CURL_BODY", &body),
+                ],
+                || {
+                    app.install_script_env(
+                        "homebrew",
+                        "Homebrew",
+                        "https://example.invalid/install.sh",
+                        &[],
+                        &[("NONINTERACTIVE", "1")],
+                    );
+                },
+            );
+
+            assert!(!app.runner.failed);
+            assert_eq!(app.runner.results.len(), 3);
+            assert_eq!(app.runner.results[1].label, "validate Homebrew installer");
+            assert_eq!(fs::read_to_string(&sentinel).unwrap(), "1");
         }
 
         fn flutter_config(dir: &Path) -> (Config, PathBuf) {

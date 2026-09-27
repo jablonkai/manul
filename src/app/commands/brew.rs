@@ -1,10 +1,11 @@
+use crate::app::paths::write_atomic;
 use crate::app::steps::brew::{
     brew_item_installed, mas_app_installed, vscode_extension_installed, whalebrew_installed_command,
 };
 use crate::config::{Config, USER_CONFIG_TEMPLATE, table_header, valid_brew_package};
 use crate::runner::have;
 use std::fs;
-use std::io::Write;
+use std::io;
 use std::process::Command;
 
 pub(crate) fn brew_command(config: &mut Config, args: &[String]) -> Result<i32, String> {
@@ -372,7 +373,11 @@ fn save_brew(config: &mut Config) -> Result<(), String> {
 fn write_brew_config(config: &mut Config) -> Result<(), String> {
     fs::create_dir_all(&config.config_dir).map_err(|e| e.to_string())?;
     let path = config.user_config();
-    let text = fs::read_to_string(&path).unwrap_or_else(|_| USER_CONFIG_TEMPLATE.into());
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => USER_CONFIG_TEMPLATE.into(),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
     // Older manul versions could mis-save root-level settings after [brew];
     // `Config::apply_str` already recovers those into memory. Since the
     // rewrite below discards every physical line inside [brew], capture the
@@ -423,10 +428,7 @@ fn write_brew_config(config: &mut Config) -> Result<(), String> {
     let rendered = format!("{}\n", out.join("\n"));
     toml::from_str::<toml::Table>(&rendered)
         .map_err(|e| format!("refusing to write invalid Homebrew configuration: {e}"))?;
-    let mut tmp = tempfile::NamedTempFile::new_in(&config.config_dir).map_err(|e| e.to_string())?;
-    write!(tmp, "{rendered}").map_err(|e| e.to_string())?;
-    tmp.persist(&path).map_err(|e| e.to_string())?;
-    Ok(())
+    write_atomic(&path, rendered.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 #[cfg(test)]
@@ -602,6 +604,53 @@ mod tests {
         assert_eq!(saved.matches("[brew]").count(), 1, "{saved}");
         let parsed: toml::Table = toml::from_str(&saved).unwrap();
         assert_eq!(parsed["brew"]["brews"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn write_brew_config_refuses_to_overwrite_an_unreadable_config() {
+        // GitHub issue #174: any read error used to fall back to the template.
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config {
+            config_dir: dir.path().to_path_buf(),
+            ..Config::default()
+        };
+        fs::write(config.user_config(), b"\xff\xfe not utf-8").unwrap();
+        assert!(write_brew_config(&mut config).is_err());
+        assert_eq!(
+            fs::read(config.user_config()).unwrap(),
+            b"\xff\xfe not utf-8"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_brew_config_follows_symlink_and_keeps_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("dotfiles.toml");
+        let config_dir = dir.path().join("manul");
+        fs::create_dir(&config_dir).unwrap();
+        fs::write(&real, "[brew]\nbrews = [\"jq\"]\n").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o640)).unwrap();
+        let mut config = Config {
+            config_dir,
+            ..Config::default()
+        };
+        let link = config.user_config();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        config.brew_brews = vec!["gh".to_string()];
+        write_brew_config(&mut config).unwrap();
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(fs::read_to_string(&real).unwrap().contains("\"gh\""));
+        assert_eq!(
+            fs::metadata(&real).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
     }
 
     #[test]

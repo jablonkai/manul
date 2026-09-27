@@ -1,6 +1,6 @@
 [package]
 name = "manul"
-version = "0.3.33"
+version = "0.3.34"
 edition = "2024"
 description = "Keep developer tooling and agent skills up to date"
 license = "MIT"

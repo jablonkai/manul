@@ -251,6 +251,11 @@ impl App {
         let Some(root) = projects::find_root(&cwd) else {
             return Ok(None);
         };
+        // An unregistered repository must not choose (and, with `select`,
+        // switch to) an Xcode version.
+        if !projects::Registry::new(&self.config).contains(&root)? {
+            return Ok(None);
+        }
         let path = root.join(".xcode-version");
         read_xcode_version_file(&path).map(|v| v.map(|v| (path, v)))
     }

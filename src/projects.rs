@@ -22,14 +22,31 @@ impl Default for ProjectConfig {
     }
 }
 
+/// Finds the nearest `.manul.conf` root at or above `start`, searching only
+/// inside the (canonical) home directory: a start path outside `$HOME`, or an
+/// unresolvable `$HOME`, finds nothing, so a `.manul.conf` in a shared
+/// directory such as `/tmp` is never picked up.
 pub fn find_root(start: &Path) -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let mut dir = start.canonicalize().ok()?;
+    let home = crate::config::home_dir().ok()?.canonicalize().ok()?;
+    find_root_within(start, &home)
+}
+
+fn find_root_within(start: &Path, home: &Path) -> Option<PathBuf> {
+    let dir = start.canonicalize().ok()?;
+    if !dir.starts_with(home) {
+        return None;
+    }
+    nearest_root(dir, Some(home))
+}
+
+/// Walks up from the canonical `dir` to the first directory holding a
+/// `.manul.conf`, stopping after `stop` (when given) or the filesystem root.
+fn nearest_root(mut dir: PathBuf, stop: Option<&Path>) -> Option<PathBuf> {
     loop {
         if dir.join(".manul.conf").is_file() {
             return Some(dir);
         }
-        if home.as_ref() == Some(&dir) || !dir.pop() {
+        if stop == Some(dir.as_path()) || !dir.pop() {
             return None;
         }
     }
@@ -367,7 +384,9 @@ pub fn registered_root(start: &Path, registered: &[PathBuf]) -> Option<PathBuf> 
     if registered.contains(&start) {
         return Some(start);
     }
-    find_root(&start).filter(|root| registered.contains(root))
+    // Only explicitly registered roots are accepted, so this lookup need not
+    // be confined to $HOME like auto-discovery via [`find_root`].
+    nearest_root(start, None).filter(|root| registered.contains(root))
 }
 
 pub const PROJECT_CONFIG_TEMPLATE: &str = r#"# .manul.conf — safe per-project skill config
@@ -448,6 +467,27 @@ mod tests {
         assert_eq!(unexpected_tracked_changes(" M a\n", "MM a\n"), vec!["MM a"]);
         // Changes that disappear are not unexpected.
         assert!(unexpected_tracked_changes(" M a\n", "").is_empty());
+    }
+    #[test]
+    fn find_root_stays_inside_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let home = base.join("home");
+        let project = home.join("project");
+        let sub = project.join("src");
+        let outside = base.join("shared/x");
+        fs::create_dir_all(&sub).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        // A .manul.conf above $HOME is never reached from inside it.
+        fs::write(base.join(".manul.conf"), "").unwrap();
+        assert_eq!(find_root_within(&sub, &home), None);
+        // Nor from a start path outside $HOME, even though it exists there.
+        assert_eq!(find_root_within(&outside, &home), None);
+        fs::write(project.join(".manul.conf"), "").unwrap();
+        assert_eq!(find_root_within(&sub, &home), Some(project.clone()));
+        assert_eq!(find_root_within(&project, &home), Some(project));
+        fs::write(home.join(".manul.conf"), "").unwrap();
+        assert_eq!(find_root_within(&home, &home), Some(home));
     }
     #[test]
     fn registered_root_requires_registration() {

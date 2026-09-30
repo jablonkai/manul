@@ -170,7 +170,10 @@ mkdir -p "$MANUL_PARENT"
                     OsString::from("MANUL_EXPECTED"),
                     OsString::from(release.sha256),
                 ),
-                (OsString::from("MANUL_PIN"), OsString::from(pin)),
+                (
+                    OsString::from("MANUL_PIN"),
+                    OsString::from(pin.to_ascii_lowercase()),
+                ),
                 (
                     OsString::from("MANUL_PARENT"),
                     parent.as_os_str().to_owned(),

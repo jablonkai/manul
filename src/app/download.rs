@@ -33,7 +33,7 @@ pub fn verify_sha(label: &str, bytes: &[u8], pins: &[String]) -> Result<(), Stri
         return Ok(());
     };
     let actual = format!("{:x}", Sha256::digest(bytes));
-    if actual == expected {
+    if actual.eq_ignore_ascii_case(expected) {
         Ok(())
     } else {
         Err(format!(
@@ -51,5 +51,8 @@ mod tests {
         let hash = format!("{:x}", Sha256::digest(b"x"));
         assert!(verify_sha("x", b"x", &[format!("x|{hash}")]).is_ok());
         assert!(verify_sha("x", b"y", &[format!("x|{hash}")]).is_err());
+        // GitHub issue #211: an uppercase pin still matches.
+        let upper = hash.to_ascii_uppercase();
+        assert!(verify_sha("x", b"x", &[format!("x|{upper}")]).is_ok());
     }
 }

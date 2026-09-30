@@ -404,6 +404,36 @@ fn prints_config_path_without_creating_it() {
     assert!(!dir.path().join("config.toml").exists());
 }
 
+#[cfg(unix)]
+#[test]
+fn config_rejects_unknown_arguments_without_opening_the_editor() {
+    for args in [&["--pth"][..], &["--path", "extra"], &["edit"]] {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        let config = dir.path().join("config");
+        let marker = dir.path().join("editor-ran");
+        fs::create_dir_all(&bin).unwrap();
+        make_executable(
+            &bin.join("fake-editor"),
+            "#!/bin/sh\ntouch \"$MANUL_TEST_MARKER\"\n",
+        );
+
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("EDITOR", bin.join("fake-editor"))
+            .env("MANUL_TEST_MARKER", &marker)
+            .arg("config")
+            .args(args)
+            .output()
+            .unwrap();
+
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("usage: manul config [--path]"));
+        assert!(!marker.exists(), "{args:?} opened the editor");
+        assert!(!config.join("config.toml").exists());
+    }
+}
+
 #[test]
 fn legacy_brew_alias_selects_four_steps_but_not_doctor() {
     let dir = tempfile::tempdir().unwrap();

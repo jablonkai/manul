@@ -435,3 +435,65 @@ fn changed_skill_pin_reinstalls_and_unchanged_pin_is_skipped() {
         "v2"
     );
 }
+
+#[test]
+fn project_subcommands_reject_extra_arguments() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join(".manul.conf"), "").unwrap();
+    let project = project.to_str().unwrap();
+    for args in [
+        &["add", project, "extra"][..],
+        &["init", project, "extra"],
+        &["remove", project, "extra"],
+        &["refresh", project, "extra"],
+        &["list", "extra"],
+        &["prune", "extra"],
+        &[],
+    ] {
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", dir.path())
+            .arg("project")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("usage: manul project"),
+            "{args:?}: {output:?}"
+        );
+    }
+    assert!(!dir.path().join("projects").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn project_list_and_prune_work_from_a_deleted_working_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    let gone = dir.path().join("gone");
+    let missing = dir.path().join("missing-project");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("projects"), format!("{}\n", missing.display())).unwrap();
+    for action in ["list", "prune"] {
+        fs::create_dir_all(&gone).unwrap();
+        // The shell removes its own working directory before exec'ing manul.
+        let output = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg("cd \"$1\" && rmdir \"$1\" && exec \"$2\" project \"$3\"")
+            .arg("sh")
+            .arg(&gone)
+            .arg(env!("CARGO_BIN_EXE_manul"))
+            .arg(action)
+            .env("MANUL_CONFIG_DIR", &config)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{action}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains(&missing.display().to_string()),
+            "{action}: {output:?}"
+        );
+    }
+    assert_eq!(fs::read_to_string(config.join("projects")).unwrap(), "");
+}

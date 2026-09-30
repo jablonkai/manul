@@ -1,11 +1,30 @@
 use sha2::{Digest, Sha256};
 use std::process::{Command, Stdio};
 
+/// Arguments every `curl` download starts with: fail on HTTP errors, stay
+/// quiet, follow redirects, and refuse anything but HTTPS (TLS 1.2+) on the
+/// initial request and on every redirect hop. Every call site uses these so a
+/// new download cannot miss the protocol restrictions.
+pub(crate) const CURL_ARGS: [&str; 6] = [
+    "-fsSL",
+    "--proto",
+    "=https",
+    "--proto-redir",
+    "=https",
+    "--tlsv1.2",
+];
+
+/// [`CURL_ARGS`] joined for a generated shell script. None of them contain
+/// characters the shell would interpret, so they need no quoting.
+pub(crate) fn curl_shell_args() -> String {
+    CURL_ARGS.join(" ")
+}
+
 /// Downloads a small text document (a release manifest or release metadata)
 /// into memory; `what` names it in error messages.
 pub(crate) fn fetch_text(url: &str, what: &str, headers: &[&str]) -> Result<String, String> {
     let mut command = Command::new("curl");
-    command.arg("-fsSL");
+    command.args(CURL_ARGS);
     for header in headers {
         command.args(["-H", header]);
     }
@@ -45,6 +64,18 @@ pub fn verify_sha(label: &str, bytes: &[u8], pins: &[String]) -> Result<(), Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn curl_args_force_https_on_every_hop() {
+        let joined = curl_shell_args();
+        for flag in ["--proto =https", "--proto-redir =https", "--tlsv1.2"] {
+            assert!(joined.contains(flag), "{joined}");
+        }
+        assert!(CURL_ARGS.iter().all(|a| {
+            a.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-=.".contains(c))
+        }));
+    }
 
     #[test]
     fn sha_pins() {

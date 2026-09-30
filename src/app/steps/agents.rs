@@ -6,13 +6,29 @@ use crate::runner::{ResultKind, RunResult, have};
 use crate::{projects, skills};
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Written next to a pinned skill's `SKILL.md` after a successful install;
 /// holds the installed ref so a changed pin triggers a reinstall.
 const PINNED_VERSION_MARKER: &str = ".manul-version";
+
+/// Records `version` in `marker` without ever following a symlink: the
+/// skill directory may come from an untrusted project, so an existing marker
+/// (possibly a link to some other file) is removed and a fresh file created
+/// exclusively in its place.
+fn write_pin_marker(marker: &Path, version: &str) -> io::Result<()> {
+    match fs::remove_file(marker) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(marker)?
+        .write_all(version.as_bytes())
+}
 
 /// The pinned ref recorded for an installed skill, if any.
 fn installed_pin(marker: &Path) -> Option<String> {
@@ -171,12 +187,15 @@ impl App {
             if let Some(v) = version
                 && installed
                 && !self.runner.dry_run
-                && let Err(e) = fs::write(&marker, v)
+                && let Err(e) = write_pin_marker(&marker, v)
             {
-                self.runner.warn(format!(
-                    "could not record pinned version in {}: {e}",
-                    marker.display()
-                ));
+                self.runner.fail(
+                    format!("gh skill install {name} → {}", target.name),
+                    format!(
+                        "could not record pinned version in {}: {e}",
+                        marker.display()
+                    ),
+                );
             }
         }
         // Pinned skills never reach here: they are skipped or reinstalled.
@@ -626,5 +645,35 @@ mod tests {
             fs::metadata(&fresh).unwrap().permissions().mode() & 0o777,
             0o644
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pin_marker_symlink_is_replaced_not_followed() {
+        // GitHub issue #203: an untrusted project may commit the marker as a
+        // symlink to some other file.
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim");
+        let marker = dir.path().join(PINNED_VERSION_MARKER);
+        fs::write(&victim, b"precious").unwrap();
+        std::os::unix::fs::symlink(&victim, &marker).unwrap();
+        write_pin_marker(&marker, "v1").unwrap();
+        assert_eq!(fs::read(&victim).unwrap(), b"precious");
+        assert!(
+            !fs::symlink_metadata(&marker)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(installed_pin(&marker).as_deref(), Some("v1"));
+        write_pin_marker(&marker, "v2").unwrap();
+        assert_eq!(installed_pin(&marker).as_deref(), Some("v2"));
+    }
+
+    #[test]
+    fn pin_marker_write_failure_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("missing-skill").join(PINNED_VERSION_MARKER);
+        assert!(write_pin_marker(&marker, "v1").is_err());
     }
 }

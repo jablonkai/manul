@@ -20,7 +20,11 @@ impl BrewInventory {
     fn load() -> Option<Self> {
         Some(Self {
             taps: brew_list_lines(["tap"])?,
-            formulae: brew_list_lines(["list", "--formula"])?,
+            formulae: with_short_formula_names(brew_list_lines([
+                "list",
+                "--formula",
+                "--full-name",
+            ])?),
             casks: brew_list_lines(["list", "--cask"])?,
         })
     }
@@ -34,6 +38,17 @@ impl BrewInventory {
             _ => self.formulae.contains(package) || self.casks.contains(package),
         }
     }
+}
+
+/// `brew list --formula --full-name` prints tap formulae as `user/tap/foo`,
+/// while configured entries may use either that or the short `foo` (both of
+/// which `brew list --formula <name>` accepts), so keep both spellings.
+fn with_short_formula_names(formulae: HashSet<String>) -> HashSet<String> {
+    let short: Vec<String> = formulae
+        .iter()
+        .filter_map(|name| name.rsplit_once('/').map(|(_, short)| short.to_owned()))
+        .collect();
+    formulae.into_iter().chain(short).collect()
 }
 
 fn brew_list_lines<const N: usize>(args: [&str; N]) -> Option<HashSet<String>> {
@@ -434,7 +449,7 @@ case "$1" in
     ;;
   list)
     if [ "$2" = "--formula" ]; then
-      if [ -z "$3" ]; then
+      if [ -z "$3" ] || [ "$3" = "--full-name" ]; then
         if [ "$FAKE_BREW_FAIL_FORMULA" = "1" ]; then exit 1; fi
         printf '%s\n' $FAKE_BREW_FORMULAE
         exit 0
@@ -469,6 +484,25 @@ esac
         fs::write(&brew_path, FAKE_BREW_SCRIPT).unwrap();
         fs::set_permissions(&brew_path, fs::Permissions::from_mode(0o755)).unwrap();
         brew_path
+    }
+
+    #[test]
+    fn inventory_matches_fully_qualified_and_short_tap_formula_names() {
+        // GitHub issue #210: configured `user/tap/foo` must match the
+        // inventory just like the per-item `brew list --formula` fallback.
+        let inventory = BrewInventory {
+            taps: HashSet::new(),
+            formulae: with_short_formula_names(
+                ["jq".to_owned(), "tw93/tap/mole".to_owned()].into(),
+            ),
+            casks: HashSet::new(),
+        };
+        assert!(inventory.contains("brew", "jq"));
+        assert!(inventory.contains("brew", "tw93/tap/mole"));
+        assert!(inventory.contains("brew", "mole"));
+        assert!(inventory.contains("package", "tw93/tap/mole"));
+        assert!(!inventory.contains("brew", "other/tap/mole"));
+        assert!(!inventory.contains("brew", "tap/mole"));
     }
 
     #[cfg(unix)]

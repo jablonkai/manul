@@ -402,13 +402,17 @@ fn write_brew_config(config: &mut Config) -> Result<(), String> {
         for (key, value) in recovered {
             table.insert(key, value);
         }
-        out.push(String::new());
-        out.push(
-            toml::to_string(&table)
-                .map_err(|e| format!("failed to render recovered settings: {e}"))?
-                .trim_end()
-                .to_owned(),
-        );
+        let rendered = toml::to_string(&table)
+            .map_err(|e| format!("failed to render recovered settings: {e}"))?
+            .trim_end()
+            .to_owned();
+        // Root keys must precede the first table header, or they would
+        // silently land inside whichever table happens to come last.
+        let at = out
+            .iter()
+            .position(|line| table_header(line).is_some())
+            .unwrap_or(0);
+        out.splice(at..at, [rendered, String::new()]);
     }
     out.push(String::new());
     out.push("[brew]".into());
@@ -650,6 +654,31 @@ mod tests {
         assert_eq!(
             fs::metadata(&real).unwrap().permissions().mode() & 0o777,
             0o640
+        );
+    }
+
+    #[test]
+    fn write_brew_config_keeps_recovered_root_settings_before_first_table() {
+        // GitHub issue #199: recovered root keys were appended after the last
+        // kept table, so `source_repo` ended up inside [npm].
+        let (dir, saved) = write_and_reload(
+            "[uv]\ntools = [\"ruff\"]\n\n[brew]\nbrews = [\"jq\"]\nsource_repo = \"me/x\"\n\n[npm]\ntools = [\"typescript\"]\n",
+        );
+        let parsed: toml::Table = toml::from_str(&saved).unwrap();
+        assert_eq!(parsed["source_repo"].as_str(), Some("me/x"), "{saved}");
+        assert!(parsed["uv"].get("source_repo").is_none(), "{saved}");
+        assert!(parsed["npm"].get("source_repo").is_none(), "{saved}");
+        assert_eq!(parsed["uv"]["tools"][0].as_str(), Some("ruff"));
+        assert_eq!(parsed["npm"]["tools"][0].as_str(), Some("typescript"));
+        let mut reloaded = Config {
+            config_dir: dir.path().to_path_buf(),
+            ..Config::default()
+        };
+        reloaded.apply_file(&reloaded.user_config()).unwrap();
+        assert_eq!(reloaded.source_repo, "me/x");
+        assert_eq!(
+            reloaded.brew_brews,
+            vec!["jq".to_string(), "gh".to_string()]
         );
     }
 

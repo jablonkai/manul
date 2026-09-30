@@ -669,3 +669,61 @@ fn missing_home_fails_skill_and_agent_sync_steps() {
     let summary = summary(&output);
     assert!(summary.contains("0 ok · 3 failed · 0 skipped"), "{summary}");
 }
+
+#[cfg(unix)]
+#[test]
+fn agents_dropped_from_config_are_reported_and_pruned_on_request() {
+    // GitHub issue #217.
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let home = dir.path().join("home");
+    for d in [&bin, &config, &home] {
+        fs::create_dir_all(d).unwrap();
+    }
+    // `gh api <endpoint> ...` prints the endpoint as the file content.
+    make_executable(&bin.join("gh"), "#!/bin/sh\nprintf '%s\\n' \"$2\"\n");
+    let run = |agents: &str, args: &[&str]| {
+        fs::write(config.join("config.toml"), format!("agents = [{agents}]\n")).unwrap();
+        manul()
+            .current_dir(dir.path())
+            .env("HOME", &home)
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("PATH", &bin)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let agents = home.join(".claude/agents");
+
+    let output = run("\"keep\", \"drop\", \"edit\"", &["--only", "agents"]);
+    assert!(output.status.success(), "{}", summary(&output));
+    fs::write(agents.join("edit.md"), "local edit\n").unwrap();
+    fs::write(agents.join("mine.md"), "never synced\n").unwrap();
+
+    let output = run("\"keep\"", &["--only", "agents"]);
+    assert!(output.status.success(), "{}", summary(&output));
+    let summary_text = summary(&output);
+    assert!(summary_text.contains("agent drop"), "{summary_text}");
+    assert!(summary_text.contains("agent edit"), "{summary_text}");
+    assert!(!summary_text.contains("agent mine"), "{summary_text}");
+    assert!(
+        summary_text.contains("manul agents prune"),
+        "{summary_text}"
+    );
+
+    let output = run("\"keep\"", &["agents", "prune", "--dry-run"]);
+    assert!(output.status.success(), "{}", summary(&output));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("would remove"));
+    assert!(agents.join("drop.md").is_file());
+
+    let output = run("\"keep\"", &["agents", "prune"]);
+    assert!(output.status.success(), "{}", summary(&output));
+    assert!(!agents.join("drop.md").exists());
+    assert_eq!(
+        fs::read_to_string(agents.join("edit.md")).unwrap(),
+        "local edit\n"
+    );
+    assert!(agents.join("keep.md").is_file());
+    assert!(agents.join("mine.md").is_file());
+}

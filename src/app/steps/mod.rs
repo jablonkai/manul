@@ -1,6 +1,6 @@
 //! The ordered step registry, step selection and per-step implementations.
 
-mod agents;
+pub(crate) mod agents;
 pub(crate) mod brew;
 mod cargo;
 mod chezmoi;

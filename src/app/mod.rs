@@ -1,5 +1,5 @@
 //! Command-line entry point: argument dispatch, the ordered update steps and
-//! the `init`, `config`, `brew` and `project` subcommands.
+//! the `init`, `config`, `brew`, `project` and `agents` subcommands.
 
 mod bootstrap;
 mod cli;
@@ -12,6 +12,7 @@ mod steps;
 mod test_support;
 
 use crate::app::cli::{parse_options, print_auth_reminder, usage};
+use crate::app::commands::agents::agents_command;
 use crate::app::commands::brew::brew_command;
 use crate::app::commands::config::{config_command, warn_on_invalid_user_config};
 use crate::app::commands::project::project_command;
@@ -53,6 +54,10 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
     if let Some(first) = args.first().map(String::as_str) {
         match first {
             "project" => return project_command(&config, &args[1..]),
+            // `agents` alone (or with other step IDs) still selects the step.
+            "agents" if args.get(1).map(String::as_str) == Some("prune") => {
+                return agents_command(&config, &args[1..]);
+            }
             "brew"
                 if matches!(
                     args.get(1).map(String::as_str),

@@ -203,7 +203,8 @@ for the recurring update step.
 
 The `agents` step syncs each configured agent into `~/.claude/agents/<name>.md`
 and the `claude-md` step syncs `~/.claude/CLAUDE.md`, both from the configured
-source repository. Sync is additive: files are added or updated, never deleted.
+source repository. The sync step is additive: files are added or updated, never
+deleted (see `manul agents prune` below).
 
 - Remote content is fetched in full first; if the fetch fails, the local file is
   left untouched.
@@ -221,6 +222,20 @@ source repository. Sync is additive: files are added or updated, never deleted.
   Symlinked destinations are followed and existing permissions are kept.
 - `--dry-run` fetches the content and reports whether each file would be
   created, updated (with its backup path), or is unchanged, without writing.
+- An agent manul synced earlier but that is no longer in `agents` is reported
+  in the summary and left in place. Agent files manul never synced are
+  ignored.
+
+To remove those orphaned agents, run the opt-in prune:
+
+```bash
+manul agents prune --dry-run  # list what would be removed
+manul agents prune
+```
+
+It deletes only agent files manul created that still hold exactly what the
+last sync wrote. Files edited since then, and symlinked agent files, are left
+in place and reported.
 
 ### Cargo-installed tools
 

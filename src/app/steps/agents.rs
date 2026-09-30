@@ -2,7 +2,7 @@ use crate::app::App;
 use crate::app::paths::{resolve_write_target, write_atomic};
 use crate::config::home_dir;
 use crate::projects::Registry;
-use crate::runner::{ResultKind, RunResult, have};
+use crate::runner::{ResultKind, RunResult, Runner, have};
 use crate::{projects, skills};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -29,6 +29,12 @@ fn write_pin_marker(marker: &Path, version: &str) -> io::Result<()> {
         .open(marker)?
         .write_all(version.as_bytes())
 }
+
+/// Where synced agents live, relative to `$HOME`.
+pub(crate) const AGENTS_DIR: &str = ".claude/agents";
+
+/// Directory (inside the manul config dir) holding the hashes of synced files.
+pub(crate) const SYNC_STATE_DIR: &str = "synced";
 
 /// The pinned ref recorded for an installed skill, if any.
 fn installed_pin(marker: &Path) -> Option<String> {
@@ -265,6 +271,7 @@ impl App {
                 return;
             }
         };
+        let agents_dir = home.join(AGENTS_DIR);
         for name in self.config.agents.clone() {
             let api = format!(
                 "repos/{}/contents/{}/{}.agent.md",
@@ -272,9 +279,27 @@ impl App {
             );
             self.fetch_raw(
                 &api,
-                &home.join(".claude/agents").join(format!("{name}.md")),
+                &agents_dir.join(format!("{name}.md")),
                 format!("agent {name}"),
             );
+        }
+        let state_dir = self.config.config_dir.join(SYNC_STATE_DIR);
+        match orphaned_agents(&agents_dir, &self.config.agents, &state_dir) {
+            Ok(orphans) => {
+                for orphan in orphans {
+                    self.runner.skip(
+                        format!("agent {}", orphan.name),
+                        format!(
+                            "no longer configured; {} left in place (run 'manul agents prune')",
+                            orphan.path.display()
+                        ),
+                    );
+                }
+            }
+            Err(e) => self.runner.fail(
+                "custom agents: orphan check",
+                format!("{}: {e}", agents_dir.display()),
+            ),
         }
     }
     pub(crate) fn sync_claude_md(&mut self) {
@@ -323,7 +348,7 @@ impl App {
                 return;
             }
         };
-        let state_dir = self.config.config_dir.join("synced");
+        let state_dir = self.config.config_dir.join(SYNC_STATE_DIR);
         let result = if self.runner.dry_run {
             plan_sync(dest, &content, &state_dir)
                 .map(|plan| (ResultKind::DryRun, plan.dry_run_detail(dest)))
@@ -474,6 +499,132 @@ pub(crate) fn sync_file(dest: &Path, content: &[u8], state_dir: &Path) -> io::Re
     let _ = fs::create_dir_all(state_dir)
         .and_then(|()| fs::write(sync_record(&target, state_dir), sha256_hex(content)));
     Ok(outcome)
+}
+
+/// A synced agent file whose name is no longer configured.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct OrphanedAgent {
+    pub(crate) name: String,
+    pub(crate) path: PathBuf,
+    /// False while the file still holds exactly what manul last synced.
+    pub(crate) edited: bool,
+}
+
+/// `<name>.md` files in `agents_dir` that manul synced (their hash is
+/// recorded in `state_dir`) but whose name is not in `configured`, sorted by
+/// name. Files manul never wrote are not reported.
+pub(crate) fn orphaned_agents(
+    agents_dir: &Path,
+    configured: &[String],
+    state_dir: &Path,
+) -> io::Result<Vec<OrphanedAgent>> {
+    let entries = match fs::read_dir(agents_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        let Some(name) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_suffix(".md"))
+            .filter(|n| !n.is_empty())
+        else {
+            continue;
+        };
+        if configured.iter().any(|c| c == name) {
+            continue;
+        }
+        let Ok(target) = resolve_write_target(&path) else {
+            continue;
+        };
+        if !target.is_file() || !sync_record(&target, state_dir).is_file() {
+            continue;
+        }
+        let existing = fs::read(&target)?;
+        out.push(OrphanedAgent {
+            name: name.to_owned(),
+            edited: !matches_last_sync(&target, &existing, state_dir),
+            path,
+        });
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(out)
+}
+
+/// `manul agents prune`: deletes orphaned agent files manul created that are
+/// unmodified since the last sync. Edited files and symlinks are left in
+/// place and reported, so no local change is ever lost.
+pub(crate) fn prune_agents(
+    runner: &mut Runner,
+    agents_dir: &Path,
+    configured: &[String],
+    state_dir: &Path,
+) {
+    let orphans = match orphaned_agents(agents_dir, configured, state_dir) {
+        Ok(orphans) => orphans,
+        Err(e) => {
+            runner.fail("prune agents", format!("{}: {e}", agents_dir.display()));
+            return;
+        }
+    };
+    if orphans.is_empty() {
+        runner.skip("prune agents", "no orphaned agents");
+        return;
+    }
+    for orphan in orphans {
+        let label = format!("agent {}", orphan.name);
+        let path = &orphan.path;
+        if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+            runner.skip(
+                label,
+                format!("{} is a symlink; left in place", path.display()),
+            );
+            continue;
+        }
+        if orphan.edited {
+            runner.skip(
+                label,
+                format!(
+                    "{} edited since the last sync; left in place",
+                    path.display()
+                ),
+            );
+            continue;
+        }
+        let (kind, detail) = if runner.dry_run {
+            (
+                ResultKind::DryRun,
+                format!("would remove {}", path.display()),
+            )
+        } else {
+            match fs::remove_file(path) {
+                Ok(()) => {
+                    // Best effort: a leftover record only ever matches the
+                    // exact content manul wrote, so it is harmless.
+                    let _ = fs::remove_file(sync_record(path, state_dir));
+                    (ResultKind::Ok, format!("removed {}", path.display()))
+                }
+                Err(e) => {
+                    runner.fail(label, format!("{}: {e}", path.display()));
+                    continue;
+                }
+            }
+        };
+        let mark = if kind == ResultKind::DryRun {
+            "[dry-run]"
+        } else {
+            "✓"
+        };
+        println!("{mark} {label} — {detail}");
+        runner.results.push(RunResult {
+            kind,
+            label,
+            detail,
+        });
+    }
 }
 
 #[cfg(test)]
@@ -679,5 +830,90 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("missing-skill").join(PINNED_VERSION_MARKER);
         assert!(write_pin_marker(&marker, "v1").is_err());
+    }
+
+    /// Syncs one agent file per name into `agents`.
+    fn synced_agents(agents: &Path, state: &Path, names: &[&str]) {
+        for name in names {
+            sync_file(
+                &agents.join(format!("{name}.md")),
+                format!("agent {name}").as_bytes(),
+                state,
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn reports_only_synced_agents_missing_from_config() {
+        let (dir, state) = fixture();
+        let agents = dir.path().join("agents");
+        synced_agents(&agents, &state, &["kept", "dropped", "edited"]);
+        fs::write(agents.join("edited.md"), b"local edit").unwrap();
+        fs::write(agents.join("mine.md"), b"never synced").unwrap();
+        fs::write(agents.join("dropped.md.bak"), b"backup").unwrap();
+        let orphans = orphaned_agents(&agents, &["kept".into()], &state).unwrap();
+        assert_eq!(
+            orphans,
+            vec![
+                OrphanedAgent {
+                    name: "dropped".into(),
+                    path: agents.join("dropped.md"),
+                    edited: false,
+                },
+                OrphanedAgent {
+                    name: "edited".into(),
+                    path: agents.join("edited.md"),
+                    edited: true,
+                },
+            ]
+        );
+        assert!(
+            orphaned_agents(&dir.path().join("none"), &[], &state)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn prune_removes_only_unmodified_orphans_and_respects_dry_run() {
+        let (dir, state) = fixture();
+        let agents = dir.path().join("agents");
+        synced_agents(&agents, &state, &["kept", "dropped", "edited"]);
+        fs::write(agents.join("edited.md"), b"local edit").unwrap();
+        fs::write(agents.join("mine.md"), b"never synced").unwrap();
+        let configured = ["kept".to_owned()];
+
+        let mut runner = Runner::new(true);
+        prune_agents(&mut runner, &agents, &configured, &state);
+        assert!(!runner.failed);
+        assert!(agents.join("dropped.md").is_file());
+        assert_eq!(
+            runner.results.iter().map(|r| r.kind).collect::<Vec<_>>(),
+            [ResultKind::DryRun, ResultKind::Skipped]
+        );
+
+        let mut runner = Runner::new(false);
+        prune_agents(&mut runner, &agents, &configured, &state);
+        assert!(!runner.failed);
+        assert!(!agents.join("dropped.md").exists());
+        assert!(!sync_record(&agents.join("dropped.md"), &state).exists());
+        assert_eq!(fs::read(agents.join("edited.md")).unwrap(), b"local edit");
+        assert!(agents.join("kept.md").is_file());
+        assert!(agents.join("mine.md").is_file());
+        assert!(
+            runner.results[1]
+                .detail
+                .contains("edited since the last sync")
+        );
+
+        let mut runner = Runner::new(false);
+        prune_agents(
+            &mut runner,
+            &agents,
+            &["kept".into(), "edited".into()],
+            &state,
+        );
+        assert_eq!(runner.results[0].detail, "no orphaned agents");
     }
 }

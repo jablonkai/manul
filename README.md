@@ -398,8 +398,25 @@ manul project prune
 manul project hooks [--dry-run] [--all | PATH]
 ```
 
-A normal run inside a project automatically registers its root unless
-`--dry-run` is active.
+The project registry is the trust boundary: only registered projects get
+their `.manul.conf` skills installed and take part in project steps such as
+`mise-projects`, `project hooks --all` and the project `.xcode-version`.
+Registering a project therefore always needs your consent. When a normal run
+starts inside an unregistered project, the root-level `auto_register` setting
+decides what happens:
+
+```toml
+auto_register = "ask"  # default; or "always" / "never"
+```
+
+- `ask` (default): on a terminal, manul shows the project root and the skill
+  groups and extra skills its `.manul.conf` names, then asks before
+  registering. Without a terminal (CI, pipes) it never registers and prints a
+  hint to run `manul project add` instead.
+- `always`: registers the project without asking.
+- `never`: never registers automatically; use `manul project add`.
+
+`--dry-run` never prompts or registers; it only reports what would happen.
 
 Project discovery only searches inside `$HOME`: a `.manul.conf` above your
 home directory, or reached from a working directory outside it (for example in

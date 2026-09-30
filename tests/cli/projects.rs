@@ -470,6 +470,86 @@ fn auto_register_failure_is_recorded_and_selected_steps_still_run() {
     assert!(stdout.contains("rustup update"), "stdout: {stdout}");
 }
 
+/// Runs a non-dry-run `manul --only rust` (without rustup) with stdin not a
+/// terminal, from `cwd`, with `home` as `$HOME` and `config_toml` as the user
+/// config. Returns stdout and the registry contents (empty when absent).
+#[cfg(unix)]
+fn run_auto_register(
+    dir: &std::path::Path,
+    home: &std::path::Path,
+    cwd: &std::path::Path,
+    config_toml: &str,
+) -> (String, String) {
+    let bin = dir.join("bin");
+    let config = dir.join("config");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("config.toml"), config_toml).unwrap();
+    let output = manul()
+        .current_dir(cwd)
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("HOME", home)
+        .env("PATH", &bin)
+        .args(["--only", "rust"])
+        .output()
+        .unwrap();
+    (
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        fs::read_to_string(config.join("projects")).unwrap_or_default(),
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn auto_register_asks_by_default_and_never_registers_without_a_terminal() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join(".manul.conf"), "SKILL_GROUPS=(base)\n").unwrap();
+
+    let (stdout, registry) = run_auto_register(dir.path(), dir.path(), &project, "");
+    assert!(registry.is_empty(), "registry: {registry}");
+    assert!(
+        stdout.contains("not registering project") && stdout.contains("manul project add"),
+        "stdout: {stdout}"
+    );
+    assert!(!stdout.contains("Register this project?"), "{stdout}");
+}
+
+#[cfg(unix)]
+#[test]
+fn auto_register_always_registers_and_never_stays_silent() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join(".manul.conf"), "SKILL_GROUPS=(base)\n").unwrap();
+
+    let (stdout, registry) = run_auto_register(
+        dir.path(),
+        dir.path(),
+        &project,
+        "auto_register = \"never\"\n",
+    );
+    assert!(registry.is_empty(), "registry: {registry}");
+    assert!(!stdout.contains("regist"), "stdout: {stdout}");
+
+    let (stdout, registry) = run_auto_register(
+        dir.path(),
+        dir.path(),
+        &project,
+        "auto_register = \"always\"\n",
+    );
+    let root = project.canonicalize().unwrap();
+    assert_eq!(registry, format!("{}\n", root.display()));
+    assert!(
+        stdout.contains(&format!(
+            "registered project for skill updates: {}",
+            root.display()
+        )),
+        "stdout: {stdout}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn changed_skill_pin_reinstalls_and_unchanged_pin_is_skipped() {

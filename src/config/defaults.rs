@@ -1,4 +1,4 @@
-use crate::config::{Config, FlutterUpgradeMode, StepConfig, home_dir};
+use crate::config::{AutoRegister, Config, FlutterUpgradeMode, StepConfig, home_dir};
 use std::collections::BTreeMap;
 use std::env;
 use std::path::PathBuf;
@@ -144,6 +144,7 @@ impl Default for Config {
             chezmoi_apply_on_init: true,
             chezmoi_run_scripts: false,
             cleanup_docker: false,
+            auto_register: AutoRegister::Ask,
             config_dir: env::var_os("MANUL_CONFIG_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| home_dir().unwrap_or_default().join(".config/manul")),

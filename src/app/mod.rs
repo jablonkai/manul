@@ -21,10 +21,12 @@ use crate::app::steps::self_update::{
 use crate::app::steps::{
     configured_step_disabled, ordered_steps, resume_index, should_run, validate_step_config,
 };
-use crate::config::Config;
-use crate::projects::Registry;
+use crate::config::{AutoRegister, Config};
+use crate::projects::{ProjectConfig, Registry};
 use crate::runner::Runner;
 use crate::{VERSION, projects};
+use std::io::{self, BufRead, IsTerminal, Write};
+use std::path::Path;
 use std::{env, fs};
 
 pub fn run(args: Vec<String>) -> Result<i32, String> {
@@ -134,19 +136,126 @@ struct App {
 }
 
 impl App {
+    /// Offers to register the unregistered `.manul.conf` project containing
+    /// the current directory, as configured by `auto_register`. Registration
+    /// is a trust decision (the project's skills are then installed on every
+    /// run), so `ask` never registers without an interactive confirmation.
     fn auto_register(&mut self) -> Result<(), String> {
+        let mode = self.config.auto_register;
+        if mode == AutoRegister::Never {
+            return Ok(());
+        }
         let cwd = env::current_dir().map_err(|e| e.to_string())?;
-        if let Some(root) = projects::find_root(&cwd) {
-            let registry = Registry::new(&self.config);
-            if !registry.contains(&root)? {
-                if self.runner.dry_run {
-                    println!("[dry-run] would register project: {}", root.display());
-                } else {
-                    registry.add(&root)?;
-                    println!("registered project for skill updates: {}", root.display());
-                }
+        let Some(root) = projects::find_root(&cwd) else {
+            return Ok(());
+        };
+        let registry = Registry::new(&self.config);
+        if registry.contains(&root)? {
+            return Ok(());
+        }
+        if self.runner.dry_run {
+            let action = match mode {
+                AutoRegister::Always => "register",
+                _ => "ask whether to register",
+            };
+            println!("[dry-run] would {action} project: {}", root.display());
+            return Ok(());
+        }
+        if mode == AutoRegister::Ask {
+            let project = projects::load(&root)?;
+            let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
+            let confirmed = interactive
+                && confirm_registration(
+                    &root,
+                    &project,
+                    &mut io::stdin().lock(),
+                    &mut io::stdout(),
+                )
+                .map_err(|e| e.to_string())?;
+            if !confirmed {
+                println!(
+                    "not registering project {} without confirmation; run 'manul project add' there to register it",
+                    root.display()
+                );
+                return Ok(());
             }
         }
+        registry.add(&root)?;
+        println!("registered project for skill updates: {}", root.display());
         Ok(())
+    }
+}
+
+/// Shows `root` with the skill groups and extra skills its `.manul.conf`
+/// names, then asks on `output` for a yes/no answer read from `input`.
+/// Anything but `y`/`yes` (including end of input) declines.
+fn confirm_registration(
+    root: &Path,
+    project: &ProjectConfig,
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+) -> io::Result<bool> {
+    let list = |values: &[String]| {
+        if values.is_empty() {
+            "(none)".to_owned()
+        } else {
+            values.join(", ")
+        }
+    };
+    writeln!(output, "found unregistered project: {}", root.display())?;
+    writeln!(output, "  skill groups: {}", list(&project.groups))?;
+    writeln!(output, "  extra skills: {}", list(&project.skills))?;
+    writeln!(
+        output,
+        "Registering it installs these skills on every run and includes it in project steps."
+    )?;
+    write!(output, "Register this project? [y/N] ")?;
+    output.flush()?;
+    let mut answer = String::new();
+    input.read_line(&mut answer)?;
+    Ok(matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ask(answer: &str) -> (bool, String) {
+        let project = ProjectConfig {
+            groups: vec!["flutter".into(), "firebase".into()],
+            skills: vec!["gh:owner/repo|skills/x".into()],
+            ..ProjectConfig::default()
+        };
+        let mut out = Vec::new();
+        let confirmed = confirm_registration(
+            Path::new("/home/me/project"),
+            &project,
+            &mut answer.as_bytes(),
+            &mut out,
+        )
+        .unwrap();
+        (confirmed, String::from_utf8(out).unwrap())
+    }
+
+    #[test]
+    fn confirm_registration_shows_root_groups_and_skills() {
+        let (_, out) = ask("n\n");
+        assert!(out.contains("found unregistered project: /home/me/project"));
+        assert!(out.contains("skill groups: flutter, firebase"));
+        assert!(out.contains("extra skills: gh:owner/repo|skills/x"));
+        assert!(out.ends_with("Register this project? [y/N] "));
+    }
+
+    #[test]
+    fn confirm_registration_requires_explicit_yes() {
+        for yes in ["y\n", "Y\n", "yes\n", " YES \n"] {
+            assert!(ask(yes).0, "{yes:?}");
+        }
+        for no in ["", "\n", "n\n", "no\n", "yep\n", "sure\n"] {
+            assert!(!ask(no).0, "{no:?}");
+        }
     }
 }

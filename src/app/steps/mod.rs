@@ -235,6 +235,14 @@ pub(crate) fn resume_index(steps: &[&Step], resuming: bool) -> usize {
         .map_or(0, |index| index + 1)
 }
 
+/// Whether an installed tool must be reinstalled to honour its configured
+/// pin: only when a pin is configured (`pin` is `Some`), the installed spec
+/// could be read (`installed` is `Some`) and the two differ. Unpinned tools
+/// and unreadable installed metadata never trigger a reinstall.
+pub(crate) fn reinstall_needed<T: PartialEq>(pin: Option<T>, installed: Option<T>) -> bool {
+    matches!((pin, installed), (Some(pin), Some(installed)) if pin != installed)
+}
+
 impl App {
     pub(crate) fn run_step(&mut self, id: &str) {
         match id {
@@ -397,6 +405,15 @@ mod tests {
         assert_eq!(runner.results[0].kind, ResultKind::Skipped);
         assert_eq!(runner.results[0].detail, "android not installed");
         assert!(!runner.failed);
+    }
+
+    #[test]
+    fn reinstall_needed_only_for_a_known_mismatching_pin() {
+        assert!(reinstall_needed(Some("1.1.0"), Some("1.0.0")));
+        assert!(!reinstall_needed(Some("1.0.0"), Some("1.0.0")));
+        assert!(!reinstall_needed(None, Some("1.0.0")));
+        assert!(!reinstall_needed(Some("1.0.0"), None));
+        assert!(!reinstall_needed::<&str>(None, None));
     }
 
     #[test]

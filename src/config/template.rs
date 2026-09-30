@@ -57,7 +57,9 @@ pub const USER_CONFIG_TEMPLATE: &str = r#"# manul user config (TOML)
 # Python CLI tools managed by the `uv-tools` step. Missing tools are installed
 # with `uv tool install <spec>`; installed ones are upgraded one by one with
 # `uv tool upgrade <name>`, which keeps the version constraints recorded at
-# install time. Other uv tools and pipx-managed tools are left alone.
+# install time; a tool whose configured constraint changed is reinstalled with
+# `uv tool install --force <spec>`. Other uv tools and pipx-managed tools are
+# left alone.
 #[uv]
 #tools = ["ruff", "pre-commit", "mkdocs>=1.6,<2"]
 

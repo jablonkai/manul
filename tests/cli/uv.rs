@@ -1,7 +1,7 @@
 use super::*;
 
 /// Runs the `uv-tools` step against a fake `uv` that logs its argv and lists
-/// `installed` as uv tools. `FAKE_UV_FAIL` makes `uv tool install <that
+/// `installed` as uv tools (`name` or `name [required: <specifiers>]`). `FAKE_UV_FAIL` makes `uv tool install <that
 /// spec>` fail. `setup` may add further files (e.g. pipx executables) to the
 /// fake `bin`.
 #[cfg(unix)]
@@ -20,7 +20,10 @@ fn run_uv_tools_step(
     fs::create_dir_all(&config).unwrap();
     let listing: String = installed
         .iter()
-        .map(|name| format!("{name} v1.0.0\\n- {name}\\n"))
+        .map(|entry| {
+            let (name, note) = entry.split_once(' ').unwrap_or((entry, ""));
+            format!("{name} v1.0.0 {note}\\n- {name}\\n")
+        })
         .collect();
     make_executable(
         &bin.join("uv"),
@@ -72,7 +75,7 @@ fn uv_tools_installs_missing_and_upgrades_installed_tools_by_name() {
     let (output, log) = run_uv_tools_step(
         "[uv]\ntools = [\"Pre_Commit>=3\", \"ruff\", \"mkdocs[i18n]>=1.6,<2\"]\n",
         &[],
-        &["pre-commit", "unrelated"],
+        &["pre-commit [required: >=3]", "unrelated"],
         None,
         |_, _| {},
     );
@@ -83,7 +86,7 @@ fn uv_tools_installs_missing_and_upgrades_installed_tools_by_name() {
     );
     assert_eq!(
         log,
-        "tool list\n\
+        "tool list --show-version-specifiers\n\
          tool upgrade Pre_Commit\n\
          tool install ruff\n\
          tool install mkdocs[i18n]>=1.6,<2\n"
@@ -94,6 +97,67 @@ fn uv_tools_installs_missing_and_upgrades_installed_tools_by_name() {
     assert!(stdout.contains("uv tool upgrade Pre_Commit"), "{stdout}");
     assert!(stdout.contains("uv tool install ruff"));
     assert!(stdout.contains("uv tool install mkdocs (mkdocs[i18n]>=1.6,<2)"));
+}
+
+#[cfg(unix)]
+#[test]
+fn uv_tools_reinstalls_tools_whose_configured_pin_changed() {
+    let (output, log) = run_uv_tools_step(
+        "[uv]\ntools = [\"ruff==0.6.0\", \"black==24.8.0\", \"mkdocs[i18n]>=1.6,<2\", \"httpie\", \"pre-commit>=3\"]\n",
+        &[],
+        &[
+            "ruff [required: ==0.5.0]",
+            "black [required: ==24.8.0]",
+            "mkdocs [required: <2, >=1.6]",
+            "httpie [required: <4]",
+            "pre-commit",
+        ],
+        None,
+        |_, _| {},
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(
+        log,
+        "tool list --show-version-specifiers\n\
+         tool install --force ruff==0.6.0\n\
+         tool upgrade black\n\
+         tool upgrade mkdocs\n\
+         tool upgrade httpie\n\
+         tool install --force pre-commit>=3\n"
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("uv tool install --force ruff (ruff==0.6.0)"),
+        "{stdout}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn uv_tools_keeps_upgrading_when_uv_cannot_report_specifiers() {
+    let (output, log) = run_uv_tools_step(
+        "[uv]\ntools = [\"ruff==0.6.0\"]\n",
+        &[],
+        &[],
+        None,
+        |_, bin| {
+            make_executable(
+                &bin.join("uv"),
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n\
+                 if [ \"$3\" = --show-version-specifiers ]; then exit 2; fi\n\
+                 if [ \"$2\" = list ]; then printf 'ruff v0.5.0\\n- ruff\\n'; fi\n",
+            );
+        },
+    );
+    assert!(output.status.success());
+    assert_eq!(
+        log,
+        "tool list --show-version-specifiers\ntool list\ntool upgrade ruff\n"
+    );
 }
 
 #[cfg(unix)]
@@ -116,7 +180,7 @@ fn uv_tools_dry_run_only_queries_the_tool_list() {
         |_, _| {},
     );
     assert!(output.status.success());
-    assert_eq!(log, "tool list\n");
+    assert_eq!(log, "tool list --show-version-specifiers\n");
     let stdout = String::from_utf8_lossy(&output.stdout);
     for cmd in ["$ uv tool upgrade ruff", "$ uv tool install black==24.8.0"] {
         assert!(stdout.contains(cmd), "missing {cmd}:\n{stdout}");
@@ -139,7 +203,10 @@ fn uv_tools_does_not_install_over_pipx_managed_tools() {
         },
     );
     assert!(output.status.success());
-    assert_eq!(log, "tool list\ntool install black\n");
+    assert_eq!(
+        log,
+        "tool list --show-version-specifiers\ntool install black\n"
+    );
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         stdout.contains("'ruff' is already provided by pipx"),
@@ -158,7 +225,10 @@ fn uv_tools_failure_does_not_stop_other_tools() {
         |_, _| {},
     );
     assert_eq!(output.status.code(), Some(1));
-    assert_eq!(log, "tool list\ntool install ruff\ntool install black\n");
+    assert_eq!(
+        log,
+        "tool list --show-version-specifiers\ntool install ruff\ntool install black\n"
+    );
 }
 
 #[cfg(unix)]

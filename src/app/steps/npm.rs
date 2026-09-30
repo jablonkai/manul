@@ -1,22 +1,14 @@
 use crate::app::App;
-use crate::app::paths::find_in_path;
+use crate::app::paths::{find_in_path, resolves_into};
 use crate::config::npm_package_name;
-use crate::runner::have;
+use crate::runner::{have, query};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::{env, fs};
 
 /// Runs the read-only `npm root --global` query (also during dry-run) and
 /// returns the global `node_modules` directory.
 fn npm_global_root() -> Result<PathBuf, String> {
-    let output = Command::new("npm")
-        .args(["root", "--global"])
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        return Err(format!("exited with {}", output.status));
-    }
-    let root = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    let root = query("npm", &["root", "--global"])?.trim().to_owned();
     if root.is_empty() || !Path::new(&root).is_absolute() {
         return Err(format!("unexpected global root '{root}'"));
     }
@@ -59,20 +51,15 @@ fn npm_executables(name: &str, package_dir: &Path) -> Vec<String> {
 /// into npm's global `node_modules` (`npm_root`, canonicalized), otherwise
 /// a short owner description such as `Homebrew`.
 fn npm_foreign_owner(path: &Path, npm_root: &Path) -> Option<String> {
-    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    if resolved.starts_with(npm_root) {
+    if resolves_into(path, &[npm_root.to_path_buf()], &[]) {
         return None;
     }
-    let brew_prefixes = env::var_os("HOMEBREW_PREFIX")
+    let brew_prefixes: Vec<PathBuf> = env::var_os("HOMEBREW_PREFIX")
         .map(PathBuf::from)
         .into_iter()
-        .chain(["/opt/homebrew", "/home/linuxbrew/.linuxbrew"].map(PathBuf::from));
-    let homebrew = resolved
-        .components()
-        .any(|c| c.as_os_str() == "Cellar" || c.as_os_str() == "Caskroom")
-        || brew_prefixes
-            .into_iter()
-            .any(|prefix| resolved.starts_with(prefix));
+        .chain(["/opt/homebrew", "/home/linuxbrew/.linuxbrew"].map(PathBuf::from))
+        .collect();
+    let homebrew = resolves_into(path, &brew_prefixes, &[&["Cellar"], &["Caskroom"]]);
     Some(if homebrew {
         "Homebrew".to_owned()
     } else {

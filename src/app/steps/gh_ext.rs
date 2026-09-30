@@ -1,6 +1,5 @@
 use crate::app::App;
-use crate::runner::have;
-use std::process::Command;
+use crate::runner::{have, query};
 
 const LIST_LABEL: &str = "gh extension list";
 const UPGRADE_LABEL: &str = "gh extension upgrade --all";
@@ -48,16 +47,10 @@ fn parse_gh_extension_list(text: &str) -> Vec<GhExtension> {
 
 /// Runs the read-only `gh extension list` query and parses its output.
 fn gh_extension_list() -> Result<Vec<GhExtension>, String> {
-    let output = Command::new("gh")
-        .args(["extension", "list"])
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        return Err(format!("exited with {}", output.status));
-    }
-    Ok(parse_gh_extension_list(&String::from_utf8_lossy(
-        &output.stdout,
-    )))
+    Ok(parse_gh_extension_list(&query(
+        "gh",
+        &["extension", "list"],
+    )?))
 }
 
 impl App {

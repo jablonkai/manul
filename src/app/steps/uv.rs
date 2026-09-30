@@ -1,23 +1,15 @@
 use crate::app::App;
-use crate::app::paths::find_in_path;
+use crate::app::paths::{find_in_path, resolves_into};
 use crate::config::{normalize_python_name, uv_tool_name};
-use crate::runner::have;
+use crate::runner::{have, query};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::{env, fs};
 
 /// Runs the read-only `uv tool list` query (also during dry-run) and returns
 /// the normalized names of the installed uv tools.
 fn uv_tool_list() -> Result<HashSet<String>, String> {
-    let output = Command::new("uv")
-        .args(["tool", "list"])
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        return Err(format!("exited with {}", output.status));
-    }
-    Ok(parse_uv_tool_list(&String::from_utf8_lossy(&output.stdout)))
+    Ok(parse_uv_tool_list(&query("uv", &["tool", "list"])?))
 }
 
 /// Parses `uv tool list` output into normalized tool names. Tool lines look
@@ -40,15 +32,13 @@ fn parse_uv_tool_list(text: &str) -> HashSet<String> {
 /// Whether the executable at `path` resolves into a pipx virtual environment
 /// (`.../pipx/venvs/...`, or below `$PIPX_HOME`).
 fn pipx_owned(path: &Path) -> bool {
-    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let components: Vec<_> = resolved.components().map(|c| c.as_os_str()).collect();
-    components
-        .windows(2)
-        .any(|pair| pair[0] == "pipx" && pair[1] == "venvs")
-        || env::var_os("PIPX_HOME")
-            .map(PathBuf::from)
-            .filter(|home| home.is_absolute())
-            .is_some_and(|home| resolved.starts_with(fs::canonicalize(&home).unwrap_or(home)))
+    let pipx_home: Vec<PathBuf> = env::var_os("PIPX_HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+        .map(|home| fs::canonicalize(&home).unwrap_or(home))
+        .into_iter()
+        .collect();
+    resolves_into(path, &pipx_home, &[&["pipx", "venvs"]])
 }
 
 impl App {

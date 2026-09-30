@@ -1,9 +1,8 @@
 use crate::app::App;
 use crate::app::steps::validate_step_config;
 use crate::config::{Config, home_dir, validate_chezmoi_repo};
-use crate::runner::have;
+use crate::runner::{have, query};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::{env, fs};
 
 /// `chezmoi init` arguments. `--` ends option parsing before the
@@ -36,15 +35,7 @@ fn chezmoi_update_args(run_scripts: bool) -> Vec<String> {
 /// `$XDG_DATA_HOME/chezmoi` (`~/.local/share/chezmoi`).
 fn chezmoi_source_dir() -> Result<PathBuf, String> {
     if have("chezmoi") {
-        let output = Command::new("chezmoi")
-            .arg("source-path")
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            return Err(format!("exited with {}", output.status));
-        }
-        let path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        let path = query("chezmoi", &["source-path"])?.trim().to_owned();
         if path.is_empty() || !Path::new(&path).is_absolute() {
             return Err(format!("unexpected source path '{path}'"));
         }

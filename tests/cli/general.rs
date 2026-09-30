@@ -467,6 +467,7 @@ fn dry_run_does_not_auto_register_project() {
     let output = manul()
         .current_dir(&project)
         .env("MANUL_CONFIG_DIR", &config)
+        .env("HOME", dir.path())
         .env("PATH", "")
         .args(["--dry-run", "--only", "rust"])
         .output()

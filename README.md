@@ -401,6 +401,10 @@ manul project hooks [--dry-run] [--all | PATH]
 A normal run inside a project automatically registers its root unless
 `--dry-run` is active.
 
+Project discovery only searches inside `$HOME`: a `.manul.conf` above your
+home directory, or reached from a working directory outside it (for example in
+a shared `/tmp`), is never picked up.
+
 ### Pre-commit hooks
 
 `manul project hooks` runs `pre-commit install --install-hooks` inside a
@@ -494,10 +498,11 @@ leading `-` are configuration errors; runtimes must be exactly one allowed
 platform, one space, and such a version. Duplicate runtimes and unknown
 `[xcode]` keys are rejected.
 
-When manul runs inside a registered project (a directory tree with
-`.manul.conf`) whose root contains `.xcode-version`, that version overrides
-`[xcode].version`. The file is read as untrusted data, never sourced or
-executed: it must be a regular file of at most 64 bytes with exactly one line
+When manul runs inside a registered project (a directory tree under `$HOME`
+with `.manul.conf`, listed by `manul project list`) whose root contains
+`.xcode-version`, that version overrides `[xcode].version`; an unregistered
+project's `.xcode-version` is ignored. The file is read as untrusted data,
+never sourced or executed: it must be a regular file of at most 64 bytes with exactly one line
 that passes the same version validation, otherwise the step fails without
 running xcodes. `select` and `runtimes` always come from the user config.
 

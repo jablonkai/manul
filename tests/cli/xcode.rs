@@ -20,6 +20,27 @@ fn run_xcode(
     envs: &[(&str, &str)],
     project_xcode_version: Option<&str>,
 ) -> (std::process::Output, String) {
+    run_xcode_in_project(
+        config_toml,
+        args,
+        with_xcodes,
+        envs,
+        project_xcode_version,
+        true,
+    )
+}
+
+/// Like [`run_xcode`], but `registered` controls whether the project is in
+/// the registry.
+#[cfg(unix)]
+fn run_xcode_in_project(
+    config_toml: &str,
+    args: &[&str],
+    with_xcodes: bool,
+    envs: &[(&str, &str)],
+    project_xcode_version: Option<&str>,
+    registered: bool,
+) -> (std::process::Output, String) {
     let dir = tempfile::tempdir().unwrap();
     // `init` prepends ~/.local/bin ahead of Homebrew paths, so the fakes win
     // over a real xcodes on CI runners.
@@ -33,6 +54,13 @@ fn run_xcode(
     fs::write(project.join(".manul.conf"), "").unwrap();
     if let Some(version) = project_xcode_version {
         fs::write(project.join(".xcode-version"), version).unwrap();
+    }
+    if registered {
+        fs::write(
+            config.join("projects"),
+            format!("{}\n", project.canonicalize().unwrap().display()),
+        )
+        .unwrap();
     }
     let template = dir.path().join("xcodes.template");
     fs::write(&template, FAKE_XCODES).unwrap();
@@ -242,6 +270,27 @@ fn project_xcode_version_overrides_global_version() {
     );
     assert!(output.status.success());
     assert_eq!(log, "xcodes installed\nxcodes install 16.4\n");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn unregistered_project_xcode_version_is_ignored() {
+    // GitHub issue #201: only a registered project may choose the Xcode
+    // version. `--dry-run` keeps the run from registering the project.
+    let (output, log) = run_xcode_in_project(
+        "[xcode]\nversion = \"26.0\"\n",
+        &["--dry-run", "xcode"],
+        true,
+        &[],
+        Some("16.4\n"),
+        false,
+    );
+    assert!(output.status.success());
+    assert_eq!(log, "xcodes installed\n");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("$ xcodes install 26.0"), "{stdout}");
+    assert!(!stdout.contains("16.4"), "{stdout}");
+    assert!(!stdout.contains(".xcode-version"), "{stdout}");
 }
 
 #[cfg(target_os = "macos")]

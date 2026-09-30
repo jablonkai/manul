@@ -407,6 +407,36 @@ fn project_hooks_reports_pre_commit_failure() {
 
 #[cfg(unix)]
 #[test]
+fn project_discovery_never_leaves_home() {
+    // GitHub issue #201: a .manul.conf in a shared directory outside $HOME
+    // (e.g. another user's /tmp/.manul.conf) must never be discovered.
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let home = dir.path().join("home");
+    let shared = dir.path().join("shared");
+    let cwd = shared.join("x");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&cwd).unwrap();
+    fs::write(shared.join(".manul.conf"), "SKILL_GROUPS=(base)\n").unwrap();
+
+    let output = manul()
+        .current_dir(&cwd)
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("HOME", &home)
+        .env("PATH", &bin)
+        .args(["--only", "rust"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!config.join("projects").exists(), "stdout: {stdout}");
+    assert!(!stdout.contains("regist"), "stdout: {stdout}");
+}
+
+#[cfg(unix)]
+#[test]
 fn auto_register_failure_is_recorded_and_selected_steps_still_run() {
     // GitHub issue #183: an unreadable projects registry used to abort the
     // whole run with exit 2 before any step ran.
@@ -423,6 +453,7 @@ fn auto_register_failure_is_recorded_and_selected_steps_still_run() {
     let output = manul()
         .current_dir(&project)
         .env("MANUL_CONFIG_DIR", &config)
+        .env("HOME", dir.path())
         .env("PATH", &bin)
         .args(["--only", "rust", "--dry-run"])
         .output()

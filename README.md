@@ -373,7 +373,8 @@ Android skills are global-only — `android:` entries inside a
 project config are ignored with a warning. An unknown skill group (globally in
 `enabled_groups` or in a project's `SKILL_GROUPS`) prints a warning and is
 recorded as a failure for that group only; skills from every known group and
-extra skill still install.
+extra skill still install. The pin marker is always written as a fresh file,
+never through a symlink, and a failure to write it is recorded as a failure.
 
 ```bash
 SKILL_GROUPS=(flutter firebase)

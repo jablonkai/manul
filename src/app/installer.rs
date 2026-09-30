@@ -1,5 +1,5 @@
 use crate::app::App;
-use crate::app::download::{fetch_text, is_sha256_hex, verify_sha};
+use crate::app::download::{CURL_ARGS, curl_shell_args, fetch_text, is_sha256_hex, verify_sha};
 use crate::app::steps::flutter::{FlutterRelease, flutter_platform, select_flutter_release};
 use std::ffi::OsString;
 use std::path::Path;
@@ -40,7 +40,10 @@ impl App {
         if !self.runner.command(
             format!("download {label} installer"),
             "curl",
-            ["-fsSL", url, "-o", path.to_str().unwrap_or_default()],
+            CURL_ARGS
+                .iter()
+                .copied()
+                .chain([url, "-o", path.to_str().unwrap_or_default()]),
         ) || self.runner.dry_run
         {
             return;
@@ -120,7 +123,7 @@ impl App {
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 test -n "$MANUL_URL" -a -n "$MANUL_EXPECTED"
-curl -fsSL "$MANUL_URL" -o "$tmp/{archive_name}"
+curl {curl_args} "$MANUL_URL" -o "$tmp/{archive_name}"
 actual=$({checksum_tool} "$tmp/{archive_name}" | cut -d' ' -f1)
 test "$actual" = "$MANUL_EXPECTED"
 test -z "$MANUL_PIN" || test "$actual" = "$MANUL_PIN"
@@ -128,6 +131,7 @@ mkdir -p "$MANUL_PARENT"
 {extract_cmd}
 "#,
             archive_name = archive_name,
+            curl_args = curl_shell_args(),
             checksum_tool = platform.checksum_tool,
             extract_cmd = extract_cmd,
         );
@@ -773,6 +777,70 @@ echo "${MANUL_TEST_ACTUAL_SHA:-0000000000000000000000000000000000000000000000000
             assert!(log.contains("_3.1.0.zip"), "{log}");
             assert!(!log.contains("_3.2.0.zip"), "{log}");
             assert!(flutter_root.join("flutter/bin/flutter").is_file());
+        }
+
+        fn install_flutter_at(dir: &Path, flutter_dir: PathBuf) -> (App, String) {
+            let bin = dir.join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            make_fake_executable(&bin.join("curl"), FAKE_CURL);
+            make_fake_executable(&bin.join("shasum"), FAKE_SHASUM);
+            make_fake_executable(&bin.join("unzip"), FAKE_UNZIP);
+            let log = dir.join("curl.log");
+            let sha = "e".repeat(64);
+            let (mut config, _) = flutter_config(dir);
+            config.flutter_dir = flutter_dir;
+            let mut app = new_app(config);
+            with_installer_env(
+                &bin,
+                &[
+                    ("MANUL_TEST_EXPECTED_SHA", &sha),
+                    ("MANUL_TEST_ACTUAL_SHA", &sha),
+                    ("MANUL_TEST_CURL_LOG", log.to_str().unwrap()),
+                ],
+                || app.install_flutter_for("macos"),
+            );
+            (app, curl_log(&log))
+        }
+
+        #[test]
+        fn every_download_forces_https_on_redirects() {
+            let dir = tempfile::tempdir().unwrap();
+            let target = dir.path().join("sdk/flutter");
+            let (app, log) = install_flutter_at(dir.path(), target);
+            assert!(!app.runner.failed, "{:?}", app.runner.results);
+
+            let bin = dir.path().join("bin");
+            let mut app = new_app(Config::default());
+            with_installer_env(
+                &bin,
+                &[
+                    ("MANUL_TEST_CURL_MODE", "ok"),
+                    ("MANUL_TEST_CURL_BODY", "#!/bin/sh\n"),
+                    (
+                        "MANUL_TEST_CURL_LOG",
+                        dir.path().join("curl2.log").to_str().unwrap(),
+                    ),
+                ],
+                || {
+                    app.install_script_args(
+                        "testpin",
+                        "Test Tool",
+                        "https://example.invalid/install.sh",
+                        &[],
+                    );
+                },
+            );
+            assert!(!app.runner.failed, "{:?}", app.runner.results);
+            let log = format!("{log}{}", curl_log(&dir.path().join("curl2.log")));
+            let lines: Vec<_> = log.lines().collect();
+            // Manifest (fetch_text), archive (Flutter script), installer.
+            assert!(lines.len() >= 3, "{log}");
+            for line in lines {
+                assert!(
+                    line.starts_with("-fsSL --proto =https --proto-redir =https --tlsv1.2 "),
+                    "{line}"
+                );
+            }
         }
     }
 }

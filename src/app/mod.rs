@@ -4,7 +4,7 @@
 mod bootstrap;
 mod cli;
 mod commands;
-mod download;
+pub(crate) mod download;
 mod installer;
 mod paths;
 mod steps;

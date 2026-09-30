@@ -1,3 +1,4 @@
+use crate::app::download::is_sha256_hex;
 use crate::config::legacy::parse_recovering;
 use crate::config::validate::{
     valid_agent_name, valid_android_sdk_package, valid_init_brew_entry, valid_repo_content_path,
@@ -19,18 +20,21 @@ const PIN_SHA256_LABELS: &[&str] = &[
 
 fn pin_sha256_entries(value: toml::Value, source: &str, key: &str) -> Result<Vec<String>, String> {
     let entries = strings(value, source, key)?;
+    let mut pins = Vec::with_capacity(entries.len());
     for entry in &entries {
         match entry.split_once('|') {
-            Some((label, _)) if PIN_SHA256_LABELS.contains(&label) => {}
+            Some((label, hash)) if PIN_SHA256_LABELS.contains(&label) && is_sha256_hex(hash) => {
+                pins.push(format!("{label}|{}", hash.to_ascii_lowercase()));
+            }
             _ => {
                 return Err(format!(
-                    "manul: {source}: '{key}' entry '{entry}' must be 'label|sha256' with label one of: {}",
+                    "manul: {source}: '{key}' entry '{entry}' must be 'label|sha256' with a 64-character hex SHA-256 and label one of: {}",
                     PIN_SHA256_LABELS.join(", ")
                 ));
             }
         }
     }
-    Ok(entries)
+    Ok(pins)
 }
 
 pub(crate) fn strings(value: toml::Value, source: &str, key: &str) -> Result<Vec<String>, String> {
@@ -462,12 +466,34 @@ mod tests {
     #[test]
     fn accepts_known_pin_sha256_labels() {
         let mut c = Config::default();
+        let h = "a".repeat(64);
         c.apply_str(
-            "pin_sha256 = [\"android|abc\", \"gen-ai|abc\", \"sdkman|abc\", \"rustup|abc\", \"flutter|abc\"]",
+            &format!(
+                "pin_sha256 = [\"android|{h}\", \"gen-ai|{h}\", \"sdkman|{h}\", \"rustup|{h}\", \"flutter|{h}\"]"
+            ),
             "x",
         )
         .unwrap();
         assert_eq!(c.pin_sha256.len(), 5);
+    }
+
+    #[test]
+    fn pin_sha256_requires_hex_and_is_lowercased() {
+        // GitHub issue #211.
+        let mut c = Config::default();
+        let upper = "AB".repeat(32);
+        c.apply_str(&format!("pin_sha256 = [\"rustup|{upper}\"]"), "x")
+            .unwrap();
+        assert_eq!(c.pin_sha256, vec![format!("rustup|{}", "ab".repeat(32))]);
+        for bad in [
+            "abc".to_string(),
+            "g".repeat(64),
+            "a".repeat(63),
+            String::new(),
+        ] {
+            let toml = format!("pin_sha256 = [\"sdkman|{bad}\"]");
+            assert!(Config::default().apply_str(&toml, "x").is_err(), "{toml}");
+        }
     }
 
     #[test]

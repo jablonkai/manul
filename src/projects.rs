@@ -159,28 +159,30 @@ fn parse_literals(rhs: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// Guards an exclusive, advisory lock over the registry file, held for the
-/// duration of a read-modify-write cycle. The lock is a sentinel file created
-/// with `create_new` (atomic on both POSIX and Windows), so a concurrent
-/// `manul` process attempting the same cycle blocks until this guard drops.
+/// Guards an exclusive OS advisory lock (`File::lock`) on the registry's
+/// lock file, held for the duration of a read-modify-write cycle. A
+/// concurrent `manul` process attempting the same cycle blocks until this
+/// guard drops. The kernel releases the lock when its holder exits, even on a
+/// crash or SIGKILL, so a leftover lock file never blocks later runs. The file
+/// itself is kept: unlinking it would let two processes lock different inodes.
 struct LockGuard {
-    path: PathBuf,
-}
-impl Drop for LockGuard {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
+    _file: fs::File,
 }
 fn acquire_lock(path: &Path) -> Result<LockGuard, String> {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    acquire_lock_within(path, Duration::from_secs(10))
+}
+fn acquire_lock_within(path: &Path, timeout: Duration) -> Result<LockGuard, String> {
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let deadline = Instant::now() + timeout;
     loop {
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-        {
-            Ok(_) => return Ok(LockGuard { path: path.into() }),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+        match file.try_lock() {
+            Ok(()) => return Ok(LockGuard { _file: file }),
+            Err(fs::TryLockError::WouldBlock) => {
                 if Instant::now() >= deadline {
                     return Err(format!(
                         "timed out waiting for registry lock: {}",
@@ -189,7 +191,7 @@ fn acquire_lock(path: &Path) -> Result<LockGuard, String> {
                 }
                 thread::sleep(Duration::from_millis(20));
             }
-            Err(e) => return Err(format!("{}: {e}", path.display())),
+            Err(fs::TryLockError::Error(e)) => return Err(format!("{}: {e}", path.display())),
         }
     }
 }
@@ -555,13 +557,20 @@ mod tests {
         fs::create_dir(&project).unwrap();
         registry.add(&project).unwrap();
 
-        let dir_entries: Vec<_> = fs::read_dir(&config.config_dir)
+        let mut dir_entries: Vec<_> = fs::read_dir(&config.config_dir)
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
-        // No leftover temp file and no lock file after the operation
-        // completes; only the final registry file remains.
-        assert_eq!(dir_entries, vec![std::ffi::OsString::from("projects")]);
+        dir_entries.sort();
+        // No leftover temp file after the operation completes; only the
+        // final registry file and the (unlocked) lock file remain.
+        assert_eq!(
+            dir_entries,
+            vec![
+                std::ffi::OsString::from("projects"),
+                std::ffi::OsString::from("projects.lock"),
+            ]
+        );
         assert_eq!(
             fs::read_to_string(config.registry_file()).unwrap(),
             format!("{}\n", project.display())
@@ -579,5 +588,35 @@ mod tests {
         fs::write(config.registry_file(), [0xff, 0xfe, 0xfd]).unwrap();
         let registry = Registry::new(&config);
         assert!(registry.entries().is_err());
+    }
+    #[test]
+    fn leftover_lock_file_without_holder_does_not_block() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = Config {
+            config_dir: temp.path().join("config"),
+            ..Config::default()
+        };
+        fs::create_dir_all(&config.config_dir).unwrap();
+        let registry = Registry::new(&config);
+        // A lock file left behind by a crashed process, with no holder.
+        fs::write(registry.lock_path(), "stale").unwrap();
+        let project = temp.path().join("project");
+        fs::create_dir(&project).unwrap();
+        let start = Instant::now();
+        registry.add(&project).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert_eq!(registry.entries().unwrap(), vec![project]);
+    }
+    #[test]
+    fn held_lock_times_out_and_is_released_on_drop() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("projects.lock");
+        let held = acquire_lock(&path).unwrap();
+        let err = acquire_lock_within(&path, Duration::from_millis(100))
+            .err()
+            .unwrap();
+        assert!(err.contains("timed out waiting for registry lock"), "{err}");
+        drop(held);
+        assert!(acquire_lock_within(&path, Duration::from_millis(100)).is_ok());
     }
 }

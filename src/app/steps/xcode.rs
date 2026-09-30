@@ -1,10 +1,9 @@
 use crate::app::App;
 use crate::config::{parse_xcode_version_file, xcode_version_key};
 use crate::projects;
-use crate::runner::have;
+use crate::runner::{have, query};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::{env, fs};
 
 /// One Xcode listed by `xcodes installed`.
@@ -16,17 +15,7 @@ struct InstalledXcode {
 
 /// Runs the local, read-only `xcodes installed` query.
 fn xcodes_installed() -> Result<Vec<InstalledXcode>, String> {
-    let output = Command::new("xcodes")
-        .arg("installed")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        return Err(format!("exited with {}", output.status));
-    }
-    Ok(parse_xcodes_installed(&String::from_utf8_lossy(
-        &output.stdout,
-    )))
+    Ok(parse_xcodes_installed(&query("xcodes", &["installed"])?))
 }
 
 /// Parses `xcodes installed` lines such as
@@ -50,17 +39,7 @@ fn parse_xcodes_installed(text: &str) -> Vec<InstalledXcode> {
 /// Runs `xcodes runtimes` and returns the runtime names it marks as
 /// installed or bundled with the selected Xcode.
 fn xcodes_installed_runtimes() -> Result<HashSet<String>, String> {
-    let output = Command::new("xcodes")
-        .arg("runtimes")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        return Err(format!("exited with {}", output.status));
-    }
-    Ok(parse_xcodes_runtimes(&String::from_utf8_lossy(
-        &output.stdout,
-    )))
+    Ok(parse_xcodes_runtimes(&query("xcodes", &["runtimes"])?))
 }
 
 /// Parses `xcodes runtimes` lines such as `iOS 26.0 (Installed)` or

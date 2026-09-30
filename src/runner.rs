@@ -356,6 +356,21 @@ fn result_style(kind: ResultKind) -> (&'static str, &'static str) {
     }
 }
 
+/// Runs a read-only listing such as `uv tool list` (also during dry-run,
+/// with stdin closed) and returns its stdout, or `exited with <status>` when
+/// it fails.
+pub fn query(program: &str, args: &[&str]) -> Result<String, String> {
+    let output = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(format!("exited with {}", output.status));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
 pub fn have(program: &str) -> bool {
     let Some(path) = std::env::var_os("PATH") else {
         return false;

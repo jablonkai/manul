@@ -21,6 +21,21 @@ fn is_executable_file(path: &Path) -> bool {
     path.is_file()
 }
 
+/// Whether `path`, with symlinks resolved (as written when that fails), lies
+/// below one of `prefixes` or contains one of the consecutive component
+/// sequences in `markers` (e.g. `["pipx", "venvs"]`).
+pub(crate) fn resolves_into(path: &Path, prefixes: &[PathBuf], markers: &[&[&str]]) -> bool {
+    let resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let components: Vec<_> = resolved.components().map(|c| c.as_os_str()).collect();
+    prefixes.iter().any(|prefix| resolved.starts_with(prefix))
+        || markers.iter().any(|marker| {
+            !marker.is_empty()
+                && components
+                    .windows(marker.len())
+                    .any(|window| window.iter().zip(marker.iter()).all(|(c, m)| c == m))
+        })
+}
+
 /// The file a write to `dest` should replace: a symlinked `dest` resolves to
 /// its target so the link itself is preserved.
 pub(crate) fn resolve_write_target(dest: &Path) -> io::Result<PathBuf> {

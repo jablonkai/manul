@@ -1,21 +1,14 @@
 use crate::app::App;
-use crate::runner::have;
+use crate::runner::{have, query};
 use std::collections::HashSet;
-use std::process::Command;
 
 /// Runs the read-only `cargo install --list` query (also during dry-run) and
 /// returns the installed crate names.
 fn cargo_install_list() -> Result<HashSet<String>, String> {
-    let output = Command::new("cargo")
-        .args(["install", "--list"])
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        return Err(format!("exited with {}", output.status));
-    }
-    Ok(parse_cargo_install_list(&String::from_utf8_lossy(
-        &output.stdout,
-    )))
+    Ok(parse_cargo_install_list(&query(
+        "cargo",
+        &["install", "--list"],
+    )?))
 }
 
 /// Parses `cargo install --list` output into installed crate names. Crate

@@ -82,6 +82,17 @@ steps = [
 # All install via `gh skill install` (installed skills update via `gh skill update`).
 #extra_skills = ["gh:owner/repo|skills/my-skill", "gh:owner/repo|skills/pinned@v1.2.0", "android:some-skill"]
 
+# What a normal run does when the current directory is inside a project with
+# .manul.conf that is not yet registered. Registering a project lets it
+# install the skills its .manul.conf names (and opt-in project steps run in
+# it), so it is a trust decision:
+#   "ask"    (default) show the root and the skills/groups it names, then
+#            prompt on a terminal; without a terminal, only print a hint to
+#            run `manul project add`. --dry-run never prompts.
+#   "always" register silently.
+#   "never"  never register; use `manul project add`.
+#auto_register = "ask"
+
 # ---------------------------------------------------------------------------
 # Sync sources (agents + global CLAUDE.md steps)
 # ---------------------------------------------------------------------------

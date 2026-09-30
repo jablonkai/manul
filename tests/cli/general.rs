@@ -459,22 +459,40 @@ fn legacy_brew_alias_selects_four_steps_but_not_doctor() {
 
 #[test]
 fn dry_run_does_not_auto_register_project() {
-    let dir = tempfile::tempdir().unwrap();
-    let project = dir.path().join("project");
-    std::fs::create_dir(&project).unwrap();
-    std::fs::write(project.join(".manul.conf"), "SKILL_GROUPS=()\n").unwrap();
-    let config = dir.path().join("config");
-    let output = manul()
-        .current_dir(&project)
-        .env("MANUL_CONFIG_DIR", &config)
-        .env("HOME", dir.path())
-        .env("PATH", "")
-        .args(["--dry-run", "--only", "rust"])
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    assert!(!config.join("projects").exists());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("would register project"));
+    for (setting, expected) in [
+        (
+            "",
+            Some("[dry-run] would ask whether to register project: "),
+        ),
+        (
+            "auto_register = \"always\"\n",
+            Some("[dry-run] would register project: "),
+        ),
+        ("auto_register = \"never\"\n", None),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(project.join(".manul.conf"), "SKILL_GROUPS=()\n").unwrap();
+        let config = dir.path().join("config");
+        std::fs::create_dir(&config).unwrap();
+        std::fs::write(config.join("config.toml"), setting).unwrap();
+        let output = manul()
+            .current_dir(&project)
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("HOME", dir.path())
+            .env("PATH", "")
+            .args(["--dry-run", "--only", "rust"])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{setting}: {stdout}");
+        assert!(!config.join("projects").exists(), "{setting}");
+        match expected {
+            Some(message) => assert!(stdout.contains(message), "{setting}: {stdout}"),
+            None => assert!(!stdout.contains("register"), "{setting}: {stdout}"),
+        }
+    }
 }
 
 #[test]

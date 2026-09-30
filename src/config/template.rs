@@ -10,6 +10,11 @@ pub const USER_CONFIG_TEMPLATE: &str = r#"# manul user config (TOML)
 #enabled_groups = ["base", "kmp", "android", "flutter"]
 #extra_skills = ["gh:owner/repo|skills/my-skill", "gh:owner/repo|skills/pinned@v1.2.0"]
 #pin_sha256 = ["sdkman|<sha256>"]
+# What a normal run does inside an unregistered project with .manul.conf:
+# "ask" (default) prompts on a terminal and otherwise only prints a hint,
+# "always" registers it without asking, "never" leaves it to
+# `manul project add`.
+#auto_register = "ask"
 # "safe" (default) runs `flutter upgrade`; "force" adds --force and discards
 # local Flutter SDK changes.
 #flutter_upgrade_mode = "safe"
@@ -114,6 +119,11 @@ mod tests {
     #[test]
     fn user_template_documents_flutter_channel() {
         assert!(USER_CONFIG_TEMPLATE.contains("#flutter_channel = \"\""));
+    }
+
+    #[test]
+    fn user_template_documents_auto_register() {
+        assert!(USER_CONFIG_TEMPLATE.contains("#auto_register = \"ask\""));
     }
 
     #[test]

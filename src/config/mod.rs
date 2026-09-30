@@ -101,7 +101,37 @@ pub struct Config {
     /// `docker system prune -f` (removes stopped containers, unused networks
     /// and dangling images). Off by default.
     pub cleanup_docker: bool,
+    /// `auto_register`: whether a normal run registers the unregistered
+    /// `.manul.conf` project containing the current directory.
+    pub auto_register: AutoRegister,
     pub config_dir: PathBuf,
+}
+
+/// Whether a normal run registers an unregistered `.manul.conf` project found
+/// from the current directory. `Ask` (the default) prompts on a terminal and
+/// never registers without confirmation; `Always` registers silently;
+/// `Never` leaves registration to `manul project add`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum AutoRegister {
+    #[default]
+    Ask,
+    Always,
+    Never,
+}
+
+impl AutoRegister {
+    /// Parses an `auto_register` value strictly: only `"ask"`, `"always"`
+    /// and `"never"` are accepted.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "ask" => Ok(Self::Ask),
+            "always" => Ok(Self::Always),
+            "never" => Ok(Self::Never),
+            other => Err(format!(
+                "invalid auto_register '{other}' (expected \"ask\", \"always\" or \"never\")"
+            )),
+        }
+    }
 }
 
 /// How the `flutter` step upgrades the SDK. `Safe` (the default) keeps local

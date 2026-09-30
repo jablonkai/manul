@@ -4,7 +4,7 @@ use crate::config::validate::{
     valid_agent_name, valid_android_sdk_package, valid_init_brew_entry, valid_repo_content_path,
     valid_rtk_agent, validate_flutter_channel, validate_flutter_version,
 };
-use crate::config::{Config, FlutterUpgradeMode, StepConfig, expand_home, home_dir};
+use crate::config::{AutoRegister, Config, FlutterUpgradeMode, StepConfig, expand_home, home_dir};
 use crate::skills::valid_repo;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -185,6 +185,7 @@ pub(crate) fn is_root_key(key: &str) -> bool {
             | "claude_md_path"
             | "manul_repo"
             | "manul_install_path"
+            | "auto_register"
     )
 }
 
@@ -279,6 +280,10 @@ impl Config {
                         FlutterUpgradeMode::parse(&string(value, source, &key)?)
                             .map_err(|e| format!("manul: {source}: {e}"))?
                 }
+                "auto_register" => {
+                    self.auto_register = AutoRegister::parse(&string(value, source, &key)?)
+                        .map_err(|e| format!("manul: {source}: {e}"))?
+                }
                 "flutter_channel" => {
                     let channel = string(value, source, &key)?;
                     validate_flutter_channel(&channel)
@@ -360,6 +365,24 @@ mod tests {
                 .apply_str(&format!("flutter_upgrade_mode = {bad}"), "x")
                 .unwrap_err();
             assert!(err.contains("flutter_upgrade_mode"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn auto_register_defaults_to_ask_and_parses_strictly() {
+        let mut c = Config::default();
+        assert_eq!(c.auto_register, AutoRegister::Ask);
+        c.apply_str("auto_register = \"always\"", "x").unwrap();
+        assert_eq!(c.auto_register, AutoRegister::Always);
+        c.apply_str("auto_register = \"never\"", "x").unwrap();
+        assert_eq!(c.auto_register, AutoRegister::Never);
+        c.apply_str("auto_register = \"ask\"", "x").unwrap();
+        assert_eq!(c.auto_register, AutoRegister::Ask);
+        for bad in ["\"Ask\"", "\"\"", "\"yes\"", "true", "[\"ask\"]"] {
+            let err = Config::default()
+                .apply_str(&format!("auto_register = {bad}"), "x")
+                .unwrap_err();
+            assert!(err.contains("auto_register"), "{bad}: {err}");
         }
     }
 

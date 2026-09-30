@@ -6,7 +6,19 @@ use std::{env, fs};
 pub(crate) fn find_in_path(program: &str) -> Option<PathBuf> {
     env::split_paths(&env::var_os("PATH")?)
         .map(|dir| dir.join(program))
-        .find(|path| path.is_file())
+        .find(|path| is_executable_file(path))
+}
+
+/// Whether `path` is a regular file (following symlinks) with an execute bit.
+#[cfg(unix)]
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable_file(path: &Path) -> bool {
+    path.is_file()
 }
 
 /// The file a write to `dest` should replace: a symlinked `dest` resolves to
@@ -119,6 +131,20 @@ mod tests {
         fs::write(&path, b"# \xff\nexport PATH=x\n").unwrap();
         append_line_once(&path, "export PATH=x").unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"# \xff\nexport PATH=x\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn executable_check_requires_an_exec_bit() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tool");
+        fs::write(&path, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!is_executable_file(&path));
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(is_executable_file(&path));
+        assert!(!is_executable_file(dir.path()));
     }
 
     #[test]

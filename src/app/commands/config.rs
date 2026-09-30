@@ -19,11 +19,16 @@ pub(crate) fn warn_on_invalid_user_config() {
 /// (via `resolve_config_dir`) instead of going through `Config::load`'s
 /// strict validation, and `manul config` only warns — never fails — when an
 /// existing file has invalid TOML or an unknown key, so a broken config
-/// remains editable.
+/// remains editable. Any other argument is a usage error.
 pub(crate) fn config_command(args: &[String]) -> Result<i32, String> {
+    let print_path = match args {
+        [] => false,
+        [flag] if flag == "--path" => true,
+        _ => return Err("usage: manul config [--path]".to_owned()),
+    };
     let config_dir = Config::resolve_config_dir()?;
     let path = config_dir.join("config.toml");
-    if args == ["--path"] {
+    if print_path {
         println!("{}", path.display());
         return Ok(0);
     }

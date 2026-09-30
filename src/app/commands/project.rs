@@ -7,16 +7,28 @@ use std::path::PathBuf;
 use std::{env, fs};
 
 pub(crate) fn project_command(config: &Config, args: &[String]) -> Result<i32, String> {
-    let action = args.first().map(String::as_str).unwrap_or("");
-    if action == "hooks" {
+    if args.first().map(String::as_str) == Some("hooks") {
         return project_hooks_command(config, &args[1..]);
     }
-    let supplied = args
-        .get(1)
-        .map(PathBuf::from)
-        .unwrap_or(env::current_dir().map_err(|e| e.to_string())?);
+    let usage = || {
+        format!(
+            "usage: manul project add|remove|list|prune|init|refresh [PATH]\n       {PROJECT_HOOKS_USAGE}"
+        )
+    };
+    let (action, path) = match args {
+        [action] => (action.as_str(), None),
+        [action, path] => (action.as_str(), Some(path)),
+        _ => return Err(usage()),
+    };
+    // Resolved lazily so `list` and `prune` never depend on the working
+    // directory, which may have been deleted.
+    let supplied = || match path {
+        Some(path) => Ok(PathBuf::from(path)),
+        None => env::current_dir().map_err(|e| e.to_string()),
+    };
     let registry = Registry::new(config);
     match action {
+        "list" | "prune" if path.is_some() => return Err(usage()),
         "list" => {
             for path in registry.entries()? {
                 println!(
@@ -41,6 +53,7 @@ pub(crate) fn project_command(config: &Config, args: &[String]) -> Result<i32, S
             }
         }
         "add" | "init" => {
+            let supplied = supplied()?;
             let root = supplied
                 .canonicalize()
                 .map_err(|_| format!("error: no such directory: {}", supplied.display()))?;
@@ -56,6 +69,7 @@ pub(crate) fn project_command(config: &Config, args: &[String]) -> Result<i32, S
             println!("registered: {}", root.display());
         }
         "remove" => {
+            let supplied = supplied()?;
             let root = if supplied.exists() {
                 supplied.canonicalize().map_err(|e| e.to_string())?
             } else if supplied.is_absolute() {
@@ -72,6 +86,7 @@ pub(crate) fn project_command(config: &Config, args: &[String]) -> Result<i32, S
             }
         }
         "refresh" => {
+            let supplied = supplied()?;
             let start = supplied
                 .canonicalize()
                 .map_err(|_| format!("error: no such directory: {}", supplied.display()))?;
@@ -90,11 +105,7 @@ pub(crate) fn project_command(config: &Config, args: &[String]) -> Result<i32, S
             app.runner.summary();
             return Ok(i32::from(app.runner.failed));
         }
-        _ => {
-            return Err(format!(
-                "usage: manul project add|remove|list|prune|init|refresh [PATH]\n       {PROJECT_HOOKS_USAGE}"
-            ));
-        }
+        _ => return Err(usage()),
     }
     Ok(0)
 }

@@ -70,6 +70,10 @@ impl App {
                 format!("unknown skill group: {group}"),
             );
         }
+        for conflict in &resolved.conflicts {
+            self.runner
+                .fail(format!("{step}: skill entries"), conflict.clone());
+        }
         for warning in &resolved.warnings {
             eprintln!("warning: {warning}");
         }
@@ -95,7 +99,7 @@ impl App {
                 return;
             }
             for name in &resolved.android {
-                self.gh_skill(cwd, "android/skills", name, None, &targets);
+                self.gh_skill(cwd, skills::ANDROID_REPO, name, None, &targets);
             }
             return;
         }

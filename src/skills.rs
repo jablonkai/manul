@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, PartialEq)]
@@ -16,8 +16,19 @@ pub struct ResolvedSkills {
     /// Selected groups missing from the group table. They are skipped so the
     /// remaining groups still resolve; callers record one failure per entry.
     pub unknown_groups: Vec<String>,
+    /// Entries that install into the same skill directory (same basename) as
+    /// an earlier entry but with a different repository, path or pin. The
+    /// earlier entry wins; callers record one failure per conflict.
+    pub conflicts: Vec<String>,
 }
 
+/// Repository `android:` entries are installed from.
+pub const ANDROID_REPO: &str = "android/skills";
+
+/// Resolves the selected groups plus extras into installable skills.
+/// Entries are deduplicated by their target directory, the skill basename:
+/// the same skill repeated is installed once, while the same basename with a
+/// different repository, path or pin is reported in `conflicts`.
 pub fn resolve(
     groups: &BTreeMap<String, Vec<String>>,
     selected: &[String],
@@ -34,6 +45,24 @@ pub fn resolve(
     }
     entries.extend_from_slice(extras);
     let mut seen = HashSet::new();
+    // Skill directory name → (canonical `repo|path@pin`, original entry).
+    let mut by_name: HashMap<String, (String, String)> = HashMap::new();
+    let mut claim =
+        |out: &mut ResolvedSkills, name: &str, canonical: String, entry: &str| match by_name
+            .get(name)
+        {
+            Some((existing, _)) if *existing == canonical => false,
+            Some((_, first)) => {
+                out.conflicts.push(format!(
+                    "conflicting skill entries for '{name}': {first} and {entry}; keeping {first}"
+                ));
+                false
+            }
+            None => {
+                by_name.insert(name.to_owned(), (canonical, entry.to_owned()));
+                true
+            }
+        };
     for entry in entries {
         if !seen.insert(entry.clone()) {
             continue;
@@ -51,7 +80,7 @@ pub fn resolve(
             if !valid_repo(repo) || !valid_skill_path(path) || !version.is_none_or(valid_version) {
                 out.warnings
                     .push(format!("skipping malformed gh: skill entry: {entry}"));
-            } else {
+            } else if claim(&mut out, skill_name(path), format!("{repo}|{rest}"), &entry) {
                 out.github.push(GithubSkill {
                     repo: repo.into(),
                     path: path.into(),
@@ -62,7 +91,7 @@ pub fn resolve(
             if !valid_android_name(name) {
                 out.warnings
                     .push(format!("skipping malformed android: skill entry: {entry}"));
-            } else {
+            } else if claim(&mut out, name, format!("{ANDROID_REPO}|{name}"), &entry) {
                 out.android.push(name.into());
             }
         } else {
@@ -270,7 +299,7 @@ mod tests {
             &[],
             &[
                 "gh:owner/repo|skills/ok".into(),
-                "gh:owner/repo|skills/ok@v1.0".into(),
+                "gh:owner/repo|skills/pinned@v1.0".into(),
                 "gh:-x/repo|--dir".into(),
                 "gh:owner/repo|skills/bad@-x".into(),
                 "gh:owner/repo|skills/bad@v 1".into(),
@@ -323,6 +352,68 @@ mod tests {
         );
         assert_eq!(r.android, vec!["good-name"]);
         assert_eq!(r.warnings.len(), 3);
+    }
+    #[test]
+    fn deduplicates_by_target_directory_and_reports_conflicts() {
+        // GitHub issue #206: entries are installed per basename, so two
+        // entries sharing one must not reinstall over each other.
+        let groups = BTreeMap::from([
+            ("x".into(), vec!["gh:o/r|skills/a@v1".into()]),
+            ("y".into(), vec!["gh:o/r|skills/a@v2".into()]),
+        ]);
+        let r = resolve(
+            &groups,
+            &["x".into(), "y".into()],
+            &[
+                "gh:o/r|skills/a".into(),
+                "gh:x/y|tools/a@v1".into(),
+                "gh:o/r|skills/b".into(),
+                "gh:o/r|skills/b".into(),
+                "android:b".into(),
+                "android:c".into(),
+                "android:c".into(),
+            ],
+        );
+        assert_eq!(
+            r.github,
+            vec![
+                GithubSkill {
+                    repo: "o/r".into(),
+                    path: "skills/a".into(),
+                    version: Some("v1".into())
+                },
+                GithubSkill {
+                    repo: "o/r".into(),
+                    path: "skills/b".into(),
+                    version: None
+                },
+            ]
+        );
+        assert_eq!(r.android, vec!["c"]);
+        assert!(r.warnings.is_empty());
+        assert_eq!(
+            r.conflicts,
+            vec![
+                "conflicting skill entries for 'a': gh:o/r|skills/a@v1 and gh:o/r|skills/a@v2; keeping gh:o/r|skills/a@v1",
+                "conflicting skill entries for 'a': gh:o/r|skills/a@v1 and gh:o/r|skills/a; keeping gh:o/r|skills/a@v1",
+                "conflicting skill entries for 'a': gh:o/r|skills/a@v1 and gh:x/y|tools/a@v1; keeping gh:o/r|skills/a@v1",
+                "conflicting skill entries for 'b': gh:o/r|skills/b and android:b; keeping gh:o/r|skills/b",
+            ]
+        );
+    }
+    #[test]
+    fn identical_skills_from_several_groups_are_not_conflicts() {
+        let groups = BTreeMap::from([
+            ("x".into(), vec!["gh:o/r|skills/a@v1".into()]),
+            ("y".into(), vec!["gh:o/r|skills/a@v1".into()]),
+        ]);
+        let r = resolve(
+            &groups,
+            &["x".into(), "y".into()],
+            &["gh:o/r|skills/a@v1".into()],
+        );
+        assert_eq!(r.github.len(), 1);
+        assert!(r.conflicts.is_empty());
     }
     #[test]
     fn extracts_skill_name_from_path() {

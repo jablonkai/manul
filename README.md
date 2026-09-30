@@ -373,8 +373,12 @@ Android skills are global-only — `android:` entries inside a
 project config are ignored with a warning. An unknown skill group (globally in
 `enabled_groups` or in a project's `SKILL_GROUPS`) prints a warning and is
 recorded as a failure for that group only; skills from every known group and
-extra skill still install. The pin marker is always written as a fresh file,
-never through a symlink, and a failure to write it is recorded as a failure.
+extra skill still install. Skills install into a directory named after the
+last path segment, so entries are deduplicated by that name: repeating the
+same entry installs it once, while the same name with a different repository,
+path or pin is recorded as a failure naming both entries, and only the first
+is installed. The pin marker is always written as a fresh file, never through
+a symlink, and a failure to write it is recorded as a failure.
 
 ```bash
 SKILL_GROUPS=(flutter firebase)

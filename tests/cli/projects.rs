@@ -608,3 +608,64 @@ fn changed_skill_pin_reinstalls_and_unchanged_pin_is_skipped() {
         "v2"
     );
 }
+
+fn summary(output: &std::process::Output) -> String {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    stdout
+        .split("\nSummary\n")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no summary in: {stdout}"))
+        .to_owned()
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_project_registry_fails_the_projects_step() {
+    // GitHub issue #214: a broken registry used to be recorded as a skip, so
+    // the run exited 0.
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(&bin.join("gh"), "#!/bin/sh\nexit 0\n");
+    fs::write(config.join("projects"), [0xff, 0xfe, 0xfd]).unwrap();
+
+    let output = manul()
+        .current_dir(dir.path())
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("PATH", &bin)
+        .args(["--only", "projects"])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    let summary = summary(&output);
+    assert!(summary.contains("project skills"), "{summary}");
+    assert!(summary.contains("0 ok · 1 failed · 0 skipped"), "{summary}");
+}
+
+#[cfg(unix)]
+#[test]
+fn missing_home_fails_skill_and_agent_sync_steps() {
+    // GitHub issue #214: a missing HOME is an error, not a skip.
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(&bin.join("gh"), "#!/bin/sh\nexit 0\n");
+
+    let output = manul()
+        .current_dir(dir.path())
+        .env_remove("HOME")
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("PATH", &bin)
+        .args(["--only", "skills,agents,claude-md"])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    let summary = summary(&output);
+    assert!(summary.contains("0 ok · 3 failed · 0 skipped"), "{summary}");
+}

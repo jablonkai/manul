@@ -297,7 +297,7 @@ impl Config {
                     self.claude_md_path =
                         checked_string(value, source, &key, valid_repo_content_path)?
                 }
-                "manul_repo" => self.manul_repo = string(value, source, &key)?,
+                "manul_repo" => self.manul_repo = checked_string(value, source, &key, valid_repo)?,
                 "manul_install_path" => {
                     self.manul_install_path = expand_home(string(value, source, &key)?)
                 }
@@ -502,6 +502,8 @@ mod tests {
         for toml in [
             "agents = [\"../../.config/foo\"]",
             "source_repo = \"-x/repo\"",
+            "manul_repo = \"a/b/../../x\"",
+            "manul_repo = \"a/b?x=1\"",
             "agents_path = \"../secrets\"",
             "claude_md_path = \"CLAUDE.md?ref=evil\"",
             "init_brew_formulas = [\"gh|--force\"]",
@@ -527,6 +529,7 @@ mod tests {
         );
         assert!(d.rtk_agents.iter().all(|e| valid_rtk_agent(e)));
         assert!(valid_repo(&d.source_repo));
+        assert!(valid_repo(&d.manul_repo));
         assert!(valid_repo_content_path(&d.agents_path));
         assert!(valid_repo_content_path(&d.claude_md_path));
     }

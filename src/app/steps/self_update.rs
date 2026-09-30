@@ -1,6 +1,7 @@
 use crate::app::App;
 use crate::app::download::fetch_text;
 use crate::runner::have;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::{env, fs};
@@ -288,6 +289,22 @@ fn restore_backup(install: &Path) -> Result<(), String> {
         .map_err(|e| e.error.to_string())
 }
 
+/// `cargo install` arguments building `tag` of `url` into `root`. The root is
+/// passed as an `OsStr`, so a non-UTF-8 temp directory cannot panic.
+fn cargo_install_args<'a>(url: &'a str, tag: &'a str, root: &'a Path) -> [&'a OsStr; 9] {
+    [
+        OsStr::new("install"),
+        OsStr::new("--git"),
+        OsStr::new(url),
+        OsStr::new("--tag"),
+        OsStr::new(tag),
+        OsStr::new("--root"),
+        root.as_os_str(),
+        OsStr::new("--locked"),
+        OsStr::new("--force"),
+    ]
+}
+
 impl App {
     pub(crate) fn self_update(&mut self) {
         let current = env::current_exe().unwrap_or_default();
@@ -356,17 +373,7 @@ impl App {
         if self.runner.command(
             format!("build manul {tag}"),
             "cargo",
-            [
-                "install",
-                "--git",
-                &url,
-                "--tag",
-                &tag,
-                "--root",
-                temp.path().to_str().unwrap(),
-                "--locked",
-                "--force",
-            ],
+            cargo_install_args(&url, &tag, temp.path()),
         ) && !self.runner.dry_run
         {
             let built = temp.path().join("bin/manul");
@@ -388,6 +395,17 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    #[cfg(unix)]
+    #[test]
+    fn cargo_install_root_keeps_a_non_utf8_path() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = Path::new(OsStr::from_bytes(b"/tmp/\xff/manul"));
+        let args = cargo_install_args("https://github.com/o/r.git", "v1.2.3", root);
+        let at = args.iter().position(|a| *a == "--root").unwrap();
+        assert_eq!(args[at + 1], root.as_os_str());
+        assert_eq!(args[at - 1], "v1.2.3");
+    }
 
     #[test]
     fn release_tags_accept_only_stable_semver() {

@@ -1,5 +1,6 @@
 use crate::app::App;
 use crate::app::paths::{find_in_path, resolves_into};
+use crate::app::steps::reinstall_needed;
 use crate::config::npm_package_name;
 use crate::runner::{have, query};
 use std::path::{Path, PathBuf};
@@ -47,6 +48,45 @@ fn npm_executables(name: &str, package_dir: &Path) -> Vec<String> {
     exes
 }
 
+/// The exact version a validated `[npm].tools` spec pins (`name@1.2.3`, also
+/// written `=1.2.3` or `v1.2.3`; build metadata ignored), or `None` for
+/// unpinned specs, ranges and dist-tags, which are never compared.
+fn npm_exact_pin<'a>(spec: &'a str, name: &str) -> Option<&'a str> {
+    let version = spec.get(name.len()..)?.strip_prefix('@')?;
+    let version = version.strip_prefix('=').unwrap_or(version);
+    let version = version.strip_prefix('v').unwrap_or(version);
+    let version = version
+        .split_once('+')
+        .map_or(version, |(version, _)| version);
+    let (release, pre) = match version.split_once('-') {
+        Some((release, pre)) => (release, Some(pre)),
+        None => (version, None),
+    };
+    let release_ok = release.split('.').count() == 3
+        && release
+            .split('.')
+            .all(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    let pre_ok = pre.is_none_or(|pre| {
+        pre.split('.')
+            .all(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+    });
+    (release_ok && pre_ok).then_some(version)
+}
+
+/// The `version` of an installed global package's `package.json` without
+/// build metadata, or `None` when it cannot be read.
+fn npm_installed_version(package_dir: &Path) -> Option<String> {
+    let text = fs::read_to_string(package_dir.join("package.json")).ok()?;
+    let value = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+    let version = value.get("version")?.as_str()?;
+    Some(
+        version
+            .split_once('+')
+            .map_or(version, |(v, _)| v)
+            .to_owned(),
+    )
+}
+
 /// Classifies who owns the executable at `path`: `None` when it resolves
 /// into npm's global `node_modules` (`npm_root`, canonicalized), otherwise
 /// a short owner description such as `Homebrew`.
@@ -71,7 +111,9 @@ impl App {
     /// Installs missing `[npm].tools` packages and, when `update` is set,
     /// re-resolves installed ones with `npm install -g <spec>` one by one, so
     /// scoped names and version specs are preserved and unrelated global
-    /// packages are never touched (no blanket `npm update -g`). A missing
+    /// packages are never touched (no blanket `npm update -g`). Without
+    /// `update`, an installed package is still reinstalled when its spec pins
+    /// an exact version that differs from the installed one. A missing
     /// package whose executable is already provided by another package
     /// manager (e.g. Homebrew) is skipped with a warning instead of being
     /// installed on top of it.
@@ -102,6 +144,11 @@ impl App {
             };
             let package_dir = root.join(name);
             let installed = package_dir.join("package.json").is_file();
+            let pin_changed = installed
+                && reinstall_needed(
+                    npm_exact_pin(spec, name),
+                    npm_installed_version(&package_dir).as_deref(),
+                );
             let foreign = npm_executables(name, &package_dir)
                 .into_iter()
                 .find_map(|exe| {
@@ -119,7 +166,7 @@ impl App {
                         ),
                     );
                 }
-                (true, _) if !update => {
+                (true, _) if !update && !pin_changed => {
                     self.runner.skip(install_label, "already installed");
                 }
                 (installed, foreign) => {
@@ -129,7 +176,7 @@ impl App {
                             path.display()
                         ));
                     }
-                    let label = if installed {
+                    let label = if installed && update {
                         format!("npm update {name} ({spec})")
                     } else {
                         install_label
@@ -165,6 +212,39 @@ mod tests {
         fs::create_dir_all(&plain).unwrap();
         fs::write(plain.join("package.json"), r#"{"bin":"dist/index.js"}"#).unwrap();
         assert_eq!(npm_executables("ctx7", &plain), ["ctx7"]);
+    }
+
+    #[test]
+    fn npm_exact_pin_accepts_only_exact_versions() {
+        fn pin(spec: &str) -> Option<&str> {
+            npm_exact_pin(spec, npm_package_name(spec).unwrap())
+        }
+        assert_eq!(pin("ctx7@1.2.3"), Some("1.2.3"));
+        assert_eq!(pin("@scope/cli@=v2.0.0-rc.1+build.5"), Some("2.0.0-rc.1"));
+        for unpinned in [
+            "ctx7",
+            "ctx7@latest",
+            "ctx7@^1.2.3",
+            "ctx7@1.2",
+            "ctx7@1.x",
+            "ctx7@>=1.0.0",
+        ] {
+            assert_eq!(pin(unpinned), None, "{unpinned}");
+        }
+    }
+
+    #[test]
+    fn npm_installed_version_reads_package_json() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(npm_installed_version(dir.path()), None);
+        fs::write(dir.path().join("package.json"), "{}").unwrap();
+        assert_eq!(npm_installed_version(dir.path()), None);
+        fs::write(
+            dir.path().join("package.json"),
+            r#"{"version":"1.0.0+abc"}"#,
+        )
+        .unwrap();
+        assert_eq!(npm_installed_version(dir.path()).as_deref(), Some("1.0.0"));
     }
 
     #[cfg(unix)]

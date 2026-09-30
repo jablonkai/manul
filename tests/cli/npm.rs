@@ -228,3 +228,63 @@ fn rejects_option_like_npm_package_specs() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn init_reinstalls_npm_packages_whose_exact_pin_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join(".local/bin");
+    let config = dir.path().join("config");
+    let root = dir.path().join("prefix/lib/node_modules");
+    let log = dir.path().join("commands.log");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    for (name, version) in [
+        ("ctx7", "1.0.0"),
+        ("typescript", "5.4.0"),
+        ("left-pad", "1.0.0"),
+    ] {
+        fs::create_dir_all(root.join(name)).unwrap();
+        fs::write(
+            root.join(name).join("package.json"),
+            format!(r#"{{"version":"{version}"}}"#),
+        )
+        .unwrap();
+    }
+    make_executable(
+        &bin.join("npm"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n\
+         if [ \"$1\" = root ]; then printf '%s\\n' \"$FAKE_NPM_ROOT\"; exit 0; fi\n",
+    );
+    fs::write(
+        config.join("config.toml"),
+        "[npm]\ntools = [\"ctx7@1.2.0\", \"typescript@5.4.0\", \"left-pad@^1.3.0\"]\n",
+    )
+    .unwrap();
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("FAKE_NPM_ROOT", &root)
+        .env("HOME", dir.path())
+        .env("PATH", &bin)
+        .env_remove("HOMEBREW_PREFIX")
+        .args(["--dry-run", "init", "--only", "npm-tools"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let line = |label: &str| {
+        stdout
+            .lines()
+            .find(|l| l.contains(label))
+            .unwrap_or_else(|| panic!("missing {label}:\n{stdout}"))
+            .to_owned()
+    };
+    assert!(!line("npm install ctx7 (ctx7@1.2.0)").contains("already installed"));
+    assert!(
+        stdout.contains("$ npm install --global ctx7@1.2.0"),
+        "{stdout}"
+    );
+    assert!(line("npm install typescript (typescript@5.4.0)").contains("already installed"));
+    assert!(line("npm install left-pad (left-pad@^1.3.0)").contains("already installed"));
+}

@@ -2,7 +2,6 @@ use crate::app::App;
 use crate::app::download::{CURL_ARGS, curl_shell_args, fetch_text, is_sha256_hex, verify_sha};
 use crate::app::steps::flutter::{FlutterRelease, flutter_platform, select_flutter_release};
 use std::ffi::OsString;
-use std::path::Path;
 use std::{env, fs};
 
 impl App {
@@ -90,11 +89,23 @@ impl App {
                 return;
             }
         };
-        let parent = self
-            .config
-            .flutter_dir
-            .parent()
-            .unwrap_or_else(|| Path::new("."));
+        let flutter_dir = self.config.flutter_dir.clone();
+        if flutter_dir.join("bin/flutter").is_file() {
+            self.runner.skip(
+                LABEL,
+                format!("already installed at {}", flutter_dir.display()),
+            );
+            return;
+        }
+        // Config validation rejects a relative `flutter_dir` or one without a
+        // parent; never fall back to the current directory.
+        let Some(parent) = flutter_dir.parent().filter(|_| flutter_dir.is_absolute()) else {
+            self.runner.fail(
+                LABEL,
+                format!("flutter_dir {} must be absolute", flutter_dir.display()),
+            );
+            return;
+        };
         let arch = if cfg!(target_arch = "aarch64") {
             "arm64"
         } else {
@@ -116,19 +127,30 @@ impl App {
             return;
         }
         let archive_name = platform.archive_name();
-        let extract_cmd =
-            platform.extract_command(&format!("$tmp/{archive_name}"), "$MANUL_PARENT");
+        // The archive always unpacks to a `flutter/` directory, so extract it
+        // into a staging directory beside `flutter_dir` (same filesystem) and
+        // rename that into place: the SDK ends up exactly at `flutter_dir`
+        // whatever its basename. An existing empty `flutter_dir` is replaced;
+        // a non-empty one is never overwritten.
+        let extract_cmd = platform.extract_command(&format!("$tmp/{archive_name}"), "$stage");
         let script = format!(
             r#"set -e
+stage=
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-test -n "$MANUL_URL" -a -n "$MANUL_EXPECTED"
+trap 'rm -rf "$tmp" ${{stage:+"$stage"}}' EXIT
+test -n "$MANUL_URL" -a -n "$MANUL_EXPECTED" -a -n "$MANUL_FLUTTER_DIR"
 curl {curl_args} "$MANUL_URL" -o "$tmp/{archive_name}"
 actual=$({checksum_tool} "$tmp/{archive_name}" | cut -d' ' -f1)
 test "$actual" = "$MANUL_EXPECTED"
 test -z "$MANUL_PIN" || test "$actual" = "$MANUL_PIN"
 mkdir -p "$MANUL_PARENT"
+stage=$(mktemp -d "$MANUL_PARENT/.manul-flutter.XXXXXX")
 {extract_cmd}
+test -d "$stage/flutter"
+if [ -e "$MANUL_FLUTTER_DIR" ] || [ -L "$MANUL_FLUTTER_DIR" ]; then
+  rmdir "$MANUL_FLUTTER_DIR" || {{ echo "manul: $MANUL_FLUTTER_DIR already exists and is not empty" >&2; exit 1; }}
+fi
+mv "$stage/flutter" "$MANUL_FLUTTER_DIR"
 "#,
             archive_name = archive_name,
             curl_args = curl_shell_args(),
@@ -182,6 +204,10 @@ mkdir -p "$MANUL_PARENT"
                     OsString::from("MANUL_PARENT"),
                     parent.as_os_str().to_owned(),
                 ),
+                (
+                    OsString::from("MANUL_FLUTTER_DIR"),
+                    flutter_dir.as_os_str().to_owned(),
+                ),
             ],
         );
     }
@@ -195,7 +221,7 @@ mod tests {
     use sha2::{Digest, Sha256};
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     // GitHub issue #121: end-to-end coverage for every gate in the remote
     // installer trust boundary (`install_script_args` / `install_flutter_for`
@@ -806,6 +832,71 @@ echo "${MANUL_TEST_ACTUAL_SHA:-0000000000000000000000000000000000000000000000000
         }
 
         #[test]
+        fn flutter_installs_exactly_at_flutter_dir_whatever_its_basename() {
+            let dir = tempfile::tempdir().unwrap();
+            let sdk = dir.path().join("sdk");
+            let target = sdk.join("flutter-sdk");
+            let (app, _) = install_flutter_at(dir.path(), target.clone());
+
+            assert!(!app.runner.failed, "{:?}", app.runner.results);
+            assert!(target.join("bin/flutter").is_file());
+            assert_eq!(dir_names(&sdk), ["flutter-sdk"], "no stray staging dirs");
+        }
+
+        #[test]
+        fn flutter_replaces_an_empty_flutter_dir() {
+            let dir = tempfile::tempdir().unwrap();
+            let target = dir.path().join("sdk/my-flutter");
+            fs::create_dir_all(&target).unwrap();
+            let (app, _) = install_flutter_at(dir.path(), target.clone());
+
+            assert!(!app.runner.failed, "{:?}", app.runner.results);
+            assert!(target.join("bin/flutter").is_file());
+        }
+
+        #[test]
+        fn flutter_never_overwrites_a_non_empty_flutter_dir() {
+            let dir = tempfile::tempdir().unwrap();
+            let sdk = dir.path().join("sdk");
+            let target = sdk.join("flutter");
+            fs::create_dir_all(&target).unwrap();
+            fs::write(target.join("keep.txt"), "user data").unwrap();
+            let (app, _) = install_flutter_at(dir.path(), target.clone());
+
+            assert!(app.runner.failed);
+            assert_eq!(
+                fs::read_to_string(target.join("keep.txt")).unwrap(),
+                "user data"
+            );
+            assert!(!target.join("bin").exists());
+            assert_eq!(dir_names(&sdk), ["flutter"], "no stray staging dirs");
+        }
+
+        #[test]
+        fn flutter_already_at_flutter_dir_is_not_downloaded_again() {
+            let dir = tempfile::tempdir().unwrap();
+            let target = dir.path().join("sdk/flutter-sdk");
+            fs::create_dir_all(target.join("bin")).unwrap();
+            fs::write(target.join("bin/flutter"), "").unwrap();
+            let (app, log) = install_flutter_at(dir.path(), target);
+
+            assert!(!app.runner.failed);
+            assert_eq!(app.runner.results.len(), 1);
+            assert_eq!(app.runner.results[0].kind, ResultKind::Skipped);
+            assert!(log.is_empty(), "{log}");
+        }
+
+        #[test]
+        fn flutter_relative_dir_fails_without_touching_the_cwd() {
+            let dir = tempfile::tempdir().unwrap();
+            let (app, log) = install_flutter_at(dir.path(), PathBuf::from("flutter"));
+
+            assert!(app.runner.failed);
+            assert_eq!(app.runner.results.len(), 1);
+            assert!(log.is_empty(), "{log}");
+        }
+
+        #[test]
         fn every_download_forces_https_on_redirects() {
             let dir = tempfile::tempdir().unwrap();
             let target = dir.path().join("sdk/flutter");
@@ -844,6 +935,15 @@ echo "${MANUL_TEST_ACTUAL_SHA:-0000000000000000000000000000000000000000000000000
                     "{line}"
                 );
             }
+        }
+
+        fn dir_names(dir: &Path) -> Vec<String> {
+            let mut names: Vec<_> = fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
         }
     }
 }

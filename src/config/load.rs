@@ -2,7 +2,7 @@ use crate::app::download::is_sha256_hex;
 use crate::config::legacy::parse_recovering;
 use crate::config::validate::{
     valid_agent_name, valid_android_sdk_package, valid_init_brew_entry, valid_repo_content_path,
-    valid_rtk_agent, validate_flutter_channel, validate_flutter_version,
+    valid_rtk_agent, validate_flutter_channel, validate_flutter_dir, validate_flutter_version,
 };
 use crate::config::{AutoRegister, Config, FlutterUpgradeMode, StepConfig, expand_home, home_dir};
 use crate::skills::valid_repo;
@@ -274,7 +274,11 @@ impl Config {
                     self.rtk_agents = checked_strings(value, source, &key, valid_rtk_agent)?
                 }
                 "pin_sha256" => self.pin_sha256 = pin_sha256_entries(value, source, &key)?,
-                "flutter_dir" => self.flutter_dir = expand_home(string(value, source, &key)?),
+                "flutter_dir" => {
+                    let dir = expand_home(string(value, source, &key)?);
+                    validate_flutter_dir(&dir).map_err(|e| format!("manul: {source}: {e}"))?;
+                    self.flutter_dir = dir;
+                }
                 "flutter_upgrade_mode" => {
                     self.flutter_upgrade_mode =
                         FlutterUpgradeMode::parse(&string(value, source, &key)?)
@@ -543,6 +547,23 @@ mod tests {
         .unwrap();
         assert_eq!(c.source_repo, "other/repo");
         assert!(c.flutter_dir.ends_with("sdk/flutter"));
+    }
+
+    #[test]
+    fn rejects_relative_flutter_dir() {
+        for bad in ["flutter", "sdk/flutter", "/"] {
+            let mut c = Config::default();
+            let before = c.flutter_dir.clone();
+            let err = c
+                .apply_str(&format!("flutter_dir = \"{bad}\""), "x")
+                .unwrap_err();
+            assert!(err.contains("invalid flutter_dir"), "{bad}: {err}");
+            assert_eq!(c.flutter_dir, before, "{bad}");
+        }
+        let mut c = Config::default();
+        c.apply_str("flutter_dir = \"/opt/sdk/flutter-sdk\"", "x")
+            .unwrap();
+        assert_eq!(c.flutter_dir, PathBuf::from("/opt/sdk/flutter-sdk"));
     }
 
     #[test]

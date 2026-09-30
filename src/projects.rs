@@ -44,6 +44,7 @@ pub fn load(root: &Path) -> Result<ProjectConfig, String> {
 pub fn parse(text: &str) -> Result<ProjectConfig, String> {
     let mut out = ProjectConfig::default();
     let mut target_seen = false;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     for (index, raw) in text.lines().enumerate() {
         let line = strip_comment(raw).trim();
         if line.is_empty() {
@@ -100,9 +101,13 @@ fn assignment(line: &str) -> Option<(&str, bool, &str)> {
     }
     Some((name, append, line[eq + 1..].trim()))
 }
+const ADJACENT_QUOTE: &str =
+    "quoted and unquoted text must be separated by whitespace (Bash would join them)";
 fn parse_literals(rhs: &str) -> Result<Vec<String>, String> {
     let body = if rhs.starts_with('(') && rhs.ends_with(')') {
         &rhs[1..rhs.len() - 1]
+    } else if rhs.starts_with('(') {
+        return Err("unclosed array; each array must be on one line".into());
     } else {
         rhs
     };
@@ -139,6 +144,9 @@ fn parse_literals(rhs: &str) -> Result<Vec<String>, String> {
                 break;
             } else {
                 chars.next();
+                if c == '\'' || c == '"' {
+                    return Err(ADJACENT_QUOTE.into());
+                }
                 if !c.is_ascii_alphanumeric() && !"_.:/@%+-".contains(c) {
                     return Err(format!("unsafe character '{c}'"));
                 }
@@ -147,6 +155,9 @@ fn parse_literals(rhs: &str) -> Result<Vec<String>, String> {
         }
         if !closed {
             return Err("unterminated quote".into());
+        }
+        if quote.is_some() && chars.peek().is_some_and(|c| !c.is_whitespace()) {
+            return Err(ADJACENT_QUOTE.into());
         }
         if word.is_empty() {
             return Err("empty literal".into());
@@ -495,6 +506,7 @@ mod tests {
             r#"EXTRA_SKILLS=("a\\b")"#,
             "OTHER=(base)",
             "TARGETS=('unterminated)",
+            "TARGETS=(agents",
         ] {
             assert!(parse(text).is_err(), "accepted {text}");
         }
@@ -618,5 +630,33 @@ mod tests {
         assert!(err.contains("timed out waiting for registry lock"), "{err}");
         drop(held);
         assert!(acquire_lock_within(&path, Duration::from_millis(100)).is_ok());
+    }
+    #[test]
+    fn rejects_adjacent_quoted_and_unquoted_words() {
+        for text in [
+            "EXTRA_SKILLS=(\"gh:o/r|skills/x\"@v1.2.0)",
+            "EXTRA_SKILLS=(\"a\"b)",
+            "EXTRA_SKILLS=(a\"b\")",
+            "EXTRA_SKILLS=('a'\"b\")",
+            "EXTRA_SKILLS=(a'b')",
+            "EXTRA_SKILLS=\"a\"b",
+        ] {
+            let err = parse(text).unwrap_err();
+            assert!(err.contains("separated by whitespace"), "{text}: {err}");
+        }
+        let c = parse("EXTRA_SKILLS=(\"a\" b 'c'\t\"d\")").unwrap();
+        assert_eq!(c.skills, vec!["a", "b", "c", "d"]);
+    }
+    #[test]
+    fn strips_leading_bom() {
+        let c = parse("\u{feff}SKILL_GROUPS=(base)\n").unwrap();
+        assert_eq!(c.groups, vec!["base"]);
+        // Only a leading BOM is tolerated.
+        assert!(parse("SKILL_GROUPS=(base)\n\u{feff}TARGETS=(agents)").is_err());
+    }
+    #[test]
+    fn multi_line_arrays_are_rejected_clearly() {
+        let err = parse("SKILL_GROUPS=(\n  base\n)").unwrap_err();
+        assert!(err.contains("one line"), "{err}");
     }
 }

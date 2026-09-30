@@ -382,7 +382,11 @@ TARGETS=(claude-code agents)
 ```
 
 The Rust parser never executes this file and rejects substitutions, commands,
-expansions, escapes, and unknown assignments.
+expansions, escapes, and unknown assignments. Each assignment, including its
+whole `( … )` array, must fit on one line; multi-line arrays are rejected.
+Quoted and unquoted text must be separated by whitespace: `"a"b` or `a"b"` is
+an error rather than one joined word as in Bash, so write a pinned skill as
+`"gh:owner/repo|skills/my-skill@v1.2.0"`. A leading UTF-8 BOM is ignored.
 
 ```bash
 manul project init [PATH]

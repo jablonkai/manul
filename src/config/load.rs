@@ -550,8 +550,17 @@ mod tests {
     }
 
     #[test]
-    fn rejects_relative_flutter_dir() {
-        for bad in ["flutter", "sdk/flutter", "/"] {
+    fn rejects_relative_or_shell_active_flutter_dir() {
+        for bad in [
+            "flutter",
+            "sdk/flutter",
+            "/",
+            "/tmp/a\\\"b/flutter",
+            "/tmp/a\\\\b/flutter",
+            "/tmp/$(id)/flutter",
+            "/tmp/`id`/flutter",
+            "/tmp/a\\nb/flutter",
+        ] {
             let mut c = Config::default();
             let before = c.flutter_dir.clone();
             let err = c

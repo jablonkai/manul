@@ -49,11 +49,22 @@ pub fn validate_flutter_version(value: &str) -> Result<(), String> {
 
 /// Validates a `flutter_dir` value after `~` expansion. The SDK is renamed
 /// into exactly this path, so it must be absolute with a parent directory.
+/// It is also written into a double-quoted `export PATH=...` line in
+/// `~/.zprofile`, so it must not contain `"`, `\`, `$`, a backtick or a
+/// newline, which the shell would interpret there.
 pub fn validate_flutter_dir(value: &std::path::Path) -> Result<(), String> {
     let text = value.to_string_lossy();
     if !value.is_absolute() || value.parent().is_none() {
         return Err(format!(
             "invalid flutter_dir '{text}' (must be an absolute path below /, or start with ~/)"
+        ));
+    }
+    if text
+        .chars()
+        .any(|c| matches!(c, '"' | '\\' | '$' | '`' | '\n' | '\r'))
+    {
+        return Err(format!(
+            "invalid flutter_dir {text:?} (must not contain \", \\, $, ` or newlines)"
         ));
     }
     Ok(())

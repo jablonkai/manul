@@ -378,7 +378,9 @@ last path segment, so entries are deduplicated by that name: repeating the
 same entry installs it once, while the same name with a different repository,
 path or pin is recorded as a failure naming both entries, and only the first
 is installed. The pin marker is always written as a fresh file, never through
-a symlink, and a failure to write it is recorded as a failure.
+a symlink, and a failure to write it is recorded as a failure. An unreadable
+project registry fails the `projects` step, and an unresolvable `$HOME` fails
+the `skills`, `android-skills`, `agents` and `claude-md` steps.
 
 ```bash
 SKILL_GROUPS=(flutter firebase)

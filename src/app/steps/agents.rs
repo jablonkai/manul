@@ -82,7 +82,7 @@ impl App {
             None => match home_dir() {
                 Ok(h) => h,
                 Err(e) => {
-                    self.runner.skip("skills", e);
+                    self.runner.fail(step, e);
                     return;
                 }
             },
@@ -234,7 +234,7 @@ impl App {
         let entries = match Registry::new(&self.config).entries() {
             Ok(entries) => entries,
             Err(e) => {
-                self.runner.skip("project skills", e);
+                self.runner.fail("project skills", e);
                 return;
             }
         };
@@ -261,7 +261,7 @@ impl App {
         let home = match home_dir() {
             Ok(h) => h,
             Err(e) => {
-                self.runner.skip("custom agents", e);
+                self.runner.fail("custom agents", e);
                 return;
             }
         };
@@ -285,7 +285,7 @@ impl App {
         let home = match home_dir() {
             Ok(h) => h,
             Err(e) => {
-                self.runner.skip("global CLAUDE.md", e);
+                self.runner.fail("global CLAUDE.md", e);
                 return;
             }
         };

@@ -293,7 +293,9 @@ which packages are installed, then runs `npm install --global <spec>` for each
 configured package separately, so scoped names and version specs or dist-tags
 are resolved exactly as written. There is no blanket `npm update --global`;
 other global packages are left alone. `manul init` installs missing configured
-packages only.
+packages, and reinstalls an installed one only when its spec pins an exact
+version (e.g. `ctx7@1.2.0`) that differs from the installed `package.json`
+version.
 
 To avoid mixing npm-owned binaries with Homebrew (or other) installations, a
 package that is not installed with npm is skipped with a warning when its

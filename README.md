@@ -321,13 +321,17 @@ tools = [
 ```
 
 It is skipped when uv is unavailable or no tools are configured. The step
-reads `uv tool list` to detect installed tools (names are compared after
-PEP 503 normalization), runs `uv tool install <spec>` for each missing tool
-and `uv tool upgrade <name>` for each installed one, so every tool is reported
-separately. `uv tool upgrade` keeps the version constraints and extras recorded
-when the tool was installed; editing the constraint of an already installed
-tool is not re-applied automatically, so run `uv tool install '<new spec>'`
-once. `uv tool upgrade --all` is never run, so other uv tools are left alone.
+reads `uv tool list --show-version-specifiers` to detect installed tools
+(names are compared after PEP 503 normalization), runs `uv tool install <spec>`
+for each missing tool and `uv tool upgrade <name>` for each installed one, so
+every tool is reported separately. `uv tool upgrade` keeps the version
+constraints and extras recorded when the tool was installed; when a configured
+version constraint differs from the recorded one, the tool is reinstalled with
+`uv tool install --force <spec>` instead. Only plain numeric constraints (such
+as `==0.6.0` or `>=1.6,<2`) are compared; unpinned tools and constraints with
+pre/post/local releases keep the upgrade behavior, and so does a uv too old to
+report specifiers. `uv tool upgrade --all` is never run, so other uv tools are
+left alone.
 
 uv and pipx keep separate ownership: the `pipx` step upgrades pipx packages,
 and a configured tool that is not installed with uv is skipped with a warning

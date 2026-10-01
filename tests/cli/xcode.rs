@@ -162,6 +162,31 @@ fn xcode_installs_xcodes_version_selection_and_runtimes() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn xcode_matches_installed_runtimes_by_normalized_version() {
+    let (output, log) = run_xcode(
+        "[xcode]\nversion = \"26.0\"\nruntimes = [\"iOS 18.0.0\", \"watchOS 11.0\"]\n",
+        &["xcode"],
+        true,
+        &[
+            (
+                "FAKE_XCODES_INSTALLED",
+                "26.0 (17A324) /Applications/Xcode-26.0.0.app\\n",
+            ),
+            (
+                "FAKE_XCODES_RUNTIMES",
+                "-- iOS --\\niOS 18.0 (Installed)\\n-- watchOS --\\nwatchOS 11.0.0 (Bundled with selected Xcode)\\n",
+            ),
+        ],
+        None,
+    );
+    assert!(output.status.success());
+    assert_eq!(log, "xcodes installed\nxcodes runtimes\n");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("already installed"), "{stdout}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn xcode_skips_installed_and_selected_version() {
     let (output, log) = run_xcode(
         "[xcode]\nversion = \"26.0\"\nselect = true\n",

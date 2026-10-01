@@ -1,5 +1,5 @@
 use crate::app::App;
-use crate::config::{parse_xcode_version_file, xcode_version_key};
+use crate::config::{parse_xcode_version_file, xcode_runtime_key, xcode_version_key};
 use crate::projects;
 use crate::runner::{have, query};
 use std::collections::HashSet;
@@ -36,19 +36,33 @@ fn parse_xcodes_installed(text: &str) -> Vec<InstalledXcode> {
         .collect()
 }
 
-/// Runs `xcodes runtimes` and returns the runtime names it marks as
-/// installed or bundled with the selected Xcode.
-fn xcodes_installed_runtimes() -> Result<HashSet<String>, String> {
+/// A runtime's platform and normalized `[major, minor, patch]` version, so
+/// `iOS 18.0` and `iOS 18.0.0` compare equal.
+type RuntimeKey = (String, [u32; 3]);
+
+/// Normalizes a runtime name such as `iOS 18.0` into a [`RuntimeKey`].
+fn runtime_key(name: &str) -> Option<RuntimeKey> {
+    xcode_runtime_key(name).map(|(platform, version)| (platform.to_owned(), version))
+}
+
+/// Runs `xcodes runtimes` and returns the runtimes it marks as installed or
+/// bundled with the selected Xcode.
+fn xcodes_installed_runtimes() -> Result<HashSet<RuntimeKey>, String> {
     Ok(parse_xcodes_runtimes(&query("xcodes", &["runtimes"])?))
 }
 
 /// Parses `xcodes runtimes` lines such as `iOS 26.0 (Installed)` or
-/// `iOS 26.0 (Bundled with selected Xcode)` into installed runtime names.
-fn parse_xcodes_runtimes(text: &str) -> HashSet<String> {
+/// `iOS 26.0 (Bundled with selected Xcode)` into normalized installed
+/// runtime keys. Names that are not `<Platform> <stable version>` (e.g.
+/// betas) are ignored, since configured runtimes are always stable.
+fn parse_xcodes_runtimes(text: &str) -> HashSet<RuntimeKey> {
     text.lines()
         .filter_map(|line| {
             let (name, notes) = line.trim().split_once(" (")?;
-            (notes.contains("Installed") || notes.contains("Bundled")).then(|| name.to_owned())
+            if !(notes.contains("Installed") || notes.contains("Bundled")) {
+                return None;
+            }
+            runtime_key(name)
         })
         .collect()
 }
@@ -199,7 +213,7 @@ impl App {
         };
         for runtime in &runtimes {
             let label = format!("xcodes runtimes install {runtime}");
-            if installed_runtimes.contains(runtime) {
+            if runtime_key(runtime).is_some_and(|key| installed_runtimes.contains(&key)) {
                 self.runner.skip(label, "already installed");
             } else {
                 self.xcodes_command(label, ["runtimes", "install", runtime.as_str()]);
@@ -269,10 +283,13 @@ mod tests {
     fn parses_xcodes_runtimes_installed_markers() {
         let text = "-- iOS --\niOS 17.0\niOS 18.0 (Bundled with selected Xcode)\niOS 26.0 (Installed)\n-- watchOS --\nwatchOS 11.0\n";
         let installed = parse_xcodes_runtimes(text);
-        assert!(installed.contains("iOS 18.0"));
-        assert!(installed.contains("iOS 26.0"));
-        assert!(!installed.contains("iOS 17.0"));
-        assert!(!installed.contains("watchOS 11.0"));
+        let has = |name: &str| installed.contains(&runtime_key(name).unwrap());
+        assert!(has("iOS 18.0"));
+        assert!(has("iOS 18.0.0"));
+        assert!(has("iOS 26.0"));
+        assert!(!has("iOS 17.0"));
+        assert!(!has("watchOS 11.0"));
+        assert!(!has("watchOS 26.0"));
     }
 
     #[test]

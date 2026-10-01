@@ -85,20 +85,35 @@ fn default_permissions(file: &fs::File) -> io::Result<fs::Permissions> {
     Ok(file.metadata()?.permissions())
 }
 
+/// Reads `path` for line matching; a missing file reads as empty, any other
+/// error is reported.
+fn read_for_lines(path: &Path) -> Result<Vec<u8>, String> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(bytes),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+fn bytes_contain_line(bytes: &[u8], line: &str) -> bool {
+    bytes
+        .split(|&b| b == b'\n')
+        .any(|candidate| candidate.strip_suffix(b"\r").unwrap_or(candidate) == line.as_bytes())
+}
+
+/// Reports whether `path` already holds `line` on its own line, without
+/// writing anything. A missing file holds no lines.
+pub(crate) fn contains_line(path: &Path, line: &str) -> Result<bool, String> {
+    read_for_lines(path).map(|bytes| bytes_contain_line(&bytes, line))
+}
+
 /// Appends `line` to `path` on its own line unless an identical line is
 /// already present. A missing file is created; any other read error is
 /// reported rather than treated as empty, so the line is never re-appended to
 /// a file that merely could not be read.
 pub(crate) fn append_line_once(path: &Path, line: &str) -> Result<(), String> {
-    let existing = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
-    };
-    if existing
-        .split(|&b| b == b'\n')
-        .any(|candidate| candidate.strip_suffix(b"\r").unwrap_or(candidate) == line.as_bytes())
-    {
+    let existing = read_for_lines(path)?;
+    if bytes_contain_line(&existing, line) {
         return Ok(());
     }
     let mut file = fs::OpenOptions::new()
@@ -160,6 +175,16 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(is_executable_file(&path));
         assert!(!is_executable_file(dir.path()));
+    }
+
+    #[test]
+    fn contains_line_never_creates_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".zprofile");
+        assert!(!contains_line(&path, "export PATH=x").unwrap());
+        assert!(!path.exists());
+        fs::write(&path, "export PATH=x\r\n").unwrap();
+        assert!(contains_line(&path, "export PATH=x").unwrap());
     }
 
     #[test]

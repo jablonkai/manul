@@ -1,6 +1,6 @@
 [package]
 name = "manul"
-version = "0.3.55"
+version = "0.3.56"
 edition = "2024"
 # Oldest supported toolchain (`File::try_lock`); checked by CI.
 rust-version = "1.89"

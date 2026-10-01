@@ -404,7 +404,10 @@ last path segment, so entries are deduplicated by that name: repeating the
 same entry installs it once, while the same name with a different repository,
 path or pin is recorded as a failure naming both entries, and only the first
 is installed. The pin marker is always written as a fresh file, never through
-a symlink, and a failure to write it is recorded as a failure. An unreadable
+a symlink, and a failure to write it is recorded as a failure; a symlinked or
+oversized marker counts as no recorded pin. A project skill directory (or
+skill) that resolves outside the project root, for example through a symlink,
+is refused and recorded as a failure for that target. An unreadable
 project registry fails the `projects` step, and an unresolvable `$HOME` fails
 the `skills`, `android-skills`, `agents` and `claude-md` steps.
 

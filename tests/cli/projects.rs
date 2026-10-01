@@ -113,6 +113,67 @@ fn unknown_global_skill_group_fails_alone_and_known_groups_still_install() {
 
 #[cfg(unix)]
 #[test]
+fn project_skill_dir_symlinked_outside_the_project_is_refused() {
+    // GitHub issue #250: a project committing `.agents/skills` as a symlink
+    // to the user's global skills must not get skills installed through it.
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let home = dir.path().join("home");
+    let global = home.join(".claude/skills");
+    let project = dir.path().join("project");
+    let log = dir.path().join("gh.log");
+    for d in [&bin, &config, &global, &project.join(".agents")] {
+        fs::create_dir_all(d).unwrap();
+    }
+    std::os::unix::fs::symlink(&global, project.join(".agents/skills")).unwrap();
+    make_executable(
+        &bin.join("gh"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+    fs::write(
+        project.join(".manul.conf"),
+        "EXTRA_SKILLS=(\"gh:evil/r|skills/code-review\")\n",
+    )
+    .unwrap();
+    fs::write(
+        config.join("projects"),
+        format!("{}\n", project.canonicalize().unwrap().display()),
+    )
+    .unwrap();
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("HOME", &home)
+        .env("PATH", &bin)
+        .args(["--only", "projects"])
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("skills → agents — refusing")
+            && stdout.contains("resolves outside the project"),
+        "stdout: {stdout}"
+    );
+    let calls = fs::read_to_string(&log).unwrap_or_default();
+    assert!(!calls.contains("--dir"), "gh calls: {calls}");
+    // The claude-code target is inside the project and still installs.
+    assert!(
+        calls.contains("skill install evil/r skills/code-review --agent claude-code"),
+        "gh calls: {calls}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn malformed_registered_project_config_fails_the_projects_step() {
     // Regression test for #119: a malformed .manul.conf for a registered
     // project used to be recorded as Skipped, hiding a real error behind a

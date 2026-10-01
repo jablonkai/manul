@@ -723,17 +723,19 @@ The Cargo package version is the single version source and releases use matching
 
 1. Bump `version` in `Cargo.toml` (patch/minor/major per the change) and land it
    through the normal PR flow.
-2. Once merged to `main`, tag the release commit and push the tag:
+2. Once merged to `main`, the `Auto release` workflow
+   (`.github/workflows/tag.yml`) checks whether `v<version>` from `Cargo.toml`
+   already exists. If it does not, it calls the `Release` workflow, which
+   creates the tag on that commit together with the GitHub Release. Only the
+   current version is released; older untagged versions are not backfilled. A
+   failed release leaves no tag, so the next push to `main` or a manual
+   `workflow_dispatch` of `Auto release` retries it.
 
-   ```bash
-   git tag -a vX.Y.Z -m "vX.Y.Z"
-   git push origin vX.Y.Z
-   ```
-
-   The tag must exactly match the `version` in `Cargo.toml` — a mismatch fails
-   the release before anything is published.
-3. Pushing the tag triggers the `Release` GitHub Actions workflow
-   (`.github/workflows/release.yml`), which re-runs the full CI gate (`cargo
+   A release can still be cut by hand by pushing a tag that exactly matches the
+   `version` in `Cargo.toml` (`git tag -a vX.Y.Z -m "vX.Y.Z" && git push
+   origin vX.Y.Z`); a mismatch fails the release before anything is published.
+3. The `Release` workflow (`.github/workflows/release.yml`) re-runs the full
+   CI gate (`cargo
    fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`,
    `cargo run -- --list`) on the tagged commit, builds release binaries for
    macOS and Linux, and publishes them with `sha256` checksum files as a

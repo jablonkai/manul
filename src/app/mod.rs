@@ -155,6 +155,7 @@ impl App {
         let Some(root) = projects::find_root(&cwd) else {
             return Ok(());
         };
+        projects::check_registrable(&root)?;
         let registry = Registry::new(&self.config);
         if registry.contains(&root)? {
             return Ok(());

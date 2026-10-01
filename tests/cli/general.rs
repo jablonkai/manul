@@ -179,6 +179,34 @@ fn runs_explicit_cleanmymac_maintenance_steps() {
     assert_eq!(fs::read_to_string(log).unwrap(), "clean\noptimize\npurge\n");
 }
 
+#[cfg(unix)]
+#[test]
+fn rejects_a_config_toml_that_is_not_a_regular_file() {
+    let dangling = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(
+        dangling.path().join("missing.toml"),
+        dangling.path().join("config.toml"),
+    )
+    .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::create_dir(directory.path().join("config.toml")).unwrap();
+
+    for config_dir in [dangling.path(), directory.path()] {
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", config_dir)
+            .arg("--list")
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&config_dir.join("config.toml").display().to_string()),
+            "{stderr}"
+        );
+        assert!(output.stdout.is_empty());
+    }
+}
+
 #[test]
 fn rejects_unknown_steps() {
     let output = manul()

@@ -785,3 +785,82 @@ fn antigravity_skills_go_to_the_directory_every_antigravity_surface_reads() {
         assert!(calls.contains(&expected), "gh calls: {calls}");
     }
 }
+
+/// Fixture for `project refresh`: a project under a fake `$HOME` shipping an
+/// extra skill, a logging `gh`, and an empty projects registry.
+#[cfg(unix)]
+fn refresh_fixture() -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let home = dir.path().join("home");
+    let project = home.join("project");
+    let log = dir.path().join("gh.log");
+    for d in [&bin, &config, &project.join("src")] {
+        fs::create_dir_all(d).unwrap();
+    }
+    make_executable(
+        &bin.join("gh"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+    fs::write(
+        project.join(".manul.conf"),
+        "EXTRA_SKILLS=(\"gh:owner/repo|skills/x\")\nTARGETS=(claude-code)\n",
+    )
+    .unwrap();
+    let project = project.canonicalize().unwrap();
+    (dir, bin, config, home, project, log)
+}
+
+#[cfg(unix)]
+#[test]
+fn project_refresh_requires_a_registered_project() {
+    // GitHub issue #273: refresh used to install an unregistered project's
+    // .manul.conf skills, bypassing the registry trust boundary.
+    let (_dir, bin, config, home, project, log) = refresh_fixture();
+    let output = manul()
+        .current_dir(project.join("src"))
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("HOME", &home)
+        .env("PATH", &bin)
+        .args(["project", "refresh"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("is not a registered project"),
+        "{output:?}"
+    );
+    assert!(!log.exists(), "gh must not run: {output:?}");
+    assert!(!config.join("projects").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn project_refresh_installs_a_registered_projects_skills() {
+    let (_dir, bin, config, home, project, log) = refresh_fixture();
+    fs::write(config.join("projects"), format!("{}\n", project.display())).unwrap();
+    let output = manul()
+        .current_dir(project.join("src"))
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("HOME", &home)
+        .env("PATH", &bin)
+        .args(["project", "refresh"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let calls = fs::read_to_string(&log).unwrap();
+    assert!(
+        calls.contains("skill install owner/repo skills/x"),
+        "gh calls: {calls}"
+    );
+}

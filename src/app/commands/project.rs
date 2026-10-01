@@ -90,8 +90,15 @@ pub(crate) fn project_command(config: &Config, args: &[String]) -> Result<i32, S
             let start = supplied
                 .canonicalize()
                 .map_err(|_| format!("error: no such directory: {}", supplied.display()))?;
-            let root = projects::find_root(&start)
-                .ok_or_else(|| "error: no surrounding .manul.conf".to_owned())?;
+            // The registry is the trust boundary: an unregistered project's
+            // .manul.conf must never get its skills installed.
+            let root =
+                projects::registered_root(&start, &registry.entries()?).ok_or_else(|| {
+                    format!(
+                        "error: {} is not a registered project (see 'manul project add')",
+                        supplied.display()
+                    )
+                })?;
             let mut app = App {
                 config: config.clone(),
                 runner: Runner::new(false),

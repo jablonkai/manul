@@ -417,6 +417,65 @@ fn config_editor_opens_despite_invalid_user_config() {
 }
 
 #[test]
+fn empty_manul_config_dir_is_treated_as_unset() {
+    // A set-but-empty MANUL_CONFIG_DIR must not resolve config.toml against
+    // the current directory; it falls back to $HOME/.config/manul instead.
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    fs::write(cwd.path().join("config.toml"), "not = [valid toml").unwrap();
+
+    let output = manul()
+        .current_dir(cwd.path())
+        .env("HOME", home.path())
+        .env("MANUL_CONFIG_DIR", "")
+        .args(["config", "--path"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        home.path()
+            .join(".config/manul/config.toml")
+            .to_string_lossy()
+    );
+
+    let output = manul()
+        .current_dir(cwd.path())
+        .env("HOME", home.path())
+        .env("MANUL_CONFIG_DIR", "")
+        .arg("--list")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn relative_manul_config_dir_is_rejected() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    fs::create_dir_all(cwd.path().join("cfg")).unwrap();
+    for args in [&["config", "--path"][..], &["--dry-run"]] {
+        let output = manul()
+            .current_dir(cwd.path())
+            .env("HOME", home.path())
+            .env("MANUL_CONFIG_DIR", "cfg")
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{args:?} should fail");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("MANUL_CONFIG_DIR") && stderr.contains("absolute"),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
+#[test]
 fn prints_config_path_without_creating_it() {
     let dir = tempfile::tempdir().unwrap();
     let output = manul()

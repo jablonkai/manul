@@ -191,6 +191,29 @@ fn validate_home(raw: Option<OsString>) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// Resolves the `MANUL_CONFIG_DIR` override. An unset or empty value means
+/// "no override"; a relative value is an error, so the user config, project
+/// registry and synced files never resolve against the current directory.
+pub fn config_dir_override() -> Result<Option<PathBuf>, String> {
+    validate_config_dir_override(env::var_os("MANUL_CONFIG_DIR"))
+}
+
+/// Pure validation core of [`config_dir_override`], testable without
+/// mutating the process environment.
+fn validate_config_dir_override(raw: Option<OsString>) -> Result<Option<PathBuf>, String> {
+    let Some(raw) = raw.filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    let path = PathBuf::from(raw);
+    if !path.is_absolute() {
+        return Err(format!(
+            "manul: $MANUL_CONFIG_DIR ('{}') must be an absolute path",
+            path.display()
+        ));
+    }
+    Ok(Some(path))
+}
+
 pub(crate) fn expand_home(value: String) -> PathBuf {
     if value == "~" {
         home_dir().unwrap_or_default()
@@ -211,6 +234,21 @@ mod tests {
         assert!(validate_home(Some(OsString::from(""))).is_err());
         assert!(validate_home(Some(OsString::from("relative/path"))).is_err());
         assert!(validate_home(Some(OsString::from("/"))).is_err());
+    }
+
+    #[test]
+    fn config_dir_override_ignores_unset_and_empty_and_rejects_relative() {
+        assert_eq!(validate_config_dir_override(None), Ok(None));
+        assert_eq!(
+            validate_config_dir_override(Some(OsString::new())),
+            Ok(None)
+        );
+        assert!(validate_config_dir_override(Some(OsString::from("relative/dir"))).is_err());
+        assert!(validate_config_dir_override(Some(OsString::from("."))).is_err());
+        assert_eq!(
+            validate_config_dir_override(Some(OsString::from("/tmp/manul"))),
+            Ok(Some(PathBuf::from("/tmp/manul")))
+        );
     }
 
     #[test]

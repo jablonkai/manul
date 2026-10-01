@@ -931,7 +931,7 @@ echo "${MANUL_TEST_ACTUAL_SHA:-0000000000000000000000000000000000000000000000000
             assert!(lines.len() >= 3, "{log}");
             for line in lines {
                 assert!(
-                    line.starts_with("-fsSL --proto =https --proto-redir =https --tlsv1.2 "),
+                    line.starts_with("-q -fsSL --proto =https --proto-redir =https --tlsv1.2 "),
                     "{line}"
                 );
             }

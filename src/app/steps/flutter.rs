@@ -125,6 +125,15 @@ fn flutter_channel_args(channel: &str) -> [&str; 2] {
     ["channel", channel]
 }
 
+/// The `dart_sdk_arch` of the Flutter SDK archive for this CPU.
+pub(crate) fn flutter_arch() -> &'static str {
+    if cfg!(target_arch = "aarch64") {
+        "arm64"
+    } else {
+        "x64"
+    }
+}
+
 pub(crate) fn flutter_platform(os: &str) -> Result<FlutterPlatform, String> {
     match os {
         "macos" => Ok(FlutterPlatform {

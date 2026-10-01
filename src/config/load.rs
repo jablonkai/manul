@@ -1,4 +1,5 @@
 use crate::app::download::is_sha256_hex;
+use crate::app::pins::pin_labels;
 use crate::config::legacy::parse_recovering;
 use crate::config::validate::{
     valid_agent_name, valid_android_sdk_package, valid_init_brew_entry, valid_repo_content_path,
@@ -13,26 +14,20 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Labels the pinned-installer path (`install_script`/`install_script_args`
-/// and the Flutter SDK zip pin) in src/app/bootstrap.rs and src/app/installer.rs actually recognizes for
-/// `pin_sha256` entries ("label|sha256"). Keep in sync with the pin_label
-/// literals used there so documentation and runtime support cannot drift.
-const PIN_SHA256_LABELS: &[&str] = &[
-    "android", "gen-ai", "homebrew", "sdkman", "rustup", "flutter",
-];
-
 fn pin_sha256_entries(value: toml::Value, source: &str, key: &str) -> Result<Vec<String>, String> {
     let entries = strings(value, source, key)?;
     let mut pins = Vec::with_capacity(entries.len());
     for entry in &entries {
         match entry.split_once('|') {
-            Some((label, hash)) if PIN_SHA256_LABELS.contains(&label) && is_sha256_hex(hash) => {
+            Some((label, hash))
+                if pin_labels().any(|known| known == label) && is_sha256_hex(hash) =>
+            {
                 pins.push(format!("{label}|{}", hash.to_ascii_lowercase()));
             }
             _ => {
                 return Err(format!(
                     "manul: {source}: '{key}' entry '{entry}' must be 'label|sha256' with a 64-character hex SHA-256 and label one of: {}",
-                    PIN_SHA256_LABELS.join(", ")
+                    pin_labels().collect::<Vec<_>>().join(", ")
                 ));
             }
         }

@@ -487,7 +487,7 @@ fn typed_uninstall_uses_native_tools_and_removes_config_entries() {
     );
     make_executable(
         &bin.join("mas"),
-        "#!/bin/sh\nif [ \"$1\" = list ]; then printf '%s App\\n' \"$2\"; exit 0; fi\nprintf 'mas %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n",
+        "#!/bin/sh\nif [ \"$1\" = list ]; then printf '497799835  App One  (1.0)\\n497799836  App Two  (2.0)\\n'; exit 0; fi\nprintf 'mas %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n",
     );
     make_executable(
         &bin.join("code"),

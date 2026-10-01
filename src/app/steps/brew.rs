@@ -95,42 +95,119 @@ pub(crate) fn brew_item_installed(kind: &str, package: &str) -> bool {
     }
 }
 
-pub(crate) fn mas_app_installed(package: &str) -> bool {
-    Command::new("mas")
-        .args(["list", package])
-        .output()
-        .ok()
-        .is_some_and(|output| output.status.success() && !output.stdout.is_empty())
+/// Runs `program args` and returns its stdout, or `None` if it could not be
+/// spawned or exited unsuccessfully.
+fn list_stdout(program: &str, args: &[&str]) -> Option<String> {
+    let output = Command::new(program).args(args).output().ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-pub(crate) fn vscode_extension_installed(extension: &str) -> bool {
+/// App Store ids from `mas list`, whose lines look like
+/// `497799835  Xcode  (15.0)`. The whole list is read and matched by id,
+/// rather than passing the id to `mas list`, so the answer does not depend on
+/// whether a given `mas` version filters by a positional id (issue #266).
+fn parse_mas_ids(stdout: &str) -> HashSet<String> {
+    stdout
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .filter(|id| id.bytes().all(|b| b.is_ascii_digit()))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn mas_installed_ids() -> Option<HashSet<String>> {
+    list_stdout("mas", &["list"]).map(|stdout| parse_mas_ids(&stdout))
+}
+
+/// Lower-cased extension ids from `code --list-extensions`.
+fn parse_vscode_extensions(stdout: &str) -> HashSet<String> {
+    stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
+fn vscode_installed_extensions() -> Option<HashSet<String>> {
+    list_stdout("code", &["--list-extensions"]).map(|stdout| parse_vscode_extensions(&stdout))
+}
+
+/// Configured extensions may pin a version (`publisher.name@1.2.3`); the
+/// listing only has the id.
+fn vscode_extension_listed(installed: &HashSet<String>, extension: &str) -> bool {
     let extension = extension.split_once('@').map_or(extension, |(id, _)| id);
-    Command::new("code")
-        .arg("--list-extensions")
-        .output()
-        .ok()
-        .is_some_and(|output| {
-            output.status.success()
-                && String::from_utf8_lossy(&output.stdout)
-                    .lines()
-                    .any(|installed| installed.trim().eq_ignore_ascii_case(extension))
-        })
+    installed.contains(&extension.to_ascii_lowercase())
 }
 
-pub(crate) fn whalebrew_installed_command(image: &str) -> Option<String> {
-    let output = Command::new("whalebrew").arg("list").output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    String::from_utf8_lossy(&output.stdout)
+/// `(command, image)` pairs from `whalebrew list`.
+fn parse_whalebrew_list(stdout: &str) -> Vec<(String, String)> {
+    stdout
         .lines()
         .filter_map(|line| {
             let mut fields = line.split_whitespace();
-            Some((fields.next()?, fields.next()?))
+            Some((fields.next()?.to_owned(), fields.next()?.to_owned()))
         })
-        .find_map(|(command, installed_image)| {
-            (installed_image == image).then(|| command.to_owned())
-        })
+        .collect()
+}
+
+fn whalebrew_installed_images() -> Option<Vec<(String, String)>> {
+    list_stdout("whalebrew", &["list"]).map(|stdout| parse_whalebrew_list(&stdout))
+}
+
+fn whalebrew_command_for(installed: &[(String, String)], image: &str) -> Option<String> {
+    installed
+        .iter()
+        .find(|(_, installed_image)| installed_image == image)
+        .map(|(command, _)| command.clone())
+}
+
+/// What one `mas list`, `code --list-extensions` or `whalebrew list` reports
+/// as installed, so a step checks all of its configured items with a single
+/// listing instead of one subprocess per item (issue #266). A failed listing
+/// counts every item as not installed, as the per-item checks always did.
+enum ExtraInventory {
+    Mas(HashSet<String>),
+    Vscode(HashSet<String>),
+    Whalebrew(Vec<(String, String)>),
+    Unavailable,
+}
+
+impl ExtraInventory {
+    fn load(kind: &str) -> Self {
+        let loaded = match kind {
+            "mas" => mas_installed_ids().map(Self::Mas),
+            "vscode" => vscode_installed_extensions().map(Self::Vscode),
+            "whalebrew" => whalebrew_installed_images().map(Self::Whalebrew),
+            _ => None,
+        };
+        loaded.unwrap_or(Self::Unavailable)
+    }
+
+    fn installed(&self, package: &str) -> bool {
+        match self {
+            Self::Mas(ids) => ids.contains(package),
+            Self::Vscode(extensions) => vscode_extension_listed(extensions, package),
+            Self::Whalebrew(images) => whalebrew_command_for(images, package).is_some(),
+            Self::Unavailable => false,
+        }
+    }
+}
+
+pub(crate) fn mas_app_installed(package: &str) -> bool {
+    mas_installed_ids().is_some_and(|ids| ids.contains(package))
+}
+
+pub(crate) fn vscode_extension_installed(extension: &str) -> bool {
+    vscode_installed_extensions()
+        .is_some_and(|installed| vscode_extension_listed(&installed, extension))
+}
+
+pub(crate) fn whalebrew_installed_command(image: &str) -> Option<String> {
+    whalebrew_command_for(&whalebrew_installed_images()?, image)
 }
 
 fn brew_summary_item(kind: &str, package: &str) -> String {
@@ -251,11 +328,12 @@ impl App {
             self.runner.skip("mas apps", "mas CLI not installed");
             return;
         }
+        let inventory = ExtraInventory::load("mas");
         for app in self.config.brew_mas.clone() {
             self.install_extra_item(
                 "mas",
                 &app,
-                mas_app_installed(&app),
+                inventory.installed(&app),
                 "mas",
                 ["install", app.as_str()],
             );
@@ -270,11 +348,12 @@ impl App {
                 .skip("VS Code extensions", "code CLI not installed");
             return;
         }
+        let inventory = ExtraInventory::load("vscode");
         for extension in self.config.brew_vscode.clone() {
             self.install_extra_item(
                 "vscode",
                 &extension,
-                vscode_extension_installed(&extension),
+                inventory.installed(&extension),
                 "code",
                 ["--install-extension", extension.as_str()],
             );
@@ -289,11 +368,12 @@ impl App {
                 .skip("Whalebrew images", "whalebrew CLI not installed");
             return;
         }
+        let inventory = ExtraInventory::load("whalebrew");
         for image in self.config.brew_whalebrew.clone() {
             self.install_extra_item(
                 "whalebrew",
                 &image,
-                whalebrew_installed_command(&image).is_some(),
+                inventory.installed(&image),
                 "whalebrew",
                 ["install", image.as_str()],
             );
@@ -388,14 +468,9 @@ impl App {
                 .skip("whalebrew update", "docker CLI not installed");
             return;
         }
+        let inventory = ExtraInventory::load(kind);
         for package in packages {
-            let installed = match kind {
-                "mas" => mas_app_installed(&package),
-                "vscode" => vscode_extension_installed(&package),
-                "whalebrew" => whalebrew_installed_command(&package).is_some(),
-                _ => false,
-            };
-            if !installed {
+            if !inventory.installed(&package) {
                 self.runner.skip(
                     format!("{kind} {package}"),
                     "not installed (run brew-install)",
@@ -715,5 +790,133 @@ esac
         let attempted = labels(ResultKind::DryRun);
         assert_eq!(attempted.len(), 1, "{attempted:?}");
         assert!(attempted[0].contains("missing-formula"));
+    }
+
+    #[test]
+    fn extra_listings_parse_installed_items() {
+        let mas = parse_mas_ids(
+            "497799835  Xcode         (15.0)\n  409183694 Keynote (14.1)\nNo installed apps found\n",
+        );
+        assert_eq!(
+            mas,
+            HashSet::from(["497799835".to_owned(), "409183694".to_owned()])
+        );
+
+        let vscode = parse_vscode_extensions("Rust-Lang.rust-analyzer\n\nesbenp.prettier-vscode\n");
+        assert!(vscode_extension_listed(&vscode, "rust-lang.rust-analyzer"));
+        assert!(vscode_extension_listed(
+            &vscode,
+            "esbenp.prettier-vscode@10.1.0"
+        ));
+        assert!(!vscode_extension_listed(&vscode, "ms-python.python"));
+
+        let whalebrew = parse_whalebrew_list("COMMAND  IMAGE\nwget  whalebrew/wget\n");
+        assert_eq!(
+            whalebrew_command_for(&whalebrew, "whalebrew/wget").as_deref(),
+            Some("wget")
+        );
+        assert_eq!(whalebrew_command_for(&whalebrew, "whalebrew/curl"), None);
+    }
+
+    #[cfg(unix)]
+    fn write_fake_lister(bin_dir: &Path, name: &str, listing: &str) {
+        fs::create_dir_all(bin_dir).unwrap();
+        let path = bin_dir.join(name);
+        let script =
+            format!("#!/bin/sh\necho \"{name} $*\" >> \"$FAKE_EXTRA_LOG\"\nprintf '{listing}'\n");
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extra_items_are_listed_once_per_step() {
+        // GitHub issue #266: one listing per step, however many items.
+        let _lock = PATH_ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let bin_dir = dir.path().join("bin");
+        write_fake_lister(&bin_dir, "mas", "111  One  (1.0)\\n222  Two  (2.0)\\n");
+        write_fake_lister(&bin_dir, "code", "pub.one\\npub.two\\n");
+        write_fake_lister(&bin_dir, "whalebrew", "COMMAND  IMAGE\\none  img/one\\n");
+        write_fake_lister(&bin_dir, "docker", "");
+        let log_path = dir.path().join("extra.log");
+        fs::write(&log_path, "").unwrap();
+        let _path = EnvVarGuard::set("PATH", prepend_to_path(&bin_dir));
+        let _log = EnvVarGuard::set("FAKE_EXTRA_LOG", log_path.clone().into());
+
+        let mut app = App {
+            config: Config {
+                brew_mas: vec!["111".into(), "222".into(), "333".into()],
+                brew_vscode: vec!["pub.one".into(), "Pub.Two@1.0".into(), "pub.three".into()],
+                brew_whalebrew: vec!["img/one".into(), "img/two".into()],
+                brew_taps: Vec::new(),
+                brew_brews: Vec::new(),
+                brew_casks: Vec::new(),
+                legacy_brew_packages: Vec::new(),
+                ..Config::default()
+            },
+            runner: Runner::new(true),
+            brew_checked: false,
+            self_updated: false,
+            xcode_done: false,
+            chezmoi_done: false,
+        };
+        app.brew_install();
+        app.brew_extra_update("mas");
+        app.brew_extra_update("vscode");
+        app.brew_extra_update("whalebrew");
+
+        let log = fs::read_to_string(&log_path).unwrap();
+        assert_eq!(
+            log.lines().collect::<Vec<_>>(),
+            [
+                "mas list",
+                "code --list-extensions",
+                "whalebrew list",
+                "mas list",
+                "code --list-extensions",
+                "whalebrew list",
+            ],
+            "unexpected invocations:\n{log}"
+        );
+
+        let labels = |kind: ResultKind| -> Vec<String> {
+            app.runner
+                .results
+                .iter()
+                .filter(|r| r.kind == kind)
+                .map(|r| r.label.clone())
+                .collect()
+        };
+        let skipped = labels(ResultKind::Skipped);
+        for label in [
+            "mas 111",
+            "mas 222",
+            "vscode pub.one",
+            "vscode Pub.Two@1.0",
+            "whalebrew img/one",
+            "mas 333",
+            "vscode pub.three",
+            "whalebrew img/two",
+        ] {
+            assert!(skipped.iter().any(|l| l == label), "{label}: {skipped:?}");
+        }
+        let attempted = labels(ResultKind::DryRun);
+        for label in [
+            "mas 333",
+            "vscode pub.three",
+            "whalebrew img/two",
+            "mas update 111",
+            "mas update 222",
+            "vscode update pub.one",
+            "vscode update Pub.Two@1.0",
+            "whalebrew update img/one",
+        ] {
+            assert!(
+                attempted.iter().any(|l| l == label),
+                "{label}: {attempted:?}"
+            );
+        }
+        assert_eq!(attempted.len(), 8, "{attempted:?}");
     }
 }

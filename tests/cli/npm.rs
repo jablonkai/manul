@@ -267,6 +267,7 @@ fn init_reinstalls_npm_packages_whose_exact_pin_changed() {
         .env("FAKE_NPM_ROOT", &root)
         .env("HOME", dir.path())
         .env("PATH", &bin)
+        .env("MANUL_INIT_SYSTEM_PATH", "")
         .env_remove("HOMEBREW_PREFIX")
         .args(["--dry-run", "init", "--only", "npm-tools"])
         .output()

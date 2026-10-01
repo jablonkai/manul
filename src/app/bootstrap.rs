@@ -4,8 +4,40 @@ use crate::app::steps::configured_step_disabled;
 use crate::config::home_dir;
 use crate::runner::{ResultKind, RunResult, have};
 use std::env;
-use std::path::PathBuf;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// Private environment variable replacing the system tool directories `init`
+/// puts on `PATH` ([`DEFAULT_SYSTEM_PATHS`]) with a `PATH`-style list; an
+/// empty value adds none. Tests use it to keep host tools out of reach.
+const INIT_SYSTEM_PATH_ENV: &str = "MANUL_INIT_SYSTEM_PATH";
+
+/// Where Homebrew (Apple silicon, then Intel) puts the tools `init` installs.
+const DEFAULT_SYSTEM_PATHS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
+
+/// The `PATH` `init` runs with: `~/.local/bin`, `~/.cargo/bin`, the system
+/// directories (`system` when set, else [`DEFAULT_SYSTEM_PATHS`]) and the
+/// Flutter SDK, ahead of the inherited `current` `PATH`.
+fn init_path(
+    home: &Path,
+    flutter_dir: &Path,
+    system: Option<&OsStr>,
+    current: Option<&OsStr>,
+) -> Vec<PathBuf> {
+    let mut paths = vec![home.join(".local/bin"), home.join(".cargo/bin")];
+    match system {
+        Some(system) => {
+            paths.extend(env::split_paths(system).filter(|p| !p.as_os_str().is_empty()))
+        }
+        None => paths.extend(DEFAULT_SYSTEM_PATHS.iter().map(PathBuf::from)),
+    }
+    paths.push(flutter_dir.join("bin"));
+    if let Some(current) = current {
+        paths.extend(env::split_paths(current));
+    }
+    paths
+}
 
 impl App {
     /// Bootstraps the toolchain. Sub-actions that belong to a step listed in
@@ -20,16 +52,12 @@ impl App {
                 return;
             }
         };
-        let mut paths = vec![
-            home.join(".local/bin"),
-            home.join(".cargo/bin"),
-            PathBuf::from("/opt/homebrew/bin"),
-            PathBuf::from("/usr/local/bin"),
-            self.config.flutter_dir.join("bin"),
-        ];
-        if let Some(current) = env::var_os("PATH") {
-            paths.extend(env::split_paths(&current));
-        }
+        let paths = init_path(
+            &home,
+            &self.config.flutter_dir,
+            env::var_os(INIT_SYSTEM_PATH_ENV).as_deref(),
+            env::var_os("PATH").as_deref(),
+        );
         if let Ok(path) = env::join_paths(paths) {
             // manul is single-threaded, so no other thread can concurrently
             // read or mutate the process environment.
@@ -237,5 +265,51 @@ impl App {
             self.runner
                 .command(format!("install {label}"), installer, args);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn init_path_defaults_to_homebrew_dirs_ahead_of_current_path() {
+        let paths = init_path(
+            Path::new("/h"),
+            Path::new("/f"),
+            None,
+            Some(OsStr::new("/usr/bin")),
+        );
+        let expected: Vec<PathBuf> = [
+            "/h/.local/bin",
+            "/h/.cargo/bin",
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/f/bin",
+            "/usr/bin",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+        assert_eq!(paths, expected);
+    }
+
+    #[test]
+    fn init_path_system_override_replaces_or_drops_homebrew_dirs() {
+        let paths = init_path(Path::new("/h"), Path::new("/f"), Some(OsStr::new("")), None);
+        let expected: Vec<PathBuf> = ["/h/.local/bin", "/h/.cargo/bin", "/f/bin"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        assert_eq!(paths, expected);
+
+        let paths = init_path(
+            Path::new("/h"),
+            Path::new("/f"),
+            Some(OsStr::new("/a:/b")),
+            None,
+        );
+        assert_eq!(paths[2..4], [PathBuf::from("/a"), PathBuf::from("/b")]);
+        assert!(!paths.iter().any(|p| p.starts_with("/opt/homebrew")));
     }
 }

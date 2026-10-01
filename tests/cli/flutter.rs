@@ -172,6 +172,7 @@ fn init_dry_run_leaves_zprofile_untouched() {
             .env("MANUL_CONFIG_DIR", &config)
             .env("HOME", &home)
             .env("PATH", &bin)
+            .env("MANUL_INIT_SYSTEM_PATH", "")
             .env_remove("HOMEBREW_PREFIX")
             .args(["--dry-run", "init", "--only", "flutter"])
             .output()

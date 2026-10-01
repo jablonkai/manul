@@ -98,7 +98,7 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
     if options.init && !resuming {
         app.runner
             .step("Init: install the full toolchain from scratch");
-        app.init(options.chezmoi_repo.as_deref());
+        app.init(options.chezmoi_repo.as_deref(), &options.skip);
     }
     let steps = ordered_steps(&app.config);
     for step in &steps[resume_index(&steps, resuming)..] {

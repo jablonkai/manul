@@ -632,7 +632,11 @@ Ownership and security:
 ## Bootstrap and security
 
 `manul init` installs missing tools idempotently, then continues with the normal
-step run. Remote Homebrew, Android, gen-ai, SDKMAN, and rustup installers are downloaded to a
+step run. `--skip` also applies to the bootstrap: `manul init --skip xcode,chezmoi`
+neither applies dotfiles nor installs/selects Xcode. The skippable sub-actions
+are `chezmoi`, `rust`, `cargo-tools`, `android`, `mise-projects`,
+`brew-install`, `npm-tools`, `pipx`, `flutter`, `sdk` and `xcode`; `--only`
+does not narrow the bootstrap. Remote Homebrew, Android, gen-ai, SDKMAN, and rustup installers are downloaded to a
 temporary file, optionally checked against `pin_sha256`, syntax-checked, and
 only then executed. Flutter is always verified against the SHA-256 in the
 official release manifest, with an optional additional user pin.

@@ -8,7 +8,11 @@ use std::path::PathBuf;
 use std::process::Command;
 
 impl App {
-    pub(crate) fn init(&mut self, chezmoi_repo: Option<&str>) {
+    /// Bootstraps the toolchain. Sub-actions that belong to a step listed in
+    /// `skip` (`--skip`) are recorded as skipped instead of run: an explicit
+    /// `--skip` wins over everything else.
+    pub(crate) fn init(&mut self, chezmoi_repo: Option<&str>, skip: &[String]) {
+        let skipped = |id: &str| skip.iter().any(|s| s == id);
         let home = match home_dir() {
             Ok(h) => h,
             Err(e) => {
@@ -60,12 +64,20 @@ impl App {
         }
         // Dotfiles first, so a chezmoi-managed config.toml (reloaded after
         // apply) drives the remaining installs and steps.
-        self.chezmoi_init(chezmoi_repo);
-        if !have("rustup") {
+        if skipped("chezmoi") {
+            self.skip_init_action("chezmoi init", "chezmoi");
+        } else {
+            self.chezmoi_init(chezmoi_repo);
+        }
+        if skipped("rust") {
+            self.skip_init_action("install Rust toolchain", "rust");
+        } else if !have("rustup") {
             self.install_script_args("rustup", "Rust toolchain", "https://sh.rustup.rs", &["-y"]);
         }
         if !self.config.cargo_tools.is_empty() || self.config.cargo_update_all {
-            if !have("cargo") {
+            if skipped("cargo-tools") {
+                self.skip_init_action("install cargo-update", "cargo-tools");
+            } else if !have("cargo") {
                 self.runner
                     .skip("install cargo-update", "cargo not installed");
             } else if have("cargo-install-update") {
@@ -76,7 +88,9 @@ impl App {
                     .command("install cargo-update", "cargo", ["install", "cargo-update"]);
             }
         }
-        if have("android") {
+        if skipped("android") {
+            self.skip_init_action("install Android CLI", "android");
+        } else if have("android") {
             self.runner.skip("install Android CLI", "already installed");
         } else {
             let os = if cfg!(target_os = "macos") {
@@ -95,7 +109,7 @@ impl App {
                 &format!("https://dl.google.com/android/cli/latest/{os}_{arch}/install.sh"),
             );
         }
-        if have("android") {
+        if !skipped("android") && have("android") {
             self.runner.command("android init", "android", ["init"]);
             let mut args = vec!["sdk".to_owned(), "install".to_owned()];
             args.extend(self.config.android_sdk_packages.clone());
@@ -124,10 +138,16 @@ impl App {
             }
         }
         // mise is only needed by the opt-in `mise-projects` step.
-        if !configured_step_disabled(&self.config, "mise-projects") {
+        if skipped("mise-projects") {
+            self.skip_init_action("install mise", "mise-projects");
+        } else if !configured_step_disabled(&self.config, "mise-projects") {
             self.ensure("mise", "mise", "brew", &["install", "mise"]);
         }
-        self.brew_install();
+        if skipped("brew-install") {
+            self.skip_init_action("install configured Homebrew packages", "brew-install");
+        } else {
+            self.brew_install();
+        }
         for entry in self.config.rtk_agents.clone() {
             let parts: Vec<_> = entry.split('|').collect();
             if parts.len() == 3 && have(parts[1]) {
@@ -147,22 +167,28 @@ impl App {
                 "https://picsart.com/gen-ai-cli/install.sh",
             );
         }
-        if have("npm") {
+        if skipped("npm-tools") {
+            self.skip_init_action("install npm tools", "npm-tools");
+        } else if have("npm") {
             self.npm_tools(false);
         }
-        if have("pipx") && !have("markitdown") {
+        if skipped("pipx") {
+            self.skip_init_action("pipx install markitdown[all]", "pipx");
+        } else if have("pipx") && !have("markitdown") {
             self.runner.command(
                 "pipx install markitdown[all]",
                 "pipx",
                 ["install", "markitdown[all]"],
             );
         }
-        if !have("flutter") {
+        if skipped("flutter") {
+            self.skip_init_action("install Flutter SDK", "flutter");
+        } else if !have("flutter") {
             self.install_flutter();
         } else {
             self.runner.skip("install Flutter SDK", "already installed");
         }
-        if self.config.flutter_dir.join("bin/flutter").is_file() {
+        if !skipped("flutter") && self.config.flutter_dir.join("bin/flutter").is_file() {
             let line = format!(
                 "export PATH=\"{}/bin:$PATH\"",
                 self.config.flutter_dir.display()
@@ -186,12 +212,22 @@ impl App {
                 self.runner.fail("update ~/.zprofile", e);
             }
         }
-        if home.join(".sdkman/bin/sdkman-init.sh").is_file() {
+        if skipped("sdk") {
+            self.skip_init_action("install SDKMAN", "sdk");
+        } else if home.join(".sdkman/bin/sdkman-init.sh").is_file() {
             self.runner.skip("install SDKMAN", "already installed");
         } else {
             self.install_script("sdkman", "SDKMAN", "https://get.sdkman.io");
         }
-        self.xcode(false);
+        if skipped("xcode") {
+            self.skip_init_action("install/select Xcode", "xcode");
+        } else {
+            self.xcode(false);
+        }
+    }
+    /// Records an `init` sub-action as skipped because its step is in `--skip`.
+    fn skip_init_action(&mut self, label: &str, id: &str) {
+        self.runner.skip(label, format!("skipped (--skip {id})"));
     }
     fn ensure(&mut self, command: &str, label: &str, installer: &str, args: &[&str]) {
         if have(command) {

@@ -234,6 +234,41 @@ fn init_does_not_reinitialize_existing_chezmoi_source() {
 
 #[cfg(unix)]
 #[test]
+fn init_honours_skip_for_its_sub_actions() {
+    let (output, log) = run_chezmoi(
+        "[chezmoi]\nrepo = \"user/dotfiles\"\n[xcode]\nversion = \"26.0\"\n",
+        &[
+            "--dry-run",
+            "init",
+            "--chezmoi-repo",
+            CHEZMOI_REPO,
+            "--skip",
+            "xcode,chezmoi,sdk",
+            "--only",
+            "rust",
+        ],
+        true,
+        false,
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(chezmoi_calls(&log).is_empty(), "{log}");
+    assert!(!stdout.contains("$ chezmoi"), "{stdout}");
+    assert!(!stdout.contains("xcodes"), "{stdout}");
+    assert!(!stdout.contains("get.sdkman.io"), "{stdout}");
+    for (label, id) in [
+        ("chezmoi init", "chezmoi"),
+        ("install/select Xcode", "xcode"),
+        ("install SDKMAN", "sdk"),
+    ] {
+        assert!(
+            stdout.contains(&format!("{label} — skipped (--skip {id})")),
+            "{stdout}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn init_without_chezmoi_repo_leaves_chezmoi_alone() {
     let (output, log) = run_chezmoi("", &["--dry-run", "init", "--only", "rust"], true, false);
     assert!(chezmoi_calls(&log).is_empty(), "{log}");

@@ -208,9 +208,24 @@ impl Config {
             ..Self::default()
         };
         let path = c.user_config();
-        if path.is_file() {
-            c.apply_file(&path)?;
-        } else if c.config_dir.join("config.sh").is_file() {
+        // An existing entry that is not a regular file once symlinks are
+        // followed (a dangling symlink, a directory) is an error, never a
+        // silent fallback to the embedded defaults.
+        let present = match fs::symlink_metadata(&path) {
+            Ok(_) => match fs::metadata(&path) {
+                Ok(meta) if meta.is_file() => {
+                    c.apply_file(&path)?;
+                    true
+                }
+                Ok(_) => {
+                    return Err(format!("manul: {}: not a regular file", path.display()));
+                }
+                Err(e) => return Err(format!("manul: {}: {e}", path.display())),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(format!("manul: {}: {e}", path.display())),
+        };
+        if !present && c.config_dir.join("config.sh").is_file() {
             eprintln!(
                 "manul: WARNING: legacy config at {} is no longer loaded — migrate it to {} ('manul config' creates a template)",
                 c.config_dir.join("config.sh").display(),

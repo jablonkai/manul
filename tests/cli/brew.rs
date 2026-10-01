@@ -546,3 +546,40 @@ fn typed_uninstall_uses_native_tools_and_removes_config_entries() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn brew_install_saves_only_user_entries_and_keeps_comments() {
+    // GitHub issue #247: saving copied every embedded default into the user
+    // file, dropped comments under [brew], and failed on a dotted brew key.
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(
+        &bin.join("brew"),
+        "#!/bin/sh\n[ \"$1 $2 $3\" = \"list --cask docker\" ] && exit 0\nexit 1\n",
+    );
+    let path = config.join("config.toml");
+    fs::write(&path, "# my settings\nbrew.mas = []\n# keep me\n").unwrap();
+
+    for _ in 0..2 {
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("PATH", &bin)
+            .args(["brew", "install", "--cask", "docker"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let saved = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        saved,
+        "# my settings\nbrew.mas = []\nbrew.casks = [\n  \"docker\",\n]\n# keep me\n"
+    );
+}

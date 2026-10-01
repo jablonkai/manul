@@ -7,7 +7,8 @@ mod sections;
 mod template;
 mod validate;
 
-pub(crate) use legacy::{misplaced_root_settings, table_header};
+pub(crate) use legacy::normalize_legacy_brew_toml;
+pub(crate) use load::is_root_key;
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;

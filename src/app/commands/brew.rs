@@ -2,11 +2,14 @@ use crate::app::paths::write_atomic;
 use crate::app::steps::brew::{
     brew_item_installed, mas_app_installed, vscode_extension_installed, whalebrew_installed_command,
 };
-use crate::config::{Config, USER_CONFIG_TEMPLATE, table_header, valid_brew_package};
+use crate::config::{
+    Config, USER_CONFIG_TEMPLATE, is_root_key, normalize_legacy_brew_toml, valid_brew_package,
+};
 use crate::runner::have;
 use std::fs;
 use std::io;
 use std::process::Command;
+use toml_edit::{Array, DocumentMut, Item, Table, Value};
 
 pub(crate) fn brew_command(config: &mut Config, args: &[String]) -> Result<i32, String> {
     let usage = "usage: manul brew install|update|uninstall [--]TYPE PACKAGE\n\
@@ -375,10 +378,14 @@ fn save_brew(config: &mut Config) -> Result<(), String> {
     write_brew_config(config)
 }
 
-/// Rewrites the user's `[brew]` table from `config`'s current in-memory
-/// state (no classification — that is `migrate_legacy_brew_packages`'s job).
-/// Split out from `save_brew` so the on-disk rendering/round-trip can be unit
-/// tested without invoking a real `brew` process.
+/// Updates the user's `[brew]` table in place from `config`'s current
+/// in-memory state (no classification — that is
+/// `migrate_legacy_brew_packages`'s job). Only the user layer is written: a
+/// key is updated when the user file already sets it, or added when its new
+/// value differs from the embedded default, so untouched defaults are never
+/// copied into the user file. Comments, other tables and the rest of the
+/// layout are preserved. Split out from `save_brew` so the on-disk
+/// rendering/round-trip can be unit tested without invoking a real `brew`.
 fn write_brew_config(config: &mut Config) -> Result<(), String> {
     fs::create_dir_all(&config.config_dir).map_err(|e| e.to_string())?;
     let path = config.user_config();
@@ -387,61 +394,226 @@ fn write_brew_config(config: &mut Config) -> Result<(), String> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => USER_CONFIG_TEMPLATE.into(),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
+    let mut doc = match text.parse::<DocumentMut>() {
+        Ok(doc) => doc,
+        Err(original) => normalize_legacy_brew_toml(&text)
+            .and_then(|normalized| normalized.parse::<DocumentMut>().ok())
+            .ok_or_else(|| format!("{}: {original}", path.display()))?,
+    };
+    let defaults = Config::default();
+    if doc.get("brew").is_none() {
+        let mut table = Table::new();
+        if !doc.to_string().trim().is_empty() {
+            table.decor_mut().set_prefix("\n");
+        }
+        doc.insert("brew", Item::Table(table));
+    }
+    let Some(brew) = doc.get_mut("brew").and_then(Item::as_table_like_mut) else {
+        return Err(format!("{}: [brew] must be a table", path.display()));
+    };
     // Older manul versions could mis-save root-level settings after [brew];
-    // `Config::apply_str` already recovers those into memory. Since the
-    // rewrite below discards every physical line inside [brew], capture the
-    // recognized ones here so they get written back at the root instead of
-    // being silently dropped.
-    let recovered = crate::config::misplaced_root_settings(&text)?;
-    let mut out = Vec::new();
-    let mut in_brew = false;
-    for line in text.lines() {
-        if let Some(name) = table_header(line) {
-            in_brew = name == "brew";
-            if in_brew {
-                continue;
+    // `Config::apply_str` already recovers those into memory. Move them back
+    // to the root so they are neither lost nor left inside [brew].
+    let misplaced: Vec<String> = brew
+        .iter()
+        .map(|(key, _)| key.to_owned())
+        .filter(|key| is_root_key(key))
+        .collect();
+    let mut recovered = Vec::new();
+    for key in misplaced {
+        if let Some(item) = brew.remove(&key) {
+            recovered.push((key, item));
+        }
+    }
+    // The legacy `packages` key replaced taps/brews/casks; its entries now
+    // live in typed keys (or `unresolved_packages`), so those keys are
+    // written explicitly to keep overriding the defaults.
+    let migrated_legacy = brew.remove("packages").is_some();
+    // (key and its aliases, new value, embedded default, always write)
+    type BrewList<'a> = (&'a [&'a str], &'a Vec<String>, &'a Vec<String>, bool);
+    let lists: [BrewList; 7] = [
+        (
+            &["taps", "tap"],
+            &config.brew_taps,
+            &defaults.brew_taps,
+            migrated_legacy,
+        ),
+        (
+            &["brews", "formulas"],
+            &config.brew_brews,
+            &defaults.brew_brews,
+            migrated_legacy,
+        ),
+        (
+            &["casks"],
+            &config.brew_casks,
+            &defaults.brew_casks,
+            migrated_legacy,
+        ),
+        (&["mas"], &config.brew_mas, &defaults.brew_mas, false),
+        (
+            &["vscode"],
+            &config.brew_vscode,
+            &defaults.brew_vscode,
+            false,
+        ),
+        (
+            &["whalebrew"],
+            &config.brew_whalebrew,
+            &defaults.brew_whalebrew,
+            false,
+        ),
+        (
+            &["unresolved_packages"],
+            &config.legacy_brew_packages,
+            &defaults.legacy_brew_packages,
+            false,
+        ),
+    ];
+    for (keys, values, default, pinned) in lists {
+        match keys.iter().find(|key| brew.contains_key(key)) {
+            Some(&key) if key == "unresolved_packages" && values.is_empty() => {
+                brew.remove(key);
             }
-        }
-        if !in_brew {
-            out.push(line.to_owned());
+            Some(&key) => {
+                let item = brew.get_mut(key).expect("key was just found");
+                set_string_array(item, values);
+            }
+            None if pinned || values != default => {
+                brew.insert(keys[0], Item::Value(multiline_array(values)));
+            }
+            None => {}
         }
     }
-    if !recovered.is_empty() {
-        let mut table = toml::Table::new();
-        for (key, value) in recovered {
-            table.insert(key, value);
+    for (key, item) in recovered {
+        if !doc.contains_key(&key) {
+            doc.insert(&key, item);
         }
-        let rendered = toml::to_string(&table)
-            .map_err(|e| format!("failed to render recovered settings: {e}"))?
-            .trim_end()
-            .to_owned();
-        // Root keys must precede the first table header, or they would
-        // silently land inside whichever table happens to come last.
-        let at = out
-            .iter()
-            .position(|line| table_header(line).is_some())
-            .unwrap_or(0);
-        out.splice(at..at, [rendered, String::new()]);
     }
-    out.push(String::new());
-    out.push("[brew]".into());
-    for (key, values) in [
-        ("taps", &config.brew_taps),
-        ("brews", &config.brew_brews),
-        ("casks", &config.brew_casks),
-        ("mas", &config.brew_mas),
-        ("vscode", &config.brew_vscode),
-        ("whalebrew", &config.brew_whalebrew),
-        ("unresolved_packages", &config.legacy_brew_packages),
-    ] {
-        out.push(format!("{key} = ["));
-        out.extend(values.iter().map(|v| format!("  \"{v}\",")));
-        out.push("]".into());
-    }
-    let rendered = format!("{}\n", out.join("\n"));
+    let rendered = doc.to_string();
     toml::from_str::<toml::Table>(&rendered)
         .map_err(|e| format!("refusing to write invalid Homebrew configuration: {e}"))?;
     write_atomic(&path, rendered.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// A multi-line `[\n  "a",\n  "b",\n]` string array.
+fn multiline_array(values: &[String]) -> Value {
+    let mut array = Array::new();
+    for value in values {
+        array.push_formatted(Value::from(value.as_str()).decorated("\n  ", ""));
+    }
+    if !values.is_empty() {
+        array.set_trailing_comma(true);
+        array.set_trailing("\n");
+    }
+    Value::Array(array).decorated(" ", "")
+}
+
+/// Sets `item` to the string array `values`. When the change only removes
+/// and appends entries, the existing array is edited in place so its
+/// remaining elements, their comments and its layout survive; otherwise
+/// (or for a non-array value) it is rebuilt.
+fn set_string_array(item: &mut Item, values: &[String]) {
+    let Some(value) = item.as_value_mut() else {
+        *item = Item::Value(multiline_array(values));
+        return;
+    };
+    let decor = value.decor().clone();
+    if let Some(array) = value.as_array_mut() {
+        let current: Option<Vec<String>> = array
+            .iter()
+            .map(|v| v.as_str().map(str::to_owned))
+            .collect();
+        if let Some(current) = current {
+            if current == values {
+                return;
+            }
+            let kept: Vec<&String> = current.iter().filter(|v| values.contains(v)).collect();
+            if !kept.is_empty()
+                && kept.len() <= values.len()
+                && kept.iter().zip(values).all(|(a, b)| *a == b)
+            {
+                remove_unlisted(array, values);
+                let last_prefix = array
+                    .iter()
+                    .last()
+                    .and_then(|last| last.decor().prefix())
+                    .and_then(|p| p.as_str())
+                    .unwrap_or("")
+                    .to_owned();
+                // A lone first element usually has no leading space.
+                let prefix = if last_prefix.is_empty() {
+                    " ".to_owned()
+                } else {
+                    last_prefix
+                };
+                // A comment after the last element's comma lives in the
+                // array's trailing decor; keep it on that element's line.
+                let trailing = array.trailing().as_str().unwrap_or("").to_owned();
+                let mut first_prefix = prefix.clone();
+                if values.len() > kept.len()
+                    && trailing.contains('#')
+                    && let Some(cut) = trailing.rfind('\n')
+                {
+                    first_prefix = format!("{}{prefix}", &trailing[..cut]);
+                    array.set_trailing(&trailing[cut..]);
+                }
+                for (i, value) in values[kept.len()..].iter().enumerate() {
+                    let prefix = if i == 0 { &first_prefix } else { &prefix };
+                    array
+                        .push_formatted(Value::from(value.as_str()).decorated(prefix.as_str(), ""));
+                }
+                return;
+            }
+        }
+    }
+    let mut rebuilt = multiline_array(values);
+    *rebuilt.decor_mut() = decor;
+    *value = rebuilt;
+}
+
+/// Removes the elements of `array` not in `values`. A comment after the
+/// previous element's comma is stored at the start of the removed element's
+/// prefix; it is handed on to whatever now follows that element.
+fn remove_unlisted(array: &mut Array, values: &[String]) {
+    // Splits a prefix into the end of the previous line and the rest.
+    fn split(prefix: &str) -> (&str, &str) {
+        prefix
+            .find('\n')
+            .map_or(("", prefix), |at| prefix.split_at(at))
+    }
+    let mut i = 0;
+    while i < array.len() {
+        let keep = array
+            .get(i)
+            .and_then(Value::as_str)
+            .is_some_and(|s| values.iter().any(|v| v == s));
+        if keep {
+            i += 1;
+            continue;
+        }
+        let removed = array.remove(i);
+        let prefix = removed.decor().prefix().and_then(|p| p.as_str());
+        let (head, _) = split(prefix.unwrap_or(""));
+        if head.trim().is_empty() {
+            continue;
+        }
+        let head = head.to_owned();
+        match array.get_mut(i) {
+            Some(next) => {
+                let next_prefix = next.decor().prefix().and_then(|p| p.as_str());
+                let (_, rest) = split(next_prefix.unwrap_or(""));
+                let joined = format!("{head}{rest}");
+                next.decor_mut().set_prefix(joined);
+            }
+            None => {
+                let trailing = array.trailing().as_str().unwrap_or("");
+                let (_, rest) = split(trailing);
+                let joined = format!("{head}{rest}");
+                array.set_trailing(joined);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -777,5 +949,81 @@ mod tests {
         save_brew(&mut reloaded).unwrap();
         let resaved = fs::read_to_string(&path).unwrap();
         assert!(resaved.contains("source_repo"));
+    }
+
+    /// Loads `text` as the user config, applies `change`, saves, and returns
+    /// the saved file.
+    fn save_with(text: &str, change: impl Fn(&mut Config)) -> (tempfile::TempDir, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config {
+            config_dir: dir.path().to_path_buf(),
+            ..Config::default()
+        };
+        let path = config.user_config();
+        fs::write(&path, text).unwrap();
+        config.apply_file(&path).unwrap();
+        change(&mut config);
+        write_brew_config(&mut config).unwrap();
+        let saved = fs::read_to_string(&path).unwrap();
+        (dir, saved)
+    }
+
+    #[test]
+    fn write_brew_config_writes_only_the_user_layer() {
+        // GitHub issue #247: the first save copied every embedded default
+        // tap/brew into the user file and dropped the template's comments.
+        let (dir, saved) = save_with(USER_CONFIG_TEMPLATE, |c| {
+            c.brew_casks.push("docker".to_string());
+        });
+        let parsed: toml::Table = toml::from_str(&saved).unwrap();
+        let brew = parsed["brew"].as_table().unwrap();
+        assert_eq!(brew.keys().collect::<Vec<_>>(), ["casks"], "{saved}");
+        assert_eq!(brew["casks"][0].as_str(), Some("docker"));
+        assert!(saved.contains("#brews = [\"jq\", \"ffmpeg\"]"), "{saved}");
+        assert!(saved.contains("#[cargo]"), "{saved}");
+        let mut reloaded = Config {
+            config_dir: dir.path().to_path_buf(),
+            ..Config::default()
+        };
+        reloaded.apply_file(&reloaded.user_config()).unwrap();
+        assert_eq!(reloaded.brew_brews, Config::default().brew_brews);
+        assert_eq!(reloaded.brew_taps, Config::default().brew_taps);
+    }
+
+    #[test]
+    fn write_brew_config_is_idempotent() {
+        let text = "source_repo = \"me/x\"\n\n[brew]\n# my tools\nbrews = [\n  \"jq\", # json\n]\n\n# trailing note\n";
+        let (_dir, first) = save_with(text, |c| c.brew_brews.push("gh".to_string()));
+        assert!(first.contains("\"jq\", # json"), "{first}");
+        assert!(first.contains("# my tools"), "{first}");
+        assert!(first.contains("# trailing note"), "{first}");
+        let (_dir, second) = save_with(&first, |_| {});
+        assert_eq!(first, second);
+        let (_dir, removed) = save_with(&first, |c| c.brew_brews.retain(|b| b != "gh"));
+        assert_eq!(removed, text);
+    }
+
+    #[test]
+    fn write_brew_config_edits_inline_and_dotted_brew_tables() {
+        // GitHub issue #247 (BUG-20): appending a second [brew] table to an
+        // inline or dotted one produced a duplicate key and the save failed.
+        for text in ["brew = { brews = [\"jq\"] }\n", "brew.brews = [\"jq\"]\n"] {
+            let (_dir, saved) = save_with(text, |c| c.brew_brews.push("gh".to_string()));
+            let parsed: toml::Table = toml::from_str(&saved).unwrap();
+            let brews = parsed["brew"]["brews"].as_array().unwrap();
+            assert_eq!(brews.len(), 2, "{saved}");
+            assert_eq!(brews[1].as_str(), Some("gh"), "{saved}");
+        }
+    }
+
+    #[test]
+    fn write_brew_config_appends_brew_table_after_a_blank_line() {
+        let (_dir, saved) = save_with("source_repo = \"me/x\"\n", |c| {
+            c.brew_mas.push("497799835".to_string());
+        });
+        assert_eq!(
+            saved,
+            "source_repo = \"me/x\"\n\n[brew]\nmas = [\n  \"497799835\",\n]\n"
+        );
     }
 }

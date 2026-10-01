@@ -39,11 +39,21 @@ jobs:
       - run: cargo run -- --list
 
   check-tag-matches-version:
-    name: Tag matches Cargo.toml version
+    name: Release source and version
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - run: |
+        with:
+          # Full history so the commit can be checked against origin/main.
+          fetch-depth: 0
+      - name: Commit is on main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_SHA is not on main; releases are only built from main"
+            exit 1
+          fi
+      - name: Tag matches Cargo.toml version
+        run: |
           tag_version="${RELEASE_TAG#v}"
           cargo_version=$(grep -m1 '^version' Cargo.toml | sed -E 's/version = "(.*)"/\1/')
           if [ "$tag_version" != "$cargo_version" ]; then
@@ -52,55 +62,84 @@ jobs:
           fi
 
   build:
-    name: Build (${{ matrix.os }})
+    name: Build (${{ matrix.target }})
     needs: [verify, check-tag-matches-version]
     strategy:
       matrix:
         include:
           - os: macos-latest
-            asset_name: manul-macos
+            target: aarch64-apple-darwin
           - os: ubuntu-latest
-            asset_name: manul-linux
+            target: x86_64-unknown-linux-gnu
     runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
+      ASSET: manul-${{ matrix.target }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           toolchain: stable
+          targets: ${{ matrix.target }}
       # No build cache here: a poisoned cache must not reach release assets.
-      - run: cargo build --release --locked
-      - run: cp target/release/manul "${{ matrix.asset_name }}"
+      - run: cargo build --release --locked --target "$TARGET"
+      - run: cp "target/$TARGET/release/manul" "$ASSET"
+      # Runs the release profile (lto, strip), which is not exercised elsewhere.
+      - name: Smoke test
+        run: |
+          expected="manul ${RELEASE_TAG#v}"
+          actual=$("./$ASSET" --version)
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::$ASSET --version printed '$actual', expected '$expected'"
+            exit 1
+          fi
       - name: Checksum
         run: |
           if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum "${{ matrix.asset_name }}" > "${{ matrix.asset_name }}.sha256"
+            sha256sum "$ASSET" > "$ASSET.sha256"
           else
-            shasum -a 256 "${{ matrix.asset_name }}" > "${{ matrix.asset_name }}.sha256"
+            shasum -a 256 "$ASSET" > "$ASSET.sha256"
           fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: ${{ matrix.asset_name }}
+          name: ${{ env.ASSET }}
           path: |
-            ${{ matrix.asset_name }}
-            ${{ matrix.asset_name }}.sha256
+            ${{ env.ASSET }}
+            ${{ env.ASSET }}.sha256
 
   publish:
     name: Publish release
     needs: [build]
     runs-on: ubuntu-latest
+    # tag.yml must grant these same permissions to its nested release job.
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
           merge-multiple: true
-      - env:
+      # Attested here rather than in `build` so the OIDC token is never exposed
+      # to build scripts. Artifact attestations need a public repository or
+      # GitHub Enterprise Cloud, so on a private repository a failure here only
+      # warns. Verify with: gh attestation verify <asset> --repo <owner>/<repo>
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        continue-on-error: ${{ github.event.repository.private }}
+        with:
+          subject-path: |
+            dist/manul-aarch64-apple-darwin
+            dist/manul-x86_64-unknown-linux-gnu
+      - name: Create release
+        env:
           GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           # --target only applies when the tag does not exist yet (workflow_call).
           gh release create "$RELEASE_TAG" dist/* \
-            --repo "${{ github.repository }}" \
+            --repo "$REPOSITORY" \
             --target "$GITHUB_SHA" \
             --title "$RELEASE_TAG" \
             --generate-notes

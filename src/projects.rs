@@ -156,6 +156,9 @@ fn parse_literals(rhs: &str) -> Result<Vec<String>, String> {
                 if c == '$' || c == '`' || c == '\\' {
                     return Err("expansion and escapes are forbidden".into());
                 }
+                if c.is_control() {
+                    return Err("control characters are forbidden".into());
+                }
                 word.push(c);
             } else if c.is_whitespace() {
                 break;
@@ -550,6 +553,22 @@ mod tests {
         ] {
             assert!(parse(text).is_err(), "accepted {text}");
         }
+    }
+    #[test]
+    fn rejects_control_characters_in_quoted_literals() {
+        for text in [
+            "EXTRA_SKILLS=(\"gh:o/r|x\" \"\u{1b}[2K\r  extra skills: (none)\")",
+            "SKILL_GROUPS=('base\u{1b}[8m')",
+            "TARGETS=(\"agents\u{7}\")",
+            "SKILL_GROUPS=(\"a\tb\")",
+            "SKILL_GROUPS=('\u{9b}2K')",
+            "SKILL_GROUPS=(\"a\u{0}\")",
+        ] {
+            let err = parse(text).expect_err(text);
+            assert!(err.contains("control characters"), "{text:?}: {err}");
+        }
+        // Unquoted control characters were already rejected as unsafe.
+        assert!(parse("SKILL_GROUPS=(base\u{1b}[2K)").is_err());
     }
     #[test]
     fn registry_roundtrip_is_idempotent() {

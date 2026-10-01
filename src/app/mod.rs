@@ -25,6 +25,7 @@ use crate::app::steps::{
 use crate::config::{AutoRegister, Config};
 use crate::projects::{ProjectConfig, Registry};
 use crate::runner::Runner;
+use crate::skills;
 use crate::{VERSION, projects};
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::Path;
@@ -204,10 +205,18 @@ fn confirm_registration(
         if values.is_empty() {
             "(none)".to_owned()
         } else {
-            values.join(", ")
+            values
+                .iter()
+                .map(|v| skills::escape_control(v))
+                .collect::<Vec<_>>()
+                .join(", ")
         }
     };
-    writeln!(output, "found unregistered project: {}", root.display())?;
+    writeln!(
+        output,
+        "found unregistered project: {}",
+        skills::escape_control(&root.display().to_string())
+    )?;
     writeln!(output, "  skill groups: {}", list(&project.groups))?;
     writeln!(output, "  extra skills: {}", list(&project.skills))?;
     writeln!(
@@ -252,6 +261,29 @@ mod tests {
         assert!(out.contains("skill groups: flutter, firebase"));
         assert!(out.contains("extra skills: gh:owner/repo|skills/x"));
         assert!(out.ends_with("Register this project? [y/N] "));
+    }
+
+    #[test]
+    fn confirm_registration_escapes_control_characters() {
+        let project = ProjectConfig {
+            skills: vec!["\u{1b}[2K\r  extra skills: (none)".into()],
+            ..ProjectConfig::default()
+        };
+        let mut out = Vec::new();
+        confirm_registration(
+            Path::new("/home/me/\u{1b}[8mproject"),
+            &project,
+            &mut "n\n".as_bytes(),
+            &mut out,
+        )
+        .unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(!out.contains('\u{1b}') && !out.contains('\r'), "{out:?}");
+        assert!(out.contains("project: /home/me/\\u{1b}[8mproject"), "{out}");
+        assert!(
+            out.contains("extra skills: \\u{1b}[2K\\r  extra skills: (none)"),
+            "{out}"
+        );
     }
 
     #[test]

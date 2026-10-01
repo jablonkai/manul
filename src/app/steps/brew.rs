@@ -28,8 +28,10 @@ impl BrewInventory {
             casks: brew_list_lines(["list", "--cask"])?,
         })
     }
-    /// Mirrors `brew_item_installed`'s per-kind lookup semantics, but as an
-    /// in-memory set membership check instead of a subprocess call.
+    /// In-memory approximation of `brew_item_installed`'s per-kind lookup.
+    /// A miss is not authoritative for formulae/casks: listings omit aliases
+    /// (`python3`, `gnupg2`) and tap-qualified cask names, so callers confirm
+    /// misses with `installed` (GitHub issue #244).
     fn contains(&self, kind: &str, package: &str) -> bool {
         match kind {
             "tap" => self.taps.contains(package),
@@ -37,6 +39,13 @@ impl BrewInventory {
             "brew" => self.formulae.contains(package),
             _ => self.formulae.contains(package) || self.casks.contains(package),
         }
+    }
+    /// Fast in-memory check, falling back to the per-item `brew list` check
+    /// on a formula/cask miss so aliases and tap-qualified casks count as
+    /// installed. `brew tap` output is exactly what the inventory holds, so
+    /// a tap miss is final.
+    fn installed(&self, kind: &str, package: &str) -> bool {
+        self.contains(kind, package) || (kind != "tap" && brew_item_installed(kind, package))
     }
 }
 
@@ -193,7 +202,8 @@ impl App {
         } else {
             // Load the tap/formula/cask inventory once and check every
             // configured entry against it in memory, instead of shelling out
-            // to `brew` per item (see GitHub issue #123). If the inventory
+            // to `brew` per item (see GitHub issue #123); only misses are
+            // re-checked per item (issue #244). If the inventory
             // itself fails to load, fall back to the old per-item subprocess
             // checks so behavior/output is unchanged on error.
             let inventory = if configured.is_empty() {
@@ -203,7 +213,7 @@ impl App {
             };
             for (kind, package) in configured {
                 let installed = match &inventory {
-                    Some(inventory) => inventory.contains(kind, &package),
+                    Some(inventory) => inventory.installed(kind, &package),
                     None => brew_item_installed(kind, &package),
                 };
                 if installed {
@@ -454,7 +464,7 @@ case "$1" in
         printf '%s\n' $FAKE_BREW_FORMULAE
         exit 0
       fi
-      case " $FAKE_BREW_FORMULAE " in
+      case " $FAKE_BREW_FORMULAE $FAKE_BREW_ALIASES " in
         *" $3 "*) exit 0 ;;
         *) exit 1 ;;
       esac
@@ -464,7 +474,7 @@ case "$1" in
         printf '%s\n' $FAKE_BREW_CASKS
         exit 0
       fi
-      case " $FAKE_BREW_CASKS " in
+      case " $FAKE_BREW_CASKS $FAKE_BREW_ALIASES " in
         *" $3 "*) exit 0 ;;
         *) exit 1 ;;
       esac
@@ -546,12 +556,23 @@ esac
         };
         app.brew_install();
 
+        // 3 inventory calls (tap, list --formula, list --cask), then one
+        // confirming `brew list` per formula/cask miss (two for the legacy
+        // entry); inventory hits and tap misses cost nothing extra.
         let log = fs::read_to_string(&log_path).unwrap();
-        let invocations = log.lines().count();
+        let invocations: Vec<&str> = log.lines().collect();
         assert_eq!(
-            invocations, 3,
-            "expected exactly 3 brew invocations (tap, list --formula, list --cask) \
-             for the inventory load regardless of package count, got:\n{log}"
+            invocations,
+            [
+                "tap",
+                "list --formula --full-name",
+                "list --cask",
+                "list --formula missing-formula",
+                "list --cask missing-cask",
+                "list --formula missing-legacy",
+                "list --cask missing-legacy",
+            ],
+            "unexpected brew invocations:\n{log}"
         );
 
         let skipped: Vec<&str> = app
@@ -643,5 +664,56 @@ esac
             .map(|r| r.label.as_str())
             .collect();
         assert!(attempted.iter().any(|l| l.contains("missing-formula")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn brew_install_treats_aliases_and_tap_qualified_casks_as_installed() {
+        // GitHub issue #244: `brew list` output omits formula aliases and
+        // tap-qualified cask names, but `brew list --formula python3` and
+        // `brew list --cask user/tap/foo` succeed.
+        let _lock = PATH_ENV_LOCK.lock().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let bin_dir = dir.path().join("bin");
+        write_fake_brew(&bin_dir);
+        let log_path = dir.path().join("brew.log");
+        fs::write(&log_path, "").unwrap();
+
+        let _path = EnvVarGuard::set("PATH", prepend_to_path(&bin_dir));
+        let _log = EnvVarGuard::set("FAKE_BREW_LOG", log_path.clone().into());
+        let _taps = EnvVarGuard::set("FAKE_BREW_TAPS", "".into());
+        let _formulae = EnvVarGuard::set("FAKE_BREW_FORMULAE", "python@3.14".into());
+        let _casks = EnvVarGuard::set("FAKE_BREW_CASKS", "foo".into());
+        let _aliases = EnvVarGuard::set("FAKE_BREW_ALIASES", "python3 user/tap/foo".into());
+
+        let mut app = App {
+            config: Config {
+                brew_taps: Vec::new(),
+                brew_brews: vec!["python3".into(), "missing-formula".into()],
+                brew_casks: vec!["user/tap/foo".into()],
+                ..Config::default()
+            },
+            runner: Runner::new(true),
+            brew_checked: false,
+            self_updated: false,
+            xcode_done: false,
+            chezmoi_done: false,
+        };
+        app.brew_install();
+
+        let labels = |kind: ResultKind| -> Vec<String> {
+            app.runner
+                .results
+                .iter()
+                .filter(|r| r.kind == kind)
+                .map(|r| r.label.clone())
+                .collect()
+        };
+        let skipped = labels(ResultKind::Skipped);
+        assert!(skipped.iter().any(|l| l.contains("python3")));
+        assert!(skipped.iter().any(|l| l.contains("user/tap/foo")));
+        let attempted = labels(ResultKind::DryRun);
+        assert_eq!(attempted.len(), 1, "{attempted:?}");
+        assert!(attempted[0].contains("missing-formula"));
     }
 }

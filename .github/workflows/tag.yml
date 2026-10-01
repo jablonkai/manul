@@ -1,0 +1,63 @@
+name: Auto release
+
+# Releases the current Cargo.toml version when main reaches a version that has
+# no `v<version>` tag yet. Older versions are never backfilled.
+#
+# A tag pushed with GITHUB_TOKEN would not trigger release.yml, so this
+# workflow calls release.yml directly. The tag is not created here: release.yml
+# creates it together with the GitHub Release (`gh release create --target`)
+# only after verification and builds pass, so a failed run leaves no tag behind
+# and the next push to main (or a manual dispatch) retries.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+jobs:
+  detect:
+    name: Detect untagged version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      missing: ${{ steps.version.outputs.missing }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | sed -E 's/version = "(.*)"/\1/')
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::unexpected Cargo.toml version: $version"
+            exit 1
+          fi
+          tag="v$version"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if err=$(gh api "repos/${{ github.repository }}/git/ref/tags/$tag" 2>&1 >/dev/null); then
+            echo "$tag already exists; nothing to release."
+            echo "missing=false" >> "$GITHUB_OUTPUT"
+          elif printf '%s' "$err" | grep -q 'HTTP 404'; then
+            echo "$tag does not exist; releasing $GITHUB_SHA."
+            echo "missing=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::could not check for $tag: $err"
+            exit 1
+          fi
+
+  release:
+    name: Release
+    needs: detect
+    if: needs.detect.outputs.missing == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.detect.outputs.tag }}

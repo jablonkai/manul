@@ -4,9 +4,20 @@ on:
   push:
     tags:
       - "v*.*.*"
+  # Called by tag.yml when main reaches an untagged Cargo version. The tag does
+  # not exist yet in that case; `publish` creates it at the calling commit.
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag to create, e.g. v1.2.3
+        required: true
+        type: string
 
 permissions:
   contents: read
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   verify:
@@ -33,10 +44,10 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: |
-          tag_version="${GITHUB_REF_NAME#v}"
+          tag_version="${RELEASE_TAG#v}"
           cargo_version=$(grep -m1 '^version' Cargo.toml | sed -E 's/version = "(.*)"/\1/')
           if [ "$tag_version" != "$cargo_version" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match Cargo.toml version $cargo_version"
+            echo "::error::tag $RELEASE_TAG does not match Cargo.toml version $cargo_version"
             exit 1
           fi
 
@@ -87,7 +98,9 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${{ github.ref_name }}" dist/* \
+          # --target only applies when the tag does not exist yet (workflow_call).
+          gh release create "$RELEASE_TAG" dist/* \
             --repo "${{ github.repository }}" \
-            --title "${{ github.ref_name }}" \
+            --target "$GITHUB_SHA" \
+            --title "$RELEASE_TAG" \
             --generate-notes

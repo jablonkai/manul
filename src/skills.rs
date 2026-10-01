@@ -25,6 +25,21 @@ pub struct ResolvedSkills {
 /// Repository `android:` entries are installed from.
 pub const ANDROID_REPO: &str = "android/skills";
 
+/// Escapes control characters (ESC, CR, BEL, C1 controls, ...) so untrusted
+/// text printed to a terminal shows exactly what it contains instead of
+/// moving the cursor or erasing earlier output.
+pub fn escape_control(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_control() {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Resolves the selected groups plus extras into installable skills.
 /// Entries are deduplicated by their target directory, the skill basename:
 /// the same skill repeated is installed once, while the same basename with a
@@ -54,7 +69,11 @@ pub fn resolve(
             Some((existing, _)) if *existing == canonical => false,
             Some((_, first)) => {
                 out.conflicts.push(format!(
-                    "conflicting skill entries for '{name}': {first} and {entry}; keeping {first}"
+                    "conflicting skill entries for '{}': {} and {}; keeping {}",
+                    escape_control(name),
+                    escape_control(first),
+                    escape_control(entry),
+                    escape_control(first)
                 ));
                 false
             }
@@ -69,8 +88,10 @@ pub fn resolve(
         }
         if let Some(spec) = entry.strip_prefix("gh:") {
             let Some((repo, rest)) = spec.split_once('|') else {
-                out.warnings
-                    .push(format!("skipping malformed gh: skill entry: {entry}"));
+                out.warnings.push(format!(
+                    "skipping malformed gh: skill entry: {}",
+                    escape_control(&entry)
+                ));
                 continue;
             };
             let (path, version) = match rest.rsplit_once('@') {
@@ -78,8 +99,10 @@ pub fn resolve(
                 None => (rest, None),
             };
             if !valid_repo(repo) || !valid_skill_path(path) || !version.is_none_or(valid_version) {
-                out.warnings
-                    .push(format!("skipping malformed gh: skill entry: {entry}"));
+                out.warnings.push(format!(
+                    "skipping malformed gh: skill entry: {}",
+                    escape_control(&entry)
+                ));
             } else if claim(&mut out, skill_name(path), format!("{repo}|{rest}"), &entry) {
                 out.github.push(GithubSkill {
                     repo: repo.into(),
@@ -89,14 +112,18 @@ pub fn resolve(
             }
         } else if let Some(name) = entry.strip_prefix("android:") {
             if !valid_android_name(name) {
-                out.warnings
-                    .push(format!("skipping malformed android: skill entry: {entry}"));
+                out.warnings.push(format!(
+                    "skipping malformed android: skill entry: {}",
+                    escape_control(&entry)
+                ));
             } else if claim(&mut out, name, format!("{ANDROID_REPO}|{name}"), &entry) {
                 out.android.push(name.into());
             }
         } else {
-            out.warnings
-                .push(format!("skipping skill entry with unknown prefix: {entry}"));
+            out.warnings.push(format!(
+                "skipping skill entry with unknown prefix: {}",
+                escape_control(&entry)
+            ));
         }
     }
     out

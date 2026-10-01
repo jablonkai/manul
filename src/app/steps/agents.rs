@@ -63,11 +63,15 @@ impl App {
         // An unknown group fails only itself: record it for the summary and
         // keep syncing every skill the known groups and extras resolved to.
         let step = match (project, android_only) {
-            (Some((root, _)), _) => format!("project {}", root.display()),
+            (Some((root, _)), _) => format!(
+                "project {}",
+                skills::escape_control(&root.display().to_string())
+            ),
             (None, true) => "android skills".to_owned(),
             (None, false) => "skills".to_owned(),
         };
         for group in &resolved.unknown_groups {
+            let group = skills::escape_control(group);
             eprintln!(
                 "warning: unknown skill group '{group}' skipped; syncing the remaining groups"
             );

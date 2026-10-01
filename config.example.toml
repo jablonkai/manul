@@ -238,8 +238,9 @@ steps = [
 # recorded at install time. `uv tool upgrade --all` is never run, so other uv
 # tools are left alone, and a tool whose executable is already provided by
 # pipx is not installed with uv (pipx tools stay with the `pipx` step).
-# Changing the constraint of an installed tool is not re-applied by upgrade;
-# run `uv tool install '<new spec>'` once.
+# When an installed tool's recorded constraint or extras no longer match its
+# spec (added, removed or changed), it is reinstalled with
+# `uv tool install --force <spec>`.
 # Specs: `name`, optionally `[extra,...]`, optionally comma-separated
 # constraints (`==`, `!=`, `<=`, `>=`, `<`, `>`, `~=`, `===`); no leading '-',
 # whitespace, control characters, URLs, paths or environment markers.

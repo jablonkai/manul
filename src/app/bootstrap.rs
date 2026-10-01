@@ -1,5 +1,6 @@
 use crate::app::App;
 use crate::app::paths::{append_line_once, contains_line};
+use crate::app::pins::{ANDROID, GEN_AI, HOMEBREW, RUSTUP, SDKMAN};
 use crate::app::steps::configured_step_disabled;
 use crate::config::home_dir;
 use crate::runner::{ResultKind, RunResult, have};
@@ -82,13 +83,7 @@ impl App {
         if have("brew") {
             self.runner.skip("install Homebrew", "already installed");
         } else {
-            self.install_script_env(
-                "homebrew",
-                "Homebrew",
-                "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh",
-                &[],
-                &[("NONINTERACTIVE", "1")],
-            );
+            self.install_remote(&HOMEBREW, &[], &[("NONINTERACTIVE", "1")]);
         }
         // Dotfiles first, so a chezmoi-managed config.toml (reloaded after
         // apply) drives the remaining installs and steps.
@@ -100,7 +95,7 @@ impl App {
         if skipped("rust") {
             self.skip_init_action("install Rust toolchain", "rust");
         } else if !have("rustup") {
-            self.install_script_args("rustup", "Rust toolchain", "https://sh.rustup.rs", &["-y"]);
+            self.install_remote(&RUSTUP, &["-y"], &[]);
         }
         if !self.config.cargo_tools.is_empty() || self.config.cargo_update_all {
             if skipped("cargo-tools") {
@@ -121,21 +116,7 @@ impl App {
         } else if have("android") {
             self.runner.skip("install Android CLI", "already installed");
         } else {
-            let os = if cfg!(target_os = "macos") {
-                "darwin"
-            } else {
-                "linux"
-            };
-            let arch = if cfg!(target_arch = "aarch64") {
-                "arm64"
-            } else {
-                "x86_64"
-            };
-            self.install_script(
-                "android",
-                "Android CLI",
-                &format!("https://dl.google.com/android/cli/latest/{os}_{arch}/install.sh"),
-            );
+            self.install_remote(&ANDROID, &[], &[]);
         }
         if !skipped("android") && have("android") {
             self.runner.command("android init", "android", ["init"]);
@@ -189,11 +170,7 @@ impl App {
             self.runner
                 .skip("install Picsart gen-ai CLI", "already installed");
         } else {
-            self.install_script(
-                "gen-ai",
-                "Picsart gen-ai CLI",
-                "https://picsart.com/gen-ai-cli/install.sh",
-            );
+            self.install_remote(&GEN_AI, &[], &[]);
         }
         if skipped("npm-tools") {
             self.skip_init_action("install npm tools", "npm-tools");
@@ -245,7 +222,7 @@ impl App {
         } else if home.join(".sdkman/bin/sdkman-init.sh").is_file() {
             self.runner.skip("install SDKMAN", "already installed");
         } else {
-            self.install_script("sdkman", "SDKMAN", "https://get.sdkman.io");
+            self.install_remote(&SDKMAN, &[], &[]);
         }
         if skipped("xcode") {
             self.skip_init_action("install/select Xcode", "xcode");

@@ -24,9 +24,8 @@ pub(crate) fn curl_shell_args() -> String {
     CURL_ARGS.join(" ")
 }
 
-/// Downloads a small text document (a release manifest or release metadata)
-/// into memory; `what` names it in error messages.
-pub(crate) fn fetch_text(url: &str, what: &str, headers: &[&str]) -> Result<String, String> {
+/// Downloads `url` into memory; `what` names it in error messages.
+pub(crate) fn fetch_bytes(url: &str, what: &str, headers: &[&str]) -> Result<Vec<u8>, String> {
     let mut command = Command::new("curl");
     command.args(CURL_ARGS);
     for header in headers {
@@ -40,7 +39,14 @@ pub(crate) fn fetch_text(url: &str, what: &str, headers: &[&str]) -> Result<Stri
     if !output.status.success() {
         return Err(format!("could not download {what} ({})", output.status));
     }
-    String::from_utf8(output.stdout).map_err(|_| format!("{what} is not valid UTF-8"))
+    Ok(output.stdout)
+}
+
+/// Downloads a small text document (a release manifest or release metadata)
+/// into memory; `what` names it in error messages.
+pub(crate) fn fetch_text(url: &str, what: &str, headers: &[&str]) -> Result<String, String> {
+    String::from_utf8(fetch_bytes(url, what, headers)?)
+        .map_err(|_| format!("{what} is not valid UTF-8"))
 }
 
 /// Why a [`fetch_text_with_status`] download failed: the HTTP status when
@@ -138,12 +144,17 @@ pub(crate) fn is_sha256_hex(value: &str) -> bool {
     value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-pub fn verify_sha(label: &str, bytes: &[u8], pins: &[String]) -> Result<(), String> {
-    let Some(expected) = pins.iter().find_map(|x| {
+/// The hash `pins` (`label|sha256` entries) configures for `label`.
+pub(crate) fn configured_pin<'a>(pins: &'a [String], label: &str) -> Option<&'a str> {
+    pins.iter().find_map(|x| {
         x.split_once('|')
             .filter(|(l, _)| *l == label)
             .map(|(_, h)| h)
-    }) else {
+    })
+}
+
+pub fn verify_sha(label: &str, bytes: &[u8], pins: &[String]) -> Result<(), String> {
+    let Some(expected) = configured_pin(pins, label) else {
         return Ok(());
     };
     let actual = format!("{:x}", Sha256::digest(bytes));

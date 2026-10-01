@@ -11,6 +11,7 @@ mod init;
 mod macos;
 mod mise;
 mod npm;
+mod pins;
 mod projects;
 mod sdkman;
 mod self_update;

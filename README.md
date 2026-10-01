@@ -678,6 +678,15 @@ pin_sha256 = [
 ]
 ```
 
+`manul pins` downloads every pinnable installer (without running it) and
+prints a ready-to-paste `pin_sha256` array with their current SHA-256
+checksums. Entries not pinned yet are marked `# not pinned yet`, and entries
+whose checksum differs from the configured pin are marked `# CHANGED`. The
+`flutter` entry is the manifest checksum of the archive `init` would install
+for `flutter_version` on this platform. A failed download is reported as a
+comment line and makes the command exit non-zero. Review a changed installer
+before pinning it.
+
 Homebrew uses its upstream-recommended installer. The `self` step first reads
 the latest stable GitHub Release of `manul_repo` (drafts and prereleases are
 excluded; only `vMAJOR.MINOR.PATCH` tags are accepted) and compares it

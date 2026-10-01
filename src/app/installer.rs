@@ -1,13 +1,32 @@
 use crate::app::App;
-use crate::app::download::{CURL_ARGS, curl_shell_args, fetch_text, is_sha256_hex, verify_sha};
-use crate::app::steps::flutter::{FlutterRelease, flutter_platform, select_flutter_release};
+use crate::app::download::{
+    CURL_ARGS, configured_pin, curl_shell_args, fetch_text, is_sha256_hex, verify_sha,
+};
+use crate::app::pins::{FLUTTER, RemoteInstaller};
+use crate::app::steps::flutter::{
+    FlutterRelease, flutter_arch, flutter_platform, select_flutter_release,
+};
 use std::ffi::OsString;
 use std::{env, fs};
 
 impl App {
-    pub(crate) fn install_script(&mut self, pin_label: &str, label: &str, url: &str) {
-        self.install_script_args(pin_label, label, url, &[]);
+    /// Installs one of the pinnable [`INSTALLERS`](crate::app::pins::INSTALLERS)
+    /// scripts through [`Self::install_script_env`].
+    pub(crate) fn install_remote(
+        &mut self,
+        installer: &RemoteInstaller,
+        script_args: &[&str],
+        envs: &[(&str, &str)],
+    ) {
+        self.install_script_env(
+            installer.pin,
+            installer.name,
+            &installer.url(),
+            script_args,
+            envs,
+        );
     }
+    #[cfg(test)]
     pub(crate) fn install_script_args(
         &mut self,
         pin_label: &str,
@@ -106,21 +125,8 @@ impl App {
             );
             return;
         };
-        let arch = if cfg!(target_arch = "aarch64") {
-            "arm64"
-        } else {
-            "x64"
-        };
-        let pin = self
-            .config
-            .pin_sha256
-            .iter()
-            .find_map(|p| {
-                p.split_once('|')
-                    .filter(|(l, _)| *l == "flutter")
-                    .map(|(_, h)| h)
-            })
-            .unwrap_or("");
+        let arch = flutter_arch();
+        let pin = configured_pin(&self.config.pin_sha256, FLUTTER.pin).unwrap_or("");
         if !pin.is_empty() && !is_sha256_hex(pin) {
             self.runner
                 .fail(LABEL, "flutter pin must be a 64-character SHA-256");

@@ -5,9 +5,8 @@ use crate::config::validate::valid_brew_package;
 /// any recognized root-level keys that older manul versions mistakenly wrote
 /// inside `[brew]` back out of that table. Returns the resulting root table
 /// (with those keys already removed from `[brew]`) alongside the lifted
-/// key/value pairs, so callers can both apply them (`apply_str`) and, when
-/// rewriting the file on disk, physically move them back to the root instead
-/// of discarding them (`save_brew` in src/app/commands/brew.rs).
+/// key/value pairs, so `apply_str` can apply them. `save_brew`
+/// (src/app/commands/brew.rs) moves them back to the root on disk.
 pub(crate) fn parse_recovering(
     text: &str,
 ) -> Result<(toml::Table, Vec<(String, toml::Value)>), toml::de::Error> {
@@ -32,24 +31,9 @@ pub(crate) fn parse_recovering(
     Ok((root, misplaced))
 }
 
-/// Root-level settings recovered from a malformed `[brew]` block in `text`,
-/// e.g. `source_repo = "..."` written after `[brew]` by older manul versions.
-/// Used by `save_brew` (src/app/commands/brew.rs) to preserve them when it rewrites the file.
-/// A recovered key that also has a genuine top-level declaration elsewhere
-/// in `text` is dropped here, since re-emitting both would produce an
-/// invalid TOML file with a duplicate key; the existing top-level line is
-/// preserved as-is by the caller.
-pub(crate) fn misplaced_root_settings(text: &str) -> Result<Vec<(String, toml::Value)>, String> {
-    let (root, misplaced) = parse_recovering(text).map_err(|e| e.to_string())?;
-    Ok(misplaced
-        .into_iter()
-        .filter(|(key, _)| !root.contains_key(key))
-        .collect())
-}
-
 /// The table name when `line` is a TOML table header (`[name]` or
 /// `[[name]]`), optionally followed by a `# comment`.
-pub(crate) fn table_header(line: &str) -> Option<&str> {
+fn table_header(line: &str) -> Option<&str> {
     let rest = line.trim().strip_prefix('[')?;
     let (name, after) = match rest.strip_prefix('[') {
         Some(rest) => rest.split_once("]]")?,
@@ -59,7 +43,9 @@ pub(crate) fn table_header(line: &str) -> Option<&str> {
     (after.is_empty() || after.starts_with('#')).then(|| name.trim())
 }
 
-fn normalize_legacy_brew_toml(text: &str) -> Option<String> {
+/// Rewrites the malformed `[brew]` layout older manul versions wrote into
+/// valid TOML, or `None` when `text` needs no such repair.
+pub(crate) fn normalize_legacy_brew_toml(text: &str) -> Option<String> {
     let mut changed = false;
     let mut in_brew = false;
     let mut in_array = false;
@@ -202,25 +188,5 @@ mod tests {
         .unwrap();
         assert_eq!(c.source_repo, "other/repo");
         assert_eq!(c.brew_brews, vec!["jq"]);
-    }
-
-    #[test]
-    fn misplaced_root_settings_finds_keys_stuffed_inside_brew() {
-        let found =
-            misplaced_root_settings("[brew]\nbrews=[\"jq\"]\nsource_repo=\"other/repo\"").unwrap();
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].0, "source_repo");
-        assert_eq!(found[0].1.as_str(), Some("other/repo"));
-    }
-
-    #[test]
-    fn misplaced_root_settings_drops_keys_already_present_at_the_true_root() {
-        // Avoid ever rendering the same key twice at the root, which would
-        // make the rewritten file invalid TOML.
-        let found = misplaced_root_settings(
-            "source_repo=\"top\"\n[brew]\nbrews=[\"jq\"]\nsource_repo=\"other/repo\"",
-        )
-        .unwrap();
-        assert!(found.is_empty());
     }
 }

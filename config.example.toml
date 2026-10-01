@@ -117,7 +117,7 @@ steps = [
 # ---------------------------------------------------------------------------
 
 # Where manul updates itself from (the `self` step) and the installed copy
-# it overwrites.
+# it overwrites (an absolute path or one starting with ~/).
 #manul_repo = "jablonkai/manul"
 #manul_install_path = "/usr/local/bin/manul"
 

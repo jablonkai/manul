@@ -52,10 +52,27 @@ fn run_self_step_env(
         ),
     )
     .unwrap();
+    // The fake curl logs its argv and any config read from stdin (`-K -`),
+    // and answers like `-w "\n%{http_code}"`: FAKE_HTTP_STATUS (default 200)
+    // after the body, or a failure without a body when FAKE_RELEASE is unset.
     make_executable(
         &bin.join("curl"),
         "#!/bin/sh\nprintf 'curl %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n\
-         [ -n \"$FAKE_RELEASE\" ] || exit 22\nprintf '%s' \"$FAKE_RELEASE\"\n",
+         case \" $* \" in *' -K - '*) printf 'curl stdin %s\\n' \"$(/bin/cat)\" >> \"$MANUL_TEST_LOG\" ;; esac\n\
+         if [ -z \"$FAKE_RELEASE\" ]; then printf '\\n%s' \"${FAKE_HTTP_STATUS:-000}\"; exit 22; fi\n\
+         printf '%s\\n%s' \"$FAKE_RELEASE\" \"${FAKE_HTTP_STATUS:-200}\"\n",
+    );
+    // The fake gh answers `gh api` per FAKE_GH: `ok` prints FAKE_RELEASE,
+    // `404` fails like a missing/inaccessible release, anything else fails
+    // like an unauthenticated gh (manul then falls back to curl).
+    make_executable(
+        &bin.join("gh"),
+        "#!/bin/sh\nprintf 'gh %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n\
+         case \"$FAKE_GH\" in\n\
+           ok) printf '%s' \"$FAKE_RELEASE\" ;;\n\
+           404) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;\n\
+           *) echo 'To get started with GitHub CLI, please run:  gh auth login' >&2; exit 4 ;;\n\
+         esac\n",
     );
     // The fake build reports the requested tag's version unless
     // FAKE_BAD_BUILD asks for a binary that fails verification.
@@ -82,6 +99,8 @@ fn run_self_step_env(
         .env("PATH", &bin)
         .env_remove("MANUL_SELF_UPDATE_GUARD")
         .env_remove("MANUL_SELF_UPDATE_MARKER")
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
         .args(["--only", "self"])
         .args(extra_args)
         .envs(envs.iter().copied());
@@ -366,4 +385,88 @@ fn self_update_dry_run_does_not_query_releases() {
     assert_eq!(installed, "unchanged");
     assert_eq!(backup, "none");
     assert_eq!(entries, ["manul"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn self_update_skips_with_a_hint_when_release_metadata_is_not_accessible() {
+    for (envs, hint) in [
+        (vec![("FAKE_HTTP_STATUS", "404")], "gh auth login"),
+        (
+            vec![
+                ("FAKE_HTTP_STATUS", "404"),
+                ("GITHUB_TOKEN", "secret-token"),
+            ],
+            "GH_TOKEN/GITHUB_TOKEN can read",
+        ),
+        (vec![("FAKE_GH", "404")], "gh auth status"),
+    ] {
+        let SelfStep {
+            output,
+            log,
+            installed,
+            ..
+        } = run_self_step_env(None, &[], &envs);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{envs:?}: {stdout}");
+        assert!(stdout.contains("HTTP 404"), "{stdout}");
+        assert!(stdout.contains(hint), "{stdout}");
+        assert!(!stdout.contains("secret-token"), "{stdout}");
+        assert!(!log.contains("cargo"), "{log}");
+        assert_eq!(installed, "unchanged");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn self_update_sends_token_only_through_curl_stdin_config() {
+    for key in ["GH_TOKEN", "GITHUB_TOKEN"] {
+        let release = release_json("v0.0.1");
+        let step = run_self_step_env(Some(&release), &[], &[(key, "secret-token")]);
+        let stdout = String::from_utf8_lossy(&step.output.stdout);
+        assert!(step.output.status.success(), "{stdout}");
+        assert!(stdout.contains("up to date"), "{stdout}");
+        assert!(
+            step.log
+                .contains("curl stdin header = \"Authorization: Bearer secret-token\""),
+            "{}",
+            step.log
+        );
+        for line in step.log.lines().filter(|l| !l.starts_with("curl stdin ")) {
+            assert!(!line.contains("secret-token"), "{line}");
+        }
+        assert!(!stdout.contains("secret-token"), "{stdout}");
+    }
+    // Without a token nothing is read from stdin.
+    let step = run_self_step(Some(&release_json("v0.0.1")), &[], false);
+    assert!(!step.log.contains("-K"), "{}", step.log);
+    assert!(!step.log.contains("curl stdin"), "{}", step.log);
+}
+
+#[cfg(unix)]
+#[test]
+fn self_update_prefers_an_authenticated_gh_for_release_lookup() {
+    let release = release_json("v0.0.1");
+    let step = run_self_step_env(Some(&release), &[], &[("FAKE_GH", "ok")]);
+    let stdout = String::from_utf8_lossy(&step.output.stdout);
+    assert!(step.output.status.success(), "{stdout}");
+    assert!(stdout.contains("up to date"), "{stdout}");
+    assert!(
+        step.log.contains(
+            "gh api -H Accept: application/vnd.github+json repos/example/manul/releases/latest"
+        ),
+        "{}",
+        step.log
+    );
+    assert!(!step.log.contains("curl"), "{}", step.log);
+}
+
+#[cfg(unix)]
+#[test]
+fn self_update_still_fails_on_other_release_lookup_errors() {
+    let step = run_self_step_env(None, &[], &[("FAKE_HTTP_STATUS", "500")]);
+    let stdout = String::from_utf8_lossy(&step.output.stdout);
+    assert!(!step.output.status.success(), "{stdout}");
+    assert!(stdout.contains("HTTP 500"), "{stdout}");
+    assert!(!step.log.contains("cargo"), "{}", step.log);
 }

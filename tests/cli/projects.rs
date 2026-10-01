@@ -727,3 +727,61 @@ fn agents_dropped_from_config_are_reported_and_pruned_on_request() {
     assert!(agents.join("keep.md").is_file());
     assert!(agents.join("mine.md").is_file());
 }
+
+#[cfg(unix)]
+#[test]
+fn antigravity_skills_go_to_the_directory_every_antigravity_surface_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let home = dir.path().join("home");
+    let log = dir.path().join("gh.log");
+    for d in [&bin, &config, &home] {
+        fs::create_dir_all(d).unwrap();
+    }
+    make_executable(
+        &bin.join("gh"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+    fs::write(
+        config.join("config.toml"),
+        "enabled_groups = []\nextra_skills = [\"gh:o/r|skills/a\"]\nskill_targets = [\"antigravity\", \"common\"]\n",
+    )
+    .unwrap();
+    let run = || {
+        let _ = fs::remove_file(&log);
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("MANUL_TEST_LOG", &log)
+            .env("HOME", &home)
+            .env("PATH", &bin)
+            .args(["--only", "skills"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", summary(&output));
+        fs::read_to_string(&log).unwrap_or_default()
+    };
+    let antigravity = home.join(".gemini/config/skills");
+    let common = home.join(".agents/skills");
+
+    let calls = run();
+    for (agent, target) in [("antigravity", &antigravity), ("universal", &common)] {
+        let expected = format!(
+            "skill install o/r skills/a --agent {agent} --dir {} --force",
+            target.display()
+        );
+        assert!(calls.contains(&expected), "gh calls: {calls}");
+    }
+
+    // Once installed in both custom directories, each one is updated.
+    for target in [&antigravity, &common] {
+        fs::create_dir_all(target.join("a")).unwrap();
+        fs::write(target.join("a/SKILL.md"), "").unwrap();
+    }
+    let calls = run();
+    assert!(!calls.contains("skill install"), "gh calls: {calls}");
+    for target in [&antigravity, &common] {
+        let expected = format!("skill update a --dir {} --all", target.display());
+        assert!(calls.contains(&expected), "gh calls: {calls}");
+    }
+}

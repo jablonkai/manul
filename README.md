@@ -403,6 +403,12 @@ a symlink, and a failure to write it is recorded as a failure. An unreadable
 project registry fails the `projects` step, and an unresolvable `$HOME` fails
 the `skills`, `android-skills`, `agents` and `claude-md` steps.
 
+The `antigravity` target installs global skills into `~/.gemini/config/skills`
+and project skills into the workspace `.agents/skills`. Both are read by the
+Antigravity 2.0 app, the IDE and the `agy` CLI. Older manul versions used the
+IDE-only `~/.gemini/antigravity/skills`; the IDE and the 2.0 app still read it,
+so remove skills left there to avoid duplicates.
+
 ```bash
 SKILL_GROUPS=(flutter firebase)
 EXTRA_SKILLS=("gh:owner/repo|skills/my-skill")

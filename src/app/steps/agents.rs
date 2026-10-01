@@ -94,7 +94,7 @@ impl App {
             },
         };
         let cwd = project.map(|(root, _)| root);
-        let (targets, warnings) = skills::skill_targets(targets, &base);
+        let (targets, warnings) = skills::skill_targets(targets, &base, project.is_some());
         for warning in &warnings {
             eprintln!("warning: {warning}");
         }
@@ -135,7 +135,7 @@ impl App {
     ) {
         let name = skills::skill_name(skill_arg);
         let mut installed_known = false;
-        let mut installed_common: Option<&skills::SkillTarget> = None;
+        let mut installed_custom: Vec<&skills::SkillTarget> = Vec::new();
         for target in targets {
             let skill_dir = target.dir.join(name);
             let marker = skill_dir.join(PINNED_VERSION_MARKER);
@@ -158,7 +158,7 @@ impl App {
                             let _ = fs::remove_file(&marker);
                         }
                         if target.custom_dir {
-                            installed_common = Some(target);
+                            installed_custom.push(target);
                         } else {
                             installed_known = true;
                         }
@@ -209,7 +209,7 @@ impl App {
             }
         }
         // Pinned skills never reach here: they are skipped or reinstalled.
-        if !installed_known && installed_common.is_none() {
+        if !installed_known && installed_custom.is_empty() {
             return;
         }
         let mut run_update = |label: String, args: Vec<String>| match root {
@@ -222,15 +222,15 @@ impl App {
                 vec!["skill".into(), "update".into(), name.into(), "--all".into()],
             );
         }
-        if let Some(common) = installed_common {
+        for custom in installed_custom {
             run_update(
-                format!("gh skill update {name} → {}", common.name),
+                format!("gh skill update {name} → {}", custom.name),
                 vec![
                     "skill".into(),
                     "update".into(),
                     name.into(),
                     "--dir".into(),
-                    common.dir.display().to_string(),
+                    custom.dir.display().to_string(),
                     "--all".into(),
                 ],
             );

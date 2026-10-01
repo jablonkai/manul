@@ -65,9 +65,14 @@ steps = [
 
 # Agents that get every enabled skill. Each maps to a `gh skill install`
 # placement: `claude-code` → ~/.claude/skills (--scope user),
-# `antigravity` → ~/.gemini/antigravity/skills (--scope user), and `common`
-# → ~/.agents/skills via `--agent universal --dir` (gh's universal user-scope
-# directory differs, so manul pins the shared ~/.agents/skills location).
+# `antigravity` → ~/.gemini/config/skills via `--dir`, the global location
+# read by the Antigravity 2.0 app, the IDE and the `agy` CLI (gh's antigravity
+# scope uses the legacy ~/.gemini/antigravity/skills, which the CLI ignores),
+# and `common` → ~/.agents/skills via `--agent universal --dir` (gh's
+# universal user-scope directory differs, so manul pins the shared
+# ~/.agents/skills location). In a project, `antigravity` and `common` both
+# install into the workspace `.agents/skills`, which every Antigravity
+# surface reads.
 #skill_targets = ["claude-code", "antigravity", "common"]
 
 # Skill groups installed globally by the skills/android-skills steps.

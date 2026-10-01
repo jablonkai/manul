@@ -160,7 +160,14 @@ pub struct SkillTarget {
     pub custom_dir: bool,
 }
 
-pub fn skill_targets(targets: &[String], base: &Path) -> (Vec<SkillTarget>, Vec<String>) {
+/// Maps configured targets to placements under `base` (the home directory, or
+/// a project root when `project` is set). Targets that share a directory are
+/// installed once, by the first of them.
+pub fn skill_targets(
+    targets: &[String],
+    base: &Path,
+    project: bool,
+) -> (Vec<SkillTarget>, Vec<String>) {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     let mut warnings = Vec::new();
@@ -168,12 +175,17 @@ pub fn skill_targets(targets: &[String], base: &Path) -> (Vec<SkillTarget>, Vec<
         let mapped = match target.as_str() {
             "common" | "agents" => Some(("universal", ".agents/skills", true)),
             "claude-code" => Some(("claude-code", ".claude/skills", false)),
-            "antigravity" => Some(("antigravity", ".gemini/antigravity/skills", false)),
+            // Every Antigravity surface (2.0 app, IDE and `agy` CLI) reads the
+            // workspace `.agents/skills` and the global `~/.gemini/config/skills`;
+            // gh's antigravity scope still targets the IDE-only legacy
+            // `~/.gemini/antigravity/skills`, which the CLI ignores.
+            "antigravity" if project => Some(("antigravity", ".agents/skills", true)),
+            "antigravity" => Some(("antigravity", ".gemini/config/skills", true)),
             _ => None,
         };
         match mapped {
             Some((agent, sub, custom_dir)) => {
-                if !seen.insert(agent) {
+                if !seen.insert(sub) {
                     continue;
                 }
                 out.push(SkillTarget {
@@ -432,6 +444,7 @@ mod tests {
                 "codex".into(),
             ],
             Path::new("/base"),
+            false,
         );
         assert_eq!(
             targets,
@@ -445,8 +458,8 @@ mod tests {
                 SkillTarget {
                     name: "antigravity".into(),
                     agent: "antigravity".into(),
-                    dir: PathBuf::from("/base/.gemini/antigravity/skills"),
-                    custom_dir: false
+                    dir: PathBuf::from("/base/.gemini/config/skills"),
+                    custom_dir: true
                 },
                 SkillTarget {
                     name: "common".into(),
@@ -457,5 +470,31 @@ mod tests {
             ]
         );
         assert_eq!(warnings, vec!["unsupported skill target: codex"]);
+    }
+    #[test]
+    fn project_antigravity_shares_the_workspace_agents_dir() {
+        let (targets, warnings) = skill_targets(
+            &["antigravity".into(), "common".into(), "claude-code".into()],
+            Path::new("/project"),
+            true,
+        );
+        assert!(warnings.is_empty());
+        assert_eq!(
+            targets,
+            vec![
+                SkillTarget {
+                    name: "antigravity".into(),
+                    agent: "antigravity".into(),
+                    dir: PathBuf::from("/project/.agents/skills"),
+                    custom_dir: true
+                },
+                SkillTarget {
+                    name: "claude-code".into(),
+                    agent: "claude-code".into(),
+                    dir: PathBuf::from("/project/.claude/skills"),
+                    custom_dir: false
+                },
+            ]
+        );
     }
 }

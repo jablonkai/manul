@@ -613,6 +613,41 @@ fn auto_register_always_registers_and_never_stays_silent() {
 
 #[cfg(unix)]
 #[test]
+fn paths_with_newlines_are_never_registered() {
+    // GitHub issue #256: a directory named "x\n" containing "tmp/evil" used
+    // to register "/tmp/evil" as a second project outside $HOME.
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("x\n").join("tmp").join("evil");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join(".manul.conf"), "SKILL_GROUPS=()\n").unwrap();
+
+    let config = dir.path().join("config");
+    let output = manul()
+        .current_dir(&project)
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("HOME", dir.path())
+        .args(["project", "add"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_ne!(output.status.code(), Some(0), "{output:?}");
+    assert!(stderr.contains("control characters"), "stderr: {stderr}");
+    assert!(stderr.contains("x\\n/tmp/evil"), "stderr: {stderr}");
+    assert!(!config.join("projects").exists());
+
+    let (stdout, registry) = run_auto_register(
+        dir.path(),
+        dir.path(),
+        &project,
+        "auto_register = \"always\"\n",
+    );
+    assert!(registry.is_empty(), "registry: {registry}");
+    assert!(stdout.contains("auto-register project"), "stdout: {stdout}");
+    assert!(stdout.contains("control characters"), "stdout: {stdout}");
+}
+
+#[cfg(unix)]
+#[test]
 fn changed_skill_pin_reinstalls_and_unchanged_pin_is_skipped() {
     // GitHub issue #179: an installed pinned skill was never moved to a new
     // pin because install was skipped and update is disabled for pins.

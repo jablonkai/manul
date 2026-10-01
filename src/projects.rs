@@ -1,4 +1,5 @@
 use crate::config::Config;
+use crate::skills;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -227,6 +228,31 @@ fn acquire_lock_within(path: &Path, timeout: Duration) -> Result<LockGuard, Stri
     }
 }
 
+/// Rejects paths that cannot round-trip through the newline-delimited,
+/// whitespace-trimmed registry file: non-UTF-8 paths, paths containing
+/// control characters (a newline would split one path into two entries),
+/// and paths with leading or trailing whitespace.
+pub fn check_registrable(path: &Path) -> Result<(), String> {
+    let Some(text) = path.to_str() else {
+        return Err(format!(
+            "error: cannot register non-UTF-8 path: {}",
+            skills::escape_control(&path.to_string_lossy())
+        ));
+    };
+    if text.chars().any(char::is_control) {
+        return Err(format!(
+            "error: cannot register path containing control characters: {}",
+            skills::escape_control(text)
+        ));
+    }
+    if text.trim() != text {
+        return Err(format!(
+            "error: cannot register path with leading or trailing whitespace: '{text}'"
+        ));
+    }
+    Ok(())
+}
+
 pub struct Registry {
     path: PathBuf,
 }
@@ -252,6 +278,7 @@ impl Registry {
         Ok(self.entries()?.iter().any(|p| p == path))
     }
     pub fn add(&self, path: &Path) -> Result<(), String> {
+        check_registrable(path)?;
         self.ensure_dir()?;
         self.with_lock(|| {
             let mut entries = self.entries()?;
@@ -569,6 +596,36 @@ mod tests {
         }
         // Unquoted control characters were already rejected as unsafe.
         assert!(parse("SKILL_GROUPS=(base\u{1b}[2K)").is_err());
+    }
+    #[test]
+    fn registry_rejects_paths_that_cannot_round_trip() {
+        // GitHub issue #256: a newline in a path used to register a second,
+        // attacker-chosen entry.
+        let temp = tempfile::tempdir().unwrap();
+        let config = Config {
+            config_dir: temp.path().join("config"),
+            ..Config::default()
+        };
+        let registry = Registry::new(&config);
+        for bad in [
+            "/home/u/x\n/tmp/evil",
+            "/home/u/x\r",
+            "/home/u/\u{1b}[2K",
+            "/home/u/x ",
+        ] {
+            let err = registry.add(Path::new(bad)).expect_err(bad);
+            assert!(err.starts_with("error: cannot register"), "{bad:?}: {err}");
+            assert!(!err.contains('\n') && !err.contains('\u{1b}'), "{err}");
+        }
+        assert!(registry.entries().unwrap().is_empty());
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let path = Path::new(std::ffi::OsStr::from_bytes(b"/home/u/\xff"));
+            let err = registry.add(path).unwrap_err();
+            assert!(err.contains("non-UTF-8"), "{err}");
+        }
+        assert!(check_registrable(Path::new("/home/u/my project")).is_ok());
     }
     #[test]
     fn registry_roundtrip_is_idempotent() {

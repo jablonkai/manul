@@ -29,7 +29,9 @@ impl App {
             ("npm", &["cache", "clean", "--force"]),
             ("pnpm", &["store", "prune"]),
             ("yarn", &["cache", "clean"]),
-            ("poetry", &["cache", "clear", "--all"]),
+            // `poetry cache clear` requires a cache name; `.` selects every
+            // cache, and `-n` skips the interactive confirmation.
+            ("poetry", &["cache", "clear", "--all", "-n", "."]),
             ("gem", &["cleanup"]),
             ("dotnet", &["nuget", "locals", "all", "--clear"]),
         ];
@@ -87,7 +89,6 @@ impl App {
             "Library/Developer/Xcode/DerivedData",
             "Library/Caches/org.swift.swiftpm",
             "Library/Caches/JetBrains",
-            ".bazel",
             ".cache/pants",
         ];
         for rel in dirs {

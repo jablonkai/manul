@@ -440,6 +440,12 @@ fn self_update_sends_token_only_through_curl_stdin_config() {
         for line in step.log.lines().filter(|l| !l.starts_with("curl stdin ")) {
             assert!(!line.contains("secret-token"), "{line}");
         }
+        // GitHub issue #258: `.curlrc` is ignored (`-q` first) while the
+        // explicit `-K -` still delivers the header.
+        for line in step.log.lines().filter(|l| l.starts_with("curl -")) {
+            assert!(line.starts_with("curl -q "), "{line}");
+        }
+        assert!(step.log.contains(" -K - "), "{}", step.log);
         assert!(!stdout.contains("secret-token"), "{stdout}");
     }
     // Without a token nothing is read from stdin.

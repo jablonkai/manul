@@ -1,11 +1,15 @@
 use sha2::{Digest, Sha256};
 use std::process::{Command, Stdio};
 
-/// Arguments every `curl` download starts with: fail on HTTP errors, stay
-/// quiet, follow redirects, and refuse anything but HTTPS (TLS 1.2+) on the
-/// initial request and on every redirect hop. Every call site uses these so a
-/// new download cannot miss the protocol restrictions.
-pub(crate) const CURL_ARGS: [&str; 6] = [
+/// Arguments every `curl` download starts with: ignore the user's `.curlrc`
+/// (`-q`, which curl honours only as the very first argument, so an
+/// `insecure` or `proxy` line there cannot weaken the download), fail on HTTP
+/// errors, stay quiet, follow redirects, and refuse anything but HTTPS (TLS
+/// 1.2+) on the initial request and on every redirect hop. Every call site
+/// uses these so a new download cannot miss the protocol restrictions. An
+/// explicit `-K -` added later still reads its config from stdin.
+pub(crate) const CURL_ARGS: [&str; 7] = [
+    "-q",
     "-fsSL",
     "--proto",
     "=https",
@@ -158,7 +162,11 @@ mod tests {
 
     #[test]
     fn curl_args_force_https_on_every_hop() {
+        // GitHub issue #258: `-q` disables `.curlrc` only as the first argument.
+        assert_eq!(CURL_ARGS[0], "-q");
+        assert_eq!(CURL_ARGS.iter().filter(|a| **a == "-q").count(), 1);
         let joined = curl_shell_args();
+        assert!(joined.starts_with("-q "), "{joined}");
         for flag in ["--proto =https", "--proto-redir =https", "--tlsv1.2"] {
             assert!(joined.contains(flag), "{joined}");
         }

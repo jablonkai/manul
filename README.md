@@ -164,7 +164,8 @@ restart the machine; install them manually with `softwareupdate -i -a`. A
 failing `softwareupdate` is recorded as a failed step.
 
 The opt-in `cleanup` step runs package-manager cache commands (`npm`, `pnpm`,
-`yarn`, `poetry`, `gem`, `dotnet`, `pip`) and removes only a curated list of
+`yarn`, `poetry`, `gem`, `dotnet`, `pip`) from `$HOME`, so project-level
+config in the directory manul was started from cannot redirect them, and removes only a curated list of
 developer cache directories beneath `$HOME` (for example
 `~/Library/Caches/deno`, `~/Library/Caches/ms-playwright`,
 `~/Library/Caches/go-build`, `~/.gradle/caches`, Xcode `DerivedData` and

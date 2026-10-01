@@ -25,6 +25,17 @@ fn is_strictly_within_home(home: &Path, target: &Path) -> bool {
 
 impl App {
     pub(crate) fn cleanup(&mut self) {
+        // Every cleanup command runs from $HOME: npm, pnpm, yarn, poetry,
+        // dotnet and pip read per-project config (`.npmrc`, `.yarnrc`,
+        // `poetry.toml`, `NuGet.Config`, ...) from their working directory,
+        // which could otherwise redirect what they purge.
+        let home = match home_dir() {
+            Ok(h) => h,
+            Err(e) => {
+                self.runner.skip("developer cache cleanup", e);
+                return;
+            }
+        };
         let commands: &[(&str, &[&str])] = &[
             ("npm", &["cache", "clean", "--force"]),
             ("pnpm", &["store", "prune"]),
@@ -36,27 +47,23 @@ impl App {
             ("dotnet", &["nuget", "locals", "all", "--clear"]),
         ];
         for (cmd, args) in commands {
-            self.simple_if(
-                cmd,
-                &format!("{cmd} {}", args.join(" ")),
-                cmd,
-                args,
-                "not installed",
-                false,
-            );
+            if have(cmd) {
+                self.runner
+                    .command_at(format!("{cmd} {}", args.join(" ")), &home, cmd, *args);
+            }
         }
         // `docker system prune` also removes stopped containers, unused
         // networks and dangling images, so it only runs when explicitly
         // enabled with `[cleanup].docker = true`.
         if self.config.cleanup_docker {
-            self.simple_if(
-                "docker",
-                "docker system prune -f",
-                "docker",
-                &["system", "prune", "-f"],
-                "not installed",
-                false,
-            );
+            if have("docker") {
+                self.runner.command_at(
+                    "docker system prune -f",
+                    &home,
+                    "docker",
+                    ["system", "prune", "-f"],
+                );
+            }
         } else {
             self.runner.skip_without_summary(
                 "docker system prune -f",
@@ -65,18 +72,11 @@ impl App {
         }
         if have("pip") {
             self.runner
-                .command("pip cache purge", "pip", ["cache", "purge"]);
+                .command_at("pip cache purge", &home, "pip", ["cache", "purge"]);
         } else if have("pip3") {
             self.runner
-                .command("pip3 cache purge", "pip3", ["cache", "purge"]);
+                .command_at("pip3 cache purge", &home, "pip3", ["cache", "purge"]);
         }
-        let home = match home_dir() {
-            Ok(h) => h,
-            Err(e) => {
-                self.runner.skip("developer cache cleanup", e);
-                return;
-            }
-        };
         let dirs = [
             "Library/Caches/deno",
             ".bun/install/cache",

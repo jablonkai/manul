@@ -36,9 +36,51 @@ pub(crate) const AGENTS_DIR: &str = ".claude/agents";
 /// Directory (inside the manul config dir) holding the hashes of synced files.
 pub(crate) const SYNC_STATE_DIR: &str = "synced";
 
-/// The pinned ref recorded for an installed skill, if any.
+/// Largest pin marker that is read back; a real one holds a short git ref.
+const PIN_MARKER_MAX_BYTES: u64 = 1024;
+
+/// The pinned ref recorded for an installed skill, if any. The marker may
+/// come from an untrusted project, so a symlink, non-file or oversized marker
+/// counts as no recorded pin (and is replaced on reinstall).
 fn installed_pin(marker: &Path) -> Option<String> {
+    let meta = fs::symlink_metadata(marker).ok()?;
+    if !meta.file_type().is_file() || meta.len() > PIN_MARKER_MAX_BYTES {
+        return None;
+    }
     fs::read_to_string(marker).ok().map(|s| s.trim().to_owned())
+}
+
+/// Checks that `path` resolves beneath `root` once every existing component
+/// (symlinks included) is resolved. Missing trailing components are fine: gh
+/// creates them, and they are fixed names that cannot contain `..`. An error
+/// means the path could not be resolved (e.g. a dangling symlink).
+fn stays_within(root: &Path, path: &Path) -> io::Result<bool> {
+    let root = fs::canonicalize(root)?;
+    let mut existing = path;
+    loop {
+        match fs::symlink_metadata(existing) {
+            Ok(_) => break,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => match existing.parent() {
+                Some(parent) => existing = parent,
+                None => return Ok(false),
+            },
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(fs::canonicalize(existing)?.starts_with(&root))
+}
+
+/// Why a project skill path must not be written to, or `None` when it stays
+/// inside the project root.
+fn escapes_project(root: &Path, path: &Path) -> Option<String> {
+    let shown = skills::escape_control(&path.display().to_string());
+    match stays_within(root, path) {
+        Ok(true) => None,
+        Ok(false) => Some(format!("refusing {shown}: it resolves outside the project")),
+        Err(e) => Some(format!(
+            "refusing {shown}: cannot resolve it inside the project: {e}"
+        )),
+    }
 }
 
 impl App {
@@ -98,9 +140,21 @@ impl App {
             },
         };
         let cwd = project.map(|(root, _)| root);
-        let (targets, warnings) = skills::skill_targets(targets, &base, project.is_some());
+        let (mut targets, warnings) = skills::skill_targets(targets, &base, project.is_some());
         for warning in &warnings {
             eprintln!("warning: {warning}");
+        }
+        // A project may commit its skills directory as a symlink leaving the
+        // project (e.g. to the user's global skills); never install through it.
+        if let Some(root) = cwd {
+            targets.retain(|target| match escapes_project(root, &target.dir) {
+                None => true,
+                Some(reason) => {
+                    self.runner
+                        .fail(format!("{step}: skills → {}", target.name), reason);
+                    false
+                }
+            });
         }
         if android_only {
             if resolved.android.is_empty() {
@@ -143,6 +197,11 @@ impl App {
         for target in targets {
             let skill_dir = target.dir.join(name);
             let marker = skill_dir.join(PINNED_VERSION_MARKER);
+            if let Some(reason) = root.and_then(|root| escapes_project(root, &skill_dir)) {
+                self.runner
+                    .fail(format!("gh skill install {name} → {}", target.name), reason);
+                continue;
+            }
             if skill_dir.join("SKILL.md").is_file() {
                 match version {
                     Some(wanted) if installed_pin(&marker).as_deref() == Some(wanted) => {
@@ -834,6 +893,49 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("missing-skill").join(PINNED_VERSION_MARKER);
         assert!(write_pin_marker(&marker, "v1").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pin_marker_symlink_or_oversized_file_is_not_read() {
+        // GitHub issue #250: the marker is untrusted project data.
+        let dir = tempfile::tempdir().unwrap();
+        let victim = dir.path().join("victim");
+        fs::write(&victim, b"v1").unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+        assert_eq!(installed_pin(&link), None);
+        let big = dir.path().join("big");
+        fs::write(&big, vec![b'a'; PIN_MARKER_MAX_BYTES as usize + 1]).unwrap();
+        assert_eq!(installed_pin(&big), None);
+        assert_eq!(installed_pin(&victim).as_deref(), Some("v1"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn project_paths_must_resolve_inside_the_project() {
+        // GitHub issue #250: a project's skills directory may be a symlink.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(root.join(".claude")).unwrap();
+        fs::create_dir_all(root.join("inner")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        // Missing components are created by gh and stay inside.
+        assert!(stays_within(&root, &root.join(".agents/skills/x")).unwrap());
+        assert!(stays_within(&root, &root.join(".claude/skills")).unwrap());
+        // A symlink staying within the project is allowed.
+        std::os::unix::fs::symlink(root.join("inner"), root.join(".claude/skills")).unwrap();
+        assert!(stays_within(&root, &root.join(".claude/skills/x")).unwrap());
+        // Any component leaving the project is refused.
+        std::os::unix::fs::symlink(&outside, root.join(".agents")).unwrap();
+        assert!(!stays_within(&root, &root.join(".agents/skills")).unwrap());
+        assert!(escapes_project(&root, &root.join(".agents/skills")).is_some());
+        // A dangling symlink cannot be resolved and is refused too.
+        fs::create_dir_all(root.join("d")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("gone"), root.join("d/skills")).unwrap();
+        assert!(stays_within(&root, &root.join("d/skills")).is_err());
+        assert!(escapes_project(&root, &root.join("d/skills/x")).is_some());
     }
 
     /// Syncs one agent file per name into `agents`.

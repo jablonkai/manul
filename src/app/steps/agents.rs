@@ -416,8 +416,16 @@ impl App {
             plan_sync(dest, &content, &state_dir)
                 .map(|plan| (ResultKind::DryRun, plan.dry_run_detail(dest)))
         } else {
-            sync_file(dest, &content, &state_dir)
-                .map(|outcome| (ResultKind::Ok, outcome.detail(dest)))
+            sync_file(dest, &content, &state_dir).map(|(outcome, record_error)| {
+                if let Some(e) = record_error {
+                    self.runner.warn(format!(
+                        "{label}: could not record the synced content in {} ({e}); \
+                         the next upstream change will be backed up again",
+                        state_dir.display()
+                    ));
+                }
+                (ResultKind::Ok, outcome.detail(dest))
+            })
         };
         match result {
             Ok((kind, detail)) => {
@@ -439,27 +447,30 @@ impl App {
 }
 
 /// What syncing `content` into a destination would do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SyncPlan {
     New,
-    /// `backup` is false when the destination still holds exactly what the
-    /// last sync wrote, i.e. there is no local edit to preserve.
+    /// `backup` is where the current content is preserved; `None` when the
+    /// destination still holds exactly what the last sync wrote, i.e. there
+    /// is no local edit to preserve.
     Changed {
-        backup: bool,
+        backup: Option<PathBuf>,
     },
     Unchanged,
 }
 
 impl SyncPlan {
-    fn dry_run_detail(self, dest: &Path) -> String {
+    fn dry_run_detail(&self, dest: &Path) -> String {
         match self {
             SyncPlan::New => format!("would create {}", dest.display()),
-            SyncPlan::Changed { backup: true } => format!(
+            SyncPlan::Changed {
+                backup: Some(backup),
+            } => format!(
                 "would update {} (backup to {})",
                 dest.display(),
-                backup_path(dest).display()
+                backup.display()
             ),
-            SyncPlan::Changed { backup: false } => format!("would update {}", dest.display()),
+            SyncPlan::Changed { backup: None } => format!("would update {}", dest.display()),
             SyncPlan::Unchanged => format!("unchanged {}", dest.display()),
         }
     }
@@ -512,6 +523,37 @@ fn matches_last_sync(target: &Path, existing: &[u8], state_dir: &Path) -> bool {
         .is_ok_and(|recorded| recorded.trim() == sha256_hex(existing))
 }
 
+/// Whether `path` is a regular file (not a symlink) holding exactly `bytes`.
+fn holds(path: &Path, bytes: &[u8]) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+        && fs::read(path).is_ok_and(|held| held == bytes)
+}
+
+/// Where the current, unrecognised content of `target` is backed up.
+/// Normally `<file>.bak`, replacing an older backup. Without a sync record
+/// (never synced, or the record was lost) manul cannot tell whether that
+/// older backup holds a local edit, so it is kept and the first free
+/// `<file>.bak.N` is used instead, unless `.bak` already holds `existing`.
+fn backup_destination(target: &Path, existing: &[u8], state_dir: &Path) -> PathBuf {
+    let backup = backup_path(target);
+    if sync_record(target, state_dir).is_file()
+        || fs::symlink_metadata(&backup).is_err()
+        || holds(&backup, existing)
+    {
+        return backup;
+    }
+    let mut prefix = backup.file_name().unwrap_or_default().to_os_string();
+    prefix.push(".");
+    (1u32..)
+        .map(|n| {
+            let mut name = prefix.clone();
+            name.push(n.to_string());
+            backup.with_file_name(name)
+        })
+        .find(|candidate| fs::symlink_metadata(candidate).is_err() || holds(candidate, existing))
+        .expect("a free numbered backup name")
+}
+
 /// Compares `content` with the current destination without writing.
 /// `state_dir` holds the hashes of previously synced content.
 pub(crate) fn plan_sync(dest: &Path, content: &[u8], state_dir: &Path) -> io::Result<SyncPlan> {
@@ -519,7 +561,8 @@ pub(crate) fn plan_sync(dest: &Path, content: &[u8], state_dir: &Path) -> io::Re
     match fs::read(&target) {
         Ok(existing) if existing == content => Ok(SyncPlan::Unchanged),
         Ok(existing) => Ok(SyncPlan::Changed {
-            backup: !matches_last_sync(&target, &existing, state_dir),
+            backup: (!matches_last_sync(&target, &existing, state_dir))
+                .then(|| backup_destination(&target, &existing, state_dir)),
         }),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(SyncPlan::New),
         Err(e) => Err(e),
@@ -528,10 +571,17 @@ pub(crate) fn plan_sync(dest: &Path, content: &[u8], state_dir: &Path) -> io::Re
 
 /// Writes `content` to `dest` atomically (see `write_atomic`); a symlinked
 /// destination is followed so the link itself is preserved. An identical
-/// destination is left alone. A differing one is first copied to
-/// `<dest>.bak` unless it still matches what the last sync wrote, so a local
-/// edit stays in the backup across later upstream changes.
-pub(crate) fn sync_file(dest: &Path, content: &[u8], state_dir: &Path) -> io::Result<SyncOutcome> {
+/// destination is left alone. A differing one is first backed up (see
+/// `backup_destination`) unless it still matches what the last sync wrote,
+/// so a local edit stays in the backup across later upstream changes.
+///
+/// The file is synced even when recording its hash fails; that error is
+/// returned alongside the outcome so the caller can warn about it.
+pub(crate) fn sync_file(
+    dest: &Path,
+    content: &[u8],
+    state_dir: &Path,
+) -> io::Result<(SyncOutcome, Option<io::Error>)> {
     let target = resolve_write_target(dest)?;
     let outcome = match plan_sync(&target, content, state_dir)? {
         SyncPlan::Unchanged => SyncOutcome::Unchanged,
@@ -539,29 +589,32 @@ pub(crate) fn sync_file(dest: &Path, content: &[u8], state_dir: &Path) -> io::Re
             write_atomic(&target, content)?;
             SyncOutcome::Created
         }
-        SyncPlan::Changed { backup: false } => {
+        SyncPlan::Changed { backup: None } => {
             write_atomic(&target, content)?;
             SyncOutcome::Updated { backup: None }
         }
-        SyncPlan::Changed { backup: true } => {
-            let backup = backup_path(&target);
-            // Replace, never write through, a previous backup (which could be
-            // a symlink pointing elsewhere).
-            match fs::remove_file(&backup) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                _ => {}
+        SyncPlan::Changed {
+            backup: Some(backup),
+        } => {
+            if !holds(&backup, &fs::read(&target)?) {
+                // Replace, never write through, a previous backup (which
+                // could be a symlink pointing elsewhere).
+                match fs::remove_file(&backup) {
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                    _ => {}
+                }
+                fs::copy(&target, &backup)?;
             }
-            fs::copy(&target, &backup)?;
             write_atomic(&target, content)?;
             SyncOutcome::Updated {
                 backup: Some(backup),
             }
         }
     };
-    // Best effort: a missing record only means the next change is backed up.
-    let _ = fs::create_dir_all(state_dir)
-        .and_then(|()| fs::write(sync_record(&target, state_dir), sha256_hex(content)));
-    Ok(outcome)
+    let record_error = fs::create_dir_all(state_dir)
+        .and_then(|()| fs::write(sync_record(&target, state_dir), sha256_hex(content)))
+        .err();
+    Ok((outcome, record_error))
 }
 
 /// A synced agent file whose name is no longer configured.
@@ -706,7 +759,7 @@ mod tests {
         let dest = dir.path().join("agents/reviewer.md");
         assert_eq!(plan_sync(&dest, b"new", &state).unwrap(), SyncPlan::New);
         assert_eq!(
-            sync_file(&dest, b"new", &state).unwrap(),
+            sync_file(&dest, b"new", &state).unwrap().0,
             SyncOutcome::Created
         );
         assert_eq!(fs::read(&dest).unwrap(), b"new");
@@ -724,7 +777,7 @@ mod tests {
             SyncPlan::Unchanged
         );
         assert_eq!(
-            sync_file(&dest, b"same", &state).unwrap(),
+            sync_file(&dest, b"same", &state).unwrap().0,
             SyncOutcome::Unchanged
         );
         assert_eq!(fs::metadata(&dest).unwrap().modified().unwrap(), before);
@@ -736,20 +789,75 @@ mod tests {
         let (dir, state) = fixture();
         let dest = dir.path().join("CLAUDE.md");
         let bak = dir.path().join("CLAUDE.md.bak");
+        sync_file(&dest, b"u0", &state).unwrap();
         fs::write(&dest, b"local edit").unwrap();
         fs::write(&bak, b"stale backup").unwrap();
         assert_eq!(
             plan_sync(&dest, b"upstream", &state).unwrap(),
-            SyncPlan::Changed { backup: true }
+            SyncPlan::Changed {
+                backup: Some(bak.clone())
+            }
         );
         assert_eq!(
-            sync_file(&dest, b"upstream", &state).unwrap(),
+            sync_file(&dest, b"upstream", &state).unwrap().0,
             SyncOutcome::Updated {
                 backup: Some(bak.clone())
             }
         );
         assert_eq!(fs::read(&dest).unwrap(), b"upstream");
         assert_eq!(fs::read(&bak).unwrap(), b"local edit");
+    }
+
+    #[test]
+    fn missing_record_keeps_existing_backup() {
+        // GitHub issue #264: with the record lost, the previous upstream
+        // version replaced the backup holding the real local edit.
+        let (dir, state) = fixture();
+        let dest = dir.path().join("CLAUDE.md");
+        let bak = backup_path(&dest);
+        let bak1 = dir.path().join("CLAUDE.md.bak.1");
+        sync_file(&dest, b"u0", &state).unwrap();
+        fs::write(&dest, b"local edit").unwrap();
+        sync_file(&dest, b"u1", &state).unwrap();
+        fs::remove_dir_all(&state).unwrap();
+        assert_eq!(
+            plan_sync(&dest, b"u2", &state).unwrap(),
+            SyncPlan::Changed {
+                backup: Some(bak1.clone())
+            }
+        );
+        assert_eq!(
+            sync_file(&dest, b"u2", &state).unwrap().0,
+            SyncOutcome::Updated {
+                backup: Some(bak1.clone())
+            }
+        );
+        assert_eq!(fs::read(&bak).unwrap(), b"local edit");
+        assert_eq!(fs::read(&bak1).unwrap(), b"u1");
+        assert_eq!(fs::read(&dest).unwrap(), b"u2");
+
+        // Content already held by a backup is not copied again.
+        fs::remove_dir_all(&state).unwrap();
+        fs::write(&dest, b"u1").unwrap();
+        assert_eq!(
+            sync_file(&dest, b"u3", &state).unwrap().0,
+            SyncOutcome::Updated {
+                backup: Some(bak1.clone())
+            }
+        );
+        assert!(!dir.path().join("CLAUDE.md.bak.2").exists());
+    }
+
+    #[test]
+    fn failed_record_write_is_reported() {
+        let (dir, _) = fixture();
+        let dest = dir.path().join("a.md");
+        let state = dir.path().join("not-a-dir");
+        fs::write(&state, b"file").unwrap();
+        let (outcome, record_error) = sync_file(&dest, b"new", &state).unwrap();
+        assert_eq!(outcome, SyncOutcome::Created);
+        assert!(record_error.is_some());
+        assert_eq!(fs::read(&dest).unwrap(), b"new");
     }
 
     #[test]
@@ -762,15 +870,15 @@ mod tests {
         sync_file(&dest, b"u0", &state).unwrap();
         fs::write(&dest, b"local edit").unwrap();
         assert!(matches!(
-            sync_file(&dest, b"u1", &state).unwrap(),
+            sync_file(&dest, b"u1", &state).unwrap().0,
             SyncOutcome::Updated { backup: Some(_) }
         ));
         assert_eq!(
             plan_sync(&dest, b"u2", &state).unwrap(),
-            SyncPlan::Changed { backup: false }
+            SyncPlan::Changed { backup: None }
         );
         assert_eq!(
-            sync_file(&dest, b"u2", &state).unwrap(),
+            sync_file(&dest, b"u2", &state).unwrap().0,
             SyncOutcome::Updated { backup: None }
         );
         assert_eq!(fs::read(&dest).unwrap(), b"u2");
@@ -783,6 +891,7 @@ mod tests {
         let (dir, state) = fixture();
         let dest = dir.path().join("CLAUDE.md");
         let elsewhere = dir.path().join("elsewhere");
+        sync_file(&dest, b"u0", &state).unwrap();
         fs::write(&dest, b"local edit").unwrap();
         fs::write(&elsewhere, b"untouched").unwrap();
         std::os::unix::fs::symlink(&elsewhere, backup_path(&dest)).unwrap();
@@ -818,7 +927,9 @@ mod tests {
         fs::write(&dest, b"old").unwrap();
         assert_eq!(
             plan_sync(&dest, b"new", &state).unwrap(),
-            SyncPlan::Changed { backup: true }
+            SyncPlan::Changed {
+                backup: Some(backup_path(&dest))
+            }
         );
         assert_eq!(fs::read(&dest).unwrap(), b"old");
         assert!(!backup_path(&dest).exists());

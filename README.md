@@ -223,7 +223,10 @@ deleted (see `manul agents prune` below).
   that file if needed. A file still holding manul's last synced content is
   updated without a backup, so a later upstream change never overwrites the
   backup of your edit. Hashes of synced content are kept in
-  `~/.config/manul/synced/`.
+  `~/.config/manul/synced/`. If that record is missing (never synced, deleted,
+  or unwritable), an existing `<file>.bak` is kept and the backup goes to the
+  first free `<file>.bak.N` instead; a failed record write is shown as a
+  warning.
 - The new content is written to a temporary file in the same directory and
   renamed into place, so an interrupted run never leaves a partial file.
   Symlinked destinations are followed and existing permissions are kept.

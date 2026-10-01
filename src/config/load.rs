@@ -4,11 +4,14 @@ use crate::config::validate::{
     valid_agent_name, valid_android_sdk_package, valid_init_brew_entry, valid_repo_content_path,
     valid_rtk_agent, validate_flutter_channel, validate_flutter_dir, validate_flutter_version,
 };
-use crate::config::{AutoRegister, Config, FlutterUpgradeMode, StepConfig, expand_home, home_dir};
+use crate::config::{
+    AutoRegister, Config, FlutterUpgradeMode, StepConfig, config_dir_override, expand_home,
+    home_dir,
+};
 use crate::skills::valid_repo;
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::{env, fs};
 
 /// Labels the pinned-installer path (`install_script`/`install_script_args`
 /// and the Flutter SDK zip pin) in src/app/bootstrap.rs and src/app/installer.rs actually recognizes for
@@ -191,13 +194,10 @@ pub(crate) fn is_root_key(key: &str) -> bool {
 
 impl Config {
     pub fn load() -> Result<Self, String> {
-        if env::var_os("MANUL_CONFIG_DIR").is_none() {
-            // config_dir is derived from $HOME below; refuse to load
-            // user-scoped configuration from an unresolved home directory
-            // instead of silently falling back to a path under `/`.
-            home_dir()?;
-        }
-        Self::load_in(Self::default().config_dir)
+        // Refuses a relative MANUL_CONFIG_DIR and, without an override, an
+        // unresolved home directory instead of silently falling back to the
+        // current directory or a path under `/`.
+        Self::load_in(Self::resolve_config_dir()?)
     }
     /// Loads the built-in defaults layered with the user config in
     /// `config_dir`. Used by [`Config::load`] and to reload the configuration
@@ -244,8 +244,8 @@ impl Config {
     /// unknown key — `config` and `config --path` — so they don't depend on
     /// [`Config::load`]'s strict validation succeeding.
     pub fn resolve_config_dir() -> Result<PathBuf, String> {
-        match env::var_os("MANUL_CONFIG_DIR") {
-            Some(dir) => Ok(PathBuf::from(dir)),
+        match config_dir_override()? {
+            Some(dir) => Ok(dir),
             None => Ok(home_dir()?.join(".config/manul")),
         }
     }

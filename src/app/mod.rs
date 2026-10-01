@@ -17,7 +17,7 @@ use crate::app::commands::brew::brew_command;
 use crate::app::commands::config::{config_command, warn_on_invalid_user_config};
 use crate::app::commands::project::project_command;
 use crate::app::steps::self_update::{
-    SELF_UPDATE_GUARD_ENV, SELF_UPDATE_MARKER_ENV, combine_exit_code, hand_off_after_self_update,
+    combine_exit_code, create_startup_marker, hand_off_after_self_update, take_handoff_env,
 };
 use crate::app::steps::{
     configured_step_disabled, ordered_steps, resume_index, should_run, validate_step_config,
@@ -27,11 +27,15 @@ use crate::projects::{ProjectConfig, Registry};
 use crate::runner::Runner;
 use crate::skills;
 use crate::{VERSION, projects};
+use std::env;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::Path;
-use std::{env, fs};
 
 pub fn run(args: Vec<String>) -> Result<i32, String> {
+    // Consume the private self-update handoff variables before anything else
+    // (and before any thread exists), so nothing this process spawns inherits
+    // them.
+    let handoff = take_handoff_env();
     // `--version`, `config` (in both its `--path` and editor-opening forms),
     // and `--help` must stay usable even when the user's config.toml is
     // malformed, since they're precisely how a user diagnoses and fixes a
@@ -74,11 +78,10 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
     // Startup (config loading and argument validation) succeeded: tell a
     // parent that handed this invocation over after a self-update not to roll
     // this binary back.
-    if let Some(marker) = env::var_os(SELF_UPDATE_MARKER_ENV) {
-        fs::write(&marker, b"")
-            .map_err(|e| format!("error: could not write self-update startup marker: {e}"))?;
+    if let Some(marker) = &handoff.marker {
+        create_startup_marker(marker)?;
     }
-    let resuming = env::var_os(SELF_UPDATE_GUARD_ENV).is_some();
+    let resuming = handoff.resuming;
     let mut app = App {
         config,
         runner: Runner::new(options.dry_run),

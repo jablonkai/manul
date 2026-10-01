@@ -14,6 +14,42 @@ pub(crate) const SELF_UPDATE_GUARD_ENV: &str = "MANUL_SELF_UPDATE_GUARD";
 
 pub(crate) const SELF_UPDATE_MARKER_ENV: &str = "MANUL_SELF_UPDATE_MARKER";
 
+/// The self-update handoff state this process was started with.
+pub(crate) struct Handoff {
+    /// Resume after the `self` step instead of running it again.
+    pub(crate) resuming: bool,
+    /// Where to signal successful startup to the parent, if anywhere.
+    pub(crate) marker: Option<std::ffi::OsString>,
+}
+
+/// Reads the private handoff variables and removes them from this process's
+/// environment, so they apply only to the one process they were set for and
+/// are never inherited by anything it spawns (hooks, scripts, a nested
+/// `manul`). Must be called at startup, before any thread is spawned.
+pub(crate) fn take_handoff_env() -> Handoff {
+    let resuming = env::var_os(SELF_UPDATE_GUARD_ENV).is_some();
+    let marker = env::var_os(SELF_UPDATE_MARKER_ENV);
+    // SAFETY: called first thing in `app::run`, while the process is still
+    // single-threaded, so no other thread can read the environment.
+    unsafe {
+        env::remove_var(SELF_UPDATE_GUARD_ENV);
+        env::remove_var(SELF_UPDATE_MARKER_ENV);
+    }
+    Handoff { resuming, marker }
+}
+
+/// Creates the startup marker. It must not exist yet (the parent passes a
+/// path in a fresh private directory), so an existing file or symlink is
+/// never truncated or followed.
+pub(crate) fn create_startup_marker(marker: &OsStr) -> Result<(), String> {
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(marker)
+        .map(drop)
+        .map_err(|e| format!("error: could not create self-update startup marker: {e}"))
+}
+
 /// A stable `MAJOR.MINOR.PATCH` version, ordered numerically per component.
 type StableVersion = (u64, u64, u64);
 

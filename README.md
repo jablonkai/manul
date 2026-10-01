@@ -714,7 +714,10 @@ atomically, runs the restored previous version once (also resuming after
 step failures after a successful startup are reported normally and never roll
 the update back. The private `MANUL_SELF_UPDATE_GUARD` and
 `MANUL_SELF_UPDATE_MARKER` environment variables implement this handoff and
-are not meant to be set by hand.
+are not meant to be set by hand. manul removes both from its environment at
+startup, so commands it runs (hooks, scripts, a nested `manul`) never inherit
+them, and the marker is only ever created, never written over an existing
+file or symlink.
 
 ## Development
 

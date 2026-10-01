@@ -337,6 +337,67 @@ fn self_update_guard_skips_self_and_marks_successful_startup() {
 
 #[cfg(unix)]
 #[test]
+fn self_update_handoff_env_is_not_inherited_by_spawned_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let log = dir.path().join("commands.log");
+    let marker = dir.path().join("started");
+    fs::create_dir_all(&bin).unwrap();
+    make_executable(
+        &bin.join("cargo"),
+        "#!/bin/sh\nprintf 'cargo guard=<%s> marker=<%s>\\n' \
+         \"$MANUL_SELF_UPDATE_GUARD\" \"$MANUL_SELF_UPDATE_MARKER\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+    make_executable(&bin.join("cargo-install-update"), "#!/bin/sh\nexit 0\n");
+    fs::write(
+        dir.path().join("config.toml"),
+        "[cargo]\ntools = [\"cargo-edit\"]\n",
+    )
+    .unwrap();
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", dir.path())
+        .env("MANUL_TEST_LOG", &log)
+        .env("PATH", &bin)
+        .env("MANUL_SELF_UPDATE_GUARD", "1")
+        .env("MANUL_SELF_UPDATE_MARKER", &marker)
+        .args(["--only", "cargo-tools"])
+        .output()
+        .unwrap();
+    let log = fs::read_to_string(log).unwrap_or_default();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(marker.exists());
+    assert!(log.contains("cargo guard=<> marker=<>"), "{log}");
+    assert!(!log.contains("guard=<1>"), "{log}");
+}
+
+#[cfg(unix)]
+#[test]
+fn self_update_marker_never_truncates_an_existing_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("precious");
+    let link = dir.path().join("link");
+    fs::write(&target, "keep").unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    for marker in [&target, &link] {
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", dir.path())
+            .env("MANUL_SELF_UPDATE_MARKER", marker)
+            .args(["--dry-run", "--only", "cleanup"])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{stderr}");
+        assert!(stderr.contains("startup marker"), "{stderr}");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn self_update_rejects_unverified_build_without_touching_install() {
     let step = run_self_step(Some(&release_json("v999.10.0")), &[], true);
     let stdout = String::from_utf8_lossy(&step.output.stdout);

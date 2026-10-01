@@ -1,6 +1,6 @@
 use crate::app::App;
 use crate::app::download::fetch_text_with_status;
-use crate::runner::have;
+use crate::runner::{have, query};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -36,6 +36,31 @@ fn parse_stable_version(text: &str) -> Option<StableVersion> {
 /// Parses a release tag; only `vMAJOR.MINOR.PATCH` is accepted.
 fn parse_release_tag(tag: &str) -> Option<StableVersion> {
     parse_stable_version(tag.strip_prefix('v')?)
+}
+
+/// Parses a Rust version such as `1.89` (a `rust-version` value) or the
+/// `1.89.0` in `rustc 1.89.0 (29483883e 2025-08-04)`; a missing patch is 0 and
+/// a pre-release suffix (`1.90.0-nightly`) is ignored.
+fn parse_rust_version(text: &str) -> Option<StableVersion> {
+    let core = text.split('-').next()?;
+    let mut parts = core.split('.').map(|p| p.parse::<u64>().ok());
+    let major = parts.next()??;
+    let minor = parts.next()??;
+    let patch = parts.next().unwrap_or(Some(0))?;
+    parts.next().is_none().then_some((major, minor, patch))
+}
+
+/// Why the local toolchain cannot build manul, when `rustc --version` output
+/// reports a version older than `msrv`. Unparsable output is left to cargo.
+fn toolchain_too_old(rustc_version: &str, msrv: &str) -> Option<String> {
+    let found = rustc_version.split_whitespace().nth(1)?;
+    let (have, need) = (parse_rust_version(found)?, parse_rust_version(msrv)?);
+    (have < need).then(|| {
+        format!(
+            "rustc {found} is older than manul's minimum supported Rust {msrv}; \
+             run `rustup update stable` and retry"
+        )
+    })
 }
 
 /// The latest stable manul release, from GitHub's latest-release metadata.
@@ -443,6 +468,15 @@ impl App {
                 }
             }
         };
+        // cargo would reject an old toolchain too, but only after fetching the
+        // repository and with a less direct message.
+        if !self.runner.dry_run
+            && let Ok(version) = query("rustc", &["--version"])
+            && let Some(reason) = toolchain_too_old(&version, env!("CARGO_PKG_RUST_VERSION"))
+        {
+            self.runner.fail("manul self-update", reason);
+            return;
+        }
         let url = format!("https://github.com/{}.git", self.config.manul_repo);
         if self.runner.command(
             format!("build manul {tag}"),
@@ -469,6 +503,32 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    #[test]
+    fn rust_versions_parse_with_optional_patch_and_suffix() {
+        assert_eq!(parse_rust_version("1.89"), Some((1, 89, 0)));
+        assert_eq!(parse_rust_version("1.89.2"), Some((1, 89, 2)));
+        assert_eq!(parse_rust_version("1.90.0-nightly"), Some((1, 90, 0)));
+        assert_eq!(parse_rust_version("1"), None);
+        assert_eq!(parse_rust_version("1.x"), None);
+        assert_eq!(parse_rust_version("1.2.3.4"), None);
+    }
+
+    #[test]
+    fn toolchain_check_rejects_only_older_rustc() {
+        let old = toolchain_too_old("rustc 1.88.0 (6b00bc388 2025-06-23)\n", "1.89").unwrap();
+        assert!(old.contains("rustc 1.88.0 is older than"), "{old}");
+        assert!(old.contains("rustup update"), "{old}");
+        assert_eq!(
+            toolchain_too_old("rustc 1.89.0 (29483883e 2025-08-04)", "1.89"),
+            None
+        );
+        assert_eq!(
+            toolchain_too_old("rustc 1.95.0-nightly (abc 2026-01-01)", "1.89"),
+            None
+        );
+        assert_eq!(toolchain_too_old("garbage", "1.89"), None);
+    }
 
     #[cfg(unix)]
     #[test]

@@ -7,7 +7,8 @@ cache cleanup remains opt-in.
 
 ## Install
 
-Build and install from a checkout:
+manul requires Rust 1.89 or newer (`rust-version` in `Cargo.toml`). Build and
+install from a checkout:
 
 ```bash
 cargo install --path .
@@ -671,8 +672,10 @@ Homebrew uses its upstream-recommended installer. The `self` step first reads
 the latest stable GitHub Release of `manul_repo` (drafts and prereleases are
 excluded; only `vMAJOR.MINOR.PATCH` tags are accepted) and compares it
 numerically with the installed version. When the release is not newer it
-reports manul as up to date without building anything; otherwise it builds that
-release tag with Cargo into a temporary root and replaces only an installed
+reports manul as up to date without building anything. A local `rustc` older
+than manul's minimum supported Rust fails the step with a `rustup update` hint
+before building; otherwise it builds that release tag with Cargo into a
+temporary root and replaces only an installed
 `manul_install_path`. Activation is transactional: the build is staged as a
 temporary file in the install directory and verified (non-empty, executable,
 and `--version` must report exactly the release version); the current binary

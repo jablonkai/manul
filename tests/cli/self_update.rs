@@ -90,6 +90,11 @@ fn run_self_step_env(
          /bin/cat \"$FAKE_CHILD_SCRIPT\" >> \"$root/bin/manul\"\n\
          /bin/chmod 755 \"$root/bin/manul\"\n",
     );
+    // The fake rustc reports FAKE_RUSTC, or is unavailable when it is unset.
+    make_executable(
+        &bin.join("rustc"),
+        "#!/bin/sh\n[ -n \"$FAKE_RUSTC\" ] || exit 1\nprintf 'rustc %s\\n' \"$FAKE_RUSTC\"\n",
+    );
     let child = root.join("fake-child.sh");
     fs::write(&child, FAKE_CHILD).unwrap();
     let mut cmd = Command::new(&installed);
@@ -469,4 +474,41 @@ fn self_update_still_fails_on_other_release_lookup_errors() {
     assert!(!step.output.status.success(), "{stdout}");
     assert!(stdout.contains("HTTP 500"), "{stdout}");
     assert!(!step.log.contains("cargo"), "{}", step.log);
+}
+
+#[cfg(unix)]
+#[test]
+fn self_update_fails_clearly_when_rustc_is_older_than_msrv() {
+    let step = run_self_step_env(
+        Some(&release_json("v999.10.0")),
+        &[],
+        &[("FAKE_RUSTC", "1.0.0 (a59264b01 2015-05-13)")],
+    );
+    let stdout = String::from_utf8_lossy(&step.output.stdout);
+    assert!(!step.output.status.success(), "{stdout}");
+    let msrv = env!("CARGO_PKG_RUST_VERSION");
+    assert!(
+        stdout.contains(&format!(
+            "rustc 1.0.0 is older than manul's minimum supported Rust {msrv}"
+        )),
+        "{stdout}"
+    );
+    assert!(!step.log.contains("cargo"), "{}", step.log);
+    assert_eq!(step.installed, "unchanged");
+}
+
+#[cfg(unix)]
+#[test]
+fn self_update_builds_when_rustc_meets_msrv() {
+    let step = run_self_step_env(
+        Some(&release_json("v999.10.0")),
+        &[],
+        &[("FAKE_RUSTC", "999.0.0 (abc 2099-01-01)")],
+    );
+    assert!(step.log.contains("cargo install"), "{}", step.log);
+    assert!(
+        step.installed.contains("VERSION=999.10.0"),
+        "{}",
+        step.installed
+    );
 }

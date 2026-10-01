@@ -13,12 +13,14 @@ fn dry_run_cleanup(config_toml: Option<&str>) -> String {
         "Library/Caches/Google/AndroidStudio2024.1",
         "Library/Caches/Google/Chrome",
         ".gradle/caches",
+        ".bazel/bin",
     ] {
         fs::create_dir_all(home.join(rel)).unwrap();
     }
     fs::create_dir_all(&bin).unwrap();
     fs::create_dir_all(&config).unwrap();
     make_executable(&bin.join("docker"), "#!/bin/sh\nexit 0\n");
+    make_executable(&bin.join("poetry"), "#!/bin/sh\nexit 0\n");
     if let Some(text) = config_toml {
         fs::write(config.join("config.toml"), text).unwrap();
     }
@@ -48,7 +50,7 @@ fn cleanup_targets_only_curated_cache_paths() {
     ] {
         assert!(stdout.contains(expected), "missing {expected}: {stdout}");
     }
-    for unexpected in ["com.apple.Safari", "SomeApp", "Chrome"] {
+    for unexpected in ["com.apple.Safari", "SomeApp", "Chrome", ".bazel"] {
         assert!(
             !stdout.contains(unexpected),
             "non-curated cache {unexpected} must not be removed: {stdout}"
@@ -70,5 +72,15 @@ fn cleanup_docker_prune_is_opt_in() {
     assert!(
         !stdout.contains("disabled"),
         "docker prune must run when enabled: {stdout}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cleanup_poetry_clears_every_named_cache() {
+    let stdout = dry_run_cleanup(None);
+    assert!(
+        stdout.contains("poetry cache clear --all -n ."),
+        "poetry cache clear needs a cache name: {stdout}"
     );
 }

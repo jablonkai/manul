@@ -671,9 +671,15 @@ temporary file in the install directory and verified (non-empty, executable,
 and `--version` must report exactly the release version); the current binary
 is then copied to `<manul_install_path>.bak` (a single rollback copy, replaced
 on each successful update) and the staged binary is activated with an atomic
-rename. Temporary files are removed on every path. Missing or malformed release
-metadata, API errors, build or verification failures, and staging, backup, or
-activation errors fail the step and leave the installed binary untouched. To
+rename. Temporary files are removed on every path. The release is looked up
+with `gh api` when `gh` is installed and authenticated, so a private
+`manul_repo` works; otherwise the GitHub API is queried with curl, sending
+`GH_TOKEN` or `GITHUB_TOKEN` (when set) as an `Authorization` header through
+curl's stdin config, never on the command line. A 404 (private repository
+without access, or no published release) skips the step with a hint about
+`gh auth login` / the token. Malformed release metadata, other API errors,
+build or verification failures, and staging, backup, or activation errors fail
+the step and leave the installed binary untouched. To
 roll back manually, move the `.bak` file over `manul_install_path`. Running
 from a checkout never overwrites the installed binary, and `--dry-run` does not
 query GitHub, build, back up, install, or restart anything.

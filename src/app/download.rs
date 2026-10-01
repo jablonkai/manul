@@ -39,6 +39,97 @@ pub(crate) fn fetch_text(url: &str, what: &str, headers: &[&str]) -> Result<Stri
     String::from_utf8(output.stdout).map_err(|_| format!("{what} is not valid UTF-8"))
 }
 
+/// Why a [`fetch_text_with_status`] download failed: the HTTP status when
+/// the server answered, and a message that never contains a secret header.
+#[derive(Debug)]
+pub(crate) struct FetchError {
+    pub(crate) status: Option<u16>,
+    pub(crate) message: String,
+}
+
+/// Whether `header` can be written as a quoted curl config value verbatim:
+/// printable ASCII without quotes or backslashes.
+fn is_config_safe(header: &str) -> bool {
+    header
+        .bytes()
+        .all(|b| (0x20..0x7f).contains(&b) && b != b'"' && b != b'\\')
+}
+
+/// Splits curl output produced with `-w "\n%{http_code}"` into the body and
+/// the HTTP status (`None` when no response was received).
+fn split_status(stdout: &[u8]) -> (&[u8], Option<u16>) {
+    let (body, code) = match stdout.iter().rposition(|&b| b == b'\n') {
+        Some(at) => (&stdout[..at], &stdout[at + 1..]),
+        None => (&stdout[..0], stdout),
+    };
+    let status = std::str::from_utf8(code)
+        .ok()
+        .and_then(|code| code.trim().parse::<u16>().ok())
+        .filter(|&code| code != 0);
+    (body, status)
+}
+
+/// Like [`fetch_text`], but reports the HTTP status of a failed request and
+/// can send one `secret_header` (such as an `Authorization` header). The
+/// secret is passed through curl's config on stdin, never on the command
+/// line, so it cannot show up in process listings or logs.
+pub(crate) fn fetch_text_with_status(
+    url: &str,
+    what: &str,
+    headers: &[&str],
+    secret_header: Option<&str>,
+) -> Result<String, FetchError> {
+    let failed = |status, message| FetchError { status, message };
+    if secret_header.is_some_and(|h| !is_config_safe(h)) {
+        return Err(failed(
+            None,
+            format!("could not download {what}: the access token contains unsupported characters"),
+        ));
+    }
+    let mut command = Command::new("curl");
+    command.args(CURL_ARGS);
+    for header in headers {
+        command.args(["-H", header]);
+    }
+    command.args(["-w", "\\n%{http_code}"]);
+    if secret_header.is_some() {
+        command.args(["-K", "-"]);
+    }
+    let mut child = command
+        .arg(url)
+        .stdin(if secret_header.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| failed(None, format!("could not download {what}: {e}")))?;
+    if let (Some(header), Some(mut stdin)) = (secret_header, child.stdin.take()) {
+        use std::io::Write;
+        // The config is tiny, so writing it before reading the output cannot
+        // block on a full pipe; dropping `stdin` closes it.
+        writeln!(stdin, "header = \"{header}\"")
+            .map_err(|e| failed(None, format!("could not download {what}: {e}")))?;
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| failed(None, format!("could not download {what}: {e}")))?;
+    let (body, status) = split_status(&output.stdout);
+    if !output.status.success() {
+        let detail = match status {
+            Some(code) => format!("HTTP {code}"),
+            None => output.status.to_string(),
+        };
+        return Err(failed(
+            status,
+            format!("could not download {what} ({detail})"),
+        ));
+    }
+    String::from_utf8(body.to_vec())
+        .map_err(|_| failed(status, format!("{what} is not valid UTF-8")))
+}
+
 pub(crate) fn is_sha256_hex(value: &str) -> bool {
     value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit())
 }
@@ -75,6 +166,28 @@ mod tests {
             a.chars()
                 .all(|c| c.is_ascii_alphanumeric() || "-=.".contains(c))
         }));
+    }
+
+    #[test]
+    fn write_out_status_is_split_from_the_body() {
+        assert_eq!(
+            split_status(b"{\"a\":1}\n200"),
+            (&b"{\"a\":1}"[..], Some(200))
+        );
+        assert_eq!(
+            split_status(b"line\nmore\n404"),
+            (&b"line\nmore"[..], Some(404))
+        );
+        assert_eq!(split_status(b"\n000"), (&b""[..], None));
+        assert_eq!(split_status(b""), (&b""[..], None));
+    }
+
+    #[test]
+    fn secret_headers_must_be_quotable_config_values() {
+        assert!(is_config_safe("Authorization: Bearer ghp_abc123"));
+        for bad in ["a\"b", "a\\b", "a\nb", "a\rb", "\u{e9}"] {
+            assert!(!is_config_safe(bad), "{bad:?}");
+        }
     }
 
     #[test]

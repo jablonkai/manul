@@ -1,5 +1,5 @@
 use crate::app::App;
-use crate::app::download::fetch_text;
+use crate::app::download::fetch_text_with_status;
 use crate::runner::have;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -75,6 +75,79 @@ fn newer_manul_release(
     let installed = parse_stable_version(installed)
         .ok_or_else(|| format!("installed manul version {installed:?} is not MAJOR.MINOR.PATCH"))?;
     Ok((latest.version > installed).then_some(latest))
+}
+
+const GITHUB_JSON: &str = "Accept: application/vnd.github+json";
+
+/// Why the latest-release metadata could not be read.
+#[derive(Debug, PartialEq, Eq)]
+enum LookupError {
+    /// The endpoint answered 404: the repository is private without access,
+    /// does not exist, or has no published release. Skipped with a hint.
+    NotAccessible(String),
+    /// Any other download or API failure.
+    Failed(String),
+}
+
+/// The first non-empty `GH_TOKEN` / `GITHUB_TOKEN` (the order `gh` uses).
+fn release_token() -> Option<String> {
+    ["GH_TOKEN", "GITHUB_TOKEN"]
+        .into_iter()
+        .find_map(|key| env::var(key).ok().filter(|value| !value.trim().is_empty()))
+        .map(|value| value.trim().to_owned())
+}
+
+/// Reads `repos/<repo>/releases/latest`. An authenticated `gh` is tried first
+/// (it also honors `GH_TOKEN`); when it is missing or fails for a reason
+/// other than 404, the API is queried with curl, sending `GH_TOKEN` /
+/// `GITHUB_TOKEN` as an `Authorization` header through curl's stdin config.
+/// A token never appears on a command line or in a message.
+fn fetch_release_metadata(repo: &str) -> Result<String, LookupError> {
+    let endpoint = format!("repos/{repo}/releases/latest");
+    if have("gh") {
+        let output = Command::new("gh")
+            .args(["api", "-H", GITHUB_JSON, &endpoint])
+            .stdin(Stdio::null())
+            .output();
+        match output {
+            Ok(output) if output.status.success() => {
+                return String::from_utf8(output.stdout).map_err(|_| {
+                    LookupError::Failed("manul release metadata is not valid UTF-8".into())
+                });
+            }
+            Ok(output) if String::from_utf8_lossy(&output.stderr).contains("(HTTP 404)") => {
+                return Err(LookupError::NotAccessible(format!(
+                    "release metadata for {repo} not accessible via gh (HTTP 404); check that \
+                     the repository has a published release and that `gh auth status` shows an \
+                     account with access to it"
+                )));
+            }
+            // gh is not logged in or failed otherwise: fall back to curl.
+            _ => {}
+        }
+    }
+    let token = release_token();
+    let auth = token.as_ref().map(|t| format!("Authorization: Bearer {t}"));
+    match fetch_text_with_status(
+        &format!("https://api.github.com/{endpoint}"),
+        "manul release metadata",
+        &[GITHUB_JSON],
+        auth.as_deref(),
+    ) {
+        Ok(metadata) => Ok(metadata),
+        Err(e) if e.status == Some(404) => Err(LookupError::NotAccessible(if token.is_some() {
+            format!(
+                "release metadata for {repo} not accessible (HTTP 404); check that \
+                 GH_TOKEN/GITHUB_TOKEN can read the repository and that it has a published release"
+            )
+        } else {
+            format!(
+                "release metadata for {repo} not accessible (HTTP 404); if the repository is \
+                 private, run `gh auth login` or set GH_TOKEN/GITHUB_TOKEN"
+            )
+        })),
+        Err(e) => Err(LookupError::Failed(e.message)),
+    }
 }
 
 /// The single rollback copy kept next to an installed executable.
@@ -336,18 +409,19 @@ impl App {
         let tag = if self.runner.dry_run {
             "<latest-release-tag>".to_owned()
         } else {
-            let api = format!(
-                "https://api.github.com/repos/{}/releases/latest",
-                self.config.manul_repo
-            );
             let installed = env!("CARGO_PKG_VERSION");
-            let newer = fetch_text(
-                &api,
-                "manul release metadata",
-                &["Accept: application/vnd.github+json"],
-            )
-            .and_then(|metadata| select_manul_release(&metadata))
-            .and_then(|latest| {
+            let metadata = match fetch_release_metadata(&self.config.manul_repo) {
+                Ok(metadata) => metadata,
+                Err(LookupError::NotAccessible(hint)) => {
+                    self.runner.skip("manul self-update", hint);
+                    return;
+                }
+                Err(LookupError::Failed(e)) => {
+                    self.runner.fail("manul self-update", e);
+                    return;
+                }
+            };
+            let newer = select_manul_release(&metadata).and_then(|latest| {
                 let tag = latest.tag.clone();
                 newer_manul_release(installed, latest).map(|newer| (tag, newer))
             });

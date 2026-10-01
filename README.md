@@ -325,16 +325,17 @@ tools = [
 ```
 
 It is skipped when uv is unavailable or no tools are configured. The step
-reads `uv tool list --show-version-specifiers` to detect installed tools
-(names are compared after PEP 503 normalization), runs `uv tool install <spec>`
-for each missing tool and `uv tool upgrade <name>` for each installed one, so
-every tool is reported separately. `uv tool upgrade` keeps the version
-constraints and extras recorded when the tool was installed; when a configured
-version constraint differs from the recorded one, the tool is reinstalled with
-`uv tool install --force <spec>` instead. Only plain numeric constraints (such
-as `==0.6.0` or `>=1.6,<2`) are compared; unpinned tools and constraints with
-pre/post/local releases keep the upgrade behavior, and so does a uv too old to
-report specifiers. `uv tool upgrade --all` is never run, so other uv tools are
+reads `uv tool list --show-version-specifiers --show-extras` to detect
+installed tools (names are compared after PEP 503 normalization), runs
+`uv tool install <spec>` for each missing tool and `uv tool upgrade <name>` for
+each installed one, so every tool is reported separately. `uv tool upgrade`
+keeps the version constraints and extras recorded when the tool was installed;
+when the configured spec no longer matches them, the tool is reinstalled with
+`uv tool install --force <spec>` instead. That happens when a constraint was
+added or removed, when the extras differ, or when a plain numeric constraint
+(such as `==0.6.0` or `>=1.6,<2`) differs from the recorded one; changed
+constraints with pre/post/local releases keep the upgrade behavior. A uv too
+old to report specifiers or extras skips that comparison. `uv tool upgrade --all` is never run, so other uv tools are
 left alone.
 
 uv and pipx keep separate ownership: the `pipx` step upgrades pipx packages,

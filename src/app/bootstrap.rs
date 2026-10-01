@@ -1,8 +1,8 @@
 use crate::app::App;
-use crate::app::paths::append_line_once;
+use crate::app::paths::{append_line_once, contains_line};
 use crate::app::steps::configured_step_disabled;
 use crate::config::home_dir;
-use crate::runner::have;
+use crate::runner::{ResultKind, RunResult, have};
 use std::env;
 use std::path::PathBuf;
 use std::process::Command;
@@ -167,7 +167,22 @@ impl App {
                 "export PATH=\"{}/bin:$PATH\"",
                 self.config.flutter_dir.display()
             );
-            if let Err(e) = append_line_once(&home.join(".zprofile"), &line) {
+            let zprofile = home.join(".zprofile");
+            if self.runner.dry_run {
+                match contains_line(&zprofile, &line) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        let detail = format!("would append `{line}` to {}", zprofile.display());
+                        println!("[dry-run] update ~/.zprofile — {detail}");
+                        self.runner.results.push(RunResult {
+                            kind: ResultKind::DryRun,
+                            label: "update ~/.zprofile".into(),
+                            detail,
+                        });
+                    }
+                    Err(e) => self.runner.fail("update ~/.zprofile", e),
+                }
+            } else if let Err(e) = append_line_once(&zprofile, &line) {
                 self.runner.fail("update ~/.zprofile", e);
             }
         }

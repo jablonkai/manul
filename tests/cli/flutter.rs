@@ -147,3 +147,48 @@ fn rejects_invalid_flutter_channel() {
         assert!(log.is_empty(), "{bad}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn init_dry_run_leaves_zprofile_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let config = dir.path().join("config");
+    let bin = dir.path().join("bin");
+    let flutter_dir = dir.path().join("flutter");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(flutter_dir.join("bin")).unwrap();
+    make_executable(&flutter_dir.join("bin/flutter"), "#!/bin/sh\nexit 0\n");
+    fs::write(
+        config.join("config.toml"),
+        format!("flutter_dir = \"{}\"\n", flutter_dir.display()),
+    )
+    .unwrap();
+    let zprofile = home.join(".zprofile");
+    let run = || {
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("HOME", &home)
+            .env("PATH", &bin)
+            .env_remove("HOMEBREW_PREFIX")
+            .args(["--dry-run", "init", "--only", "flutter"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+
+    let stdout = run();
+    assert!(!zprofile.exists(), "{stdout}");
+    assert!(
+        stdout.contains("[dry-run] update ~/.zprofile — would append"),
+        "{stdout}"
+    );
+
+    let original = "alias ll=ls\n";
+    fs::write(&zprofile, original).unwrap();
+    let stdout = run();
+    assert_eq!(fs::read_to_string(&zprofile).unwrap(), original);
+    assert!(stdout.contains("would append"), "{stdout}");
+}

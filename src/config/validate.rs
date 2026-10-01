@@ -70,6 +70,20 @@ pub fn validate_flutter_dir(value: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Validates a `manul_install_path` value after `~` expansion. Self-update
+/// installs the binary at exactly this path, so it must be absolute and name
+/// a file below `/`; a relative value would resolve against the current
+/// directory and install somewhere different on every run.
+pub fn validate_manul_install_path(value: &std::path::Path) -> Result<(), String> {
+    if !value.is_absolute() || value.parent().is_none() || value.file_name().is_none() {
+        return Err(format!(
+            "invalid manul_install_path '{}' (must be an absolute path below /, or start with ~/)",
+            value.display()
+        ));
+    }
+    Ok(())
+}
+
 /// Parses an exact stable Xcode version (`MAJOR.MINOR` or
 /// `MAJOR.MINOR.PATCH`, ASCII digits only, at most 4 digits per component)
 /// into a comparable `[major, minor, patch]` key; `26.0` and `26.0.0` are
@@ -435,6 +449,16 @@ fn valid_command_name(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manul_install_path_must_be_absolute_file() {
+        use std::path::Path;
+        assert!(validate_manul_install_path(Path::new("/usr/local/bin/manul")).is_ok());
+        for bad in ["manul", "bin/manul", "./manul", "~/bin/manul", "/", ""] {
+            let err = validate_manul_install_path(Path::new(bad)).unwrap_err();
+            assert!(err.contains("invalid manul_install_path"), "{bad}: {err}");
+        }
+    }
 
     #[test]
     fn validates_agent_names_and_repo_paths() {

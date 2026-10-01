@@ -695,7 +695,8 @@ reports manul as up to date without building anything. A local `rustc` older
 than manul's minimum supported Rust fails the step with a `rustup update` hint
 before building; otherwise it builds that release tag with Cargo into a
 temporary root and replaces only an installed
-`manul_install_path`. Activation is transactional: the build is staged as a
+`manul_install_path` (which must be absolute or start with `~/`; a relative
+value is a config error). Activation is transactional: the build is staged as a
 temporary file in the install directory and verified (non-empty, executable,
 and `--version` must report exactly the release version); the current binary
 is then copied to `<manul_install_path>.bak` (a single rollback copy, replaced

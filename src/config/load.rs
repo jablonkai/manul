@@ -4,6 +4,7 @@ use crate::config::legacy::parse_recovering;
 use crate::config::validate::{
     valid_agent_name, valid_android_sdk_package, valid_init_brew_entry, valid_repo_content_path,
     valid_rtk_agent, validate_flutter_channel, validate_flutter_dir, validate_flutter_version,
+    validate_manul_install_path,
 };
 use crate::config::{
     AutoRegister, Config, FlutterUpgradeMode, StepConfig, config_dir_override, expand_home,
@@ -322,7 +323,10 @@ impl Config {
                 }
                 "manul_repo" => self.manul_repo = checked_string(value, source, &key, valid_repo)?,
                 "manul_install_path" => {
-                    self.manul_install_path = expand_home(string(value, source, &key)?)
+                    let path = expand_home(string(value, source, &key)?);
+                    validate_manul_install_path(&path)
+                        .map_err(|e| format!("manul: {source}: {e}"))?;
+                    self.manul_install_path = path;
                 }
                 "skill_groups" => apply_groups(&mut self.groups, value, false, source)?,
                 "skill_groups_extra" => apply_groups(&mut self.groups, value, true, source)?,
@@ -557,6 +561,23 @@ mod tests {
         .unwrap();
         assert_eq!(c.source_repo, "other/repo");
         assert!(c.flutter_dir.ends_with("sdk/flutter"));
+    }
+
+    #[test]
+    fn rejects_relative_manul_install_path() {
+        for bad in ["manul", "bin/manul", "./manul", "/"] {
+            let mut c = Config::default();
+            let before = c.manul_install_path.clone();
+            let err = c
+                .apply_str(&format!("manul_install_path = \"{bad}\""), "x")
+                .unwrap_err();
+            assert!(err.contains("invalid manul_install_path"), "{bad}: {err}");
+            assert_eq!(c.manul_install_path, before, "{bad}");
+        }
+        let mut c = Config::default();
+        c.apply_str("manul_install_path = \"/opt/bin/manul\"", "x")
+            .unwrap();
+        assert_eq!(c.manul_install_path, PathBuf::from("/opt/bin/manul"));
     }
 
     #[test]

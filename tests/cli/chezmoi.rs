@@ -10,8 +10,8 @@ const FAKE_CHEZMOI: &str = "#!/bin/sh\nprintf 'chezmoi %s\\n' \"$*\" >> \"$MANUL
 const CHEZMOI_REPO: &str = "git@github.com:user/dotfiles.git";
 
 /// Runs manul with `args` (HOME is a temp dir) against a fake `chezmoi` in
-/// `~/.local/bin`, which `init` puts ahead of Homebrew paths so a real
-/// chezmoi on CI runners never shadows it. `initialized` creates a non-empty
+/// `~/.local/bin`, the only `PATH` entry (`MANUL_INIT_SYSTEM_PATH` drops the
+/// Homebrew paths `init` would add), so a host chezmoi is never reached. `initialized` creates a non-empty
 /// chezmoi source directory. Returns the output and the fake's command log.
 #[cfg(unix)]
 fn run_chezmoi(
@@ -44,6 +44,7 @@ fn run_chezmoi(
         .env("MANUL_TEST_LOG", &log)
         .env("HOME", dir.path())
         .env("PATH", &bin)
+        .env("MANUL_INIT_SYSTEM_PATH", "")
         .env_remove("XDG_DATA_HOME")
         .current_dir(dir.path())
         .args(args)
@@ -52,14 +53,11 @@ fn run_chezmoi(
     (output, fs::read_to_string(log).unwrap_or_default())
 }
 
-/// Init dry-runs touch whatever tools the host has on the Homebrew paths
-/// `init` prepends, so they only assert that no chezmoi action failed.
+/// `MANUL_INIT_SYSTEM_PATH` keeps the host's Homebrew paths out of an init
+/// dry-run, so it sees only the fakes and no action may fail.
 #[cfg(unix)]
-fn assert_no_chezmoi_failure(stdout: &str) {
-    assert!(
-        !stdout.contains("✗ chezmoi") && !stdout.contains("✗ install chezmoi"),
-        "{stdout}"
-    );
+fn assert_no_failure(stdout: &str) {
+    assert!(!stdout.contains('✗'), "{stdout}");
 }
 
 #[cfg(unix)]
@@ -174,7 +172,7 @@ fn init_bootstraps_chezmoi_repo_override_once() {
         false,
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_no_chezmoi_failure(&stdout);
+    assert_no_failure(&stdout);
     assert_eq!(chezmoi_calls(&log), ["chezmoi source-path"], "{log}");
     assert!(
         stdout.contains(&format!(
@@ -199,7 +197,7 @@ fn init_uses_configured_chezmoi_repo_and_script_setting() {
         false,
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_no_chezmoi_failure(&stdout);
+    assert_no_failure(&stdout);
     assert_eq!(chezmoi_calls(&log), ["chezmoi source-path"], "{log}");
     assert!(
         stdout.contains("$ chezmoi init --apply -- user/dotfiles"),
@@ -217,7 +215,7 @@ fn init_does_not_reinitialize_existing_chezmoi_source() {
         true,
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert_no_chezmoi_failure(&stdout);
+    assert_no_failure(&stdout);
     assert!(stdout.contains("already exists"), "{stdout}");
     assert!(!stdout.contains("$ chezmoi init"), "{stdout}");
     // The explicit step still updates the existing source directory.

@@ -7,6 +7,7 @@ mod chezmoi;
 mod cleanup;
 mod flutter;
 mod general;
+mod init;
 mod macos;
 mod mise;
 mod npm;

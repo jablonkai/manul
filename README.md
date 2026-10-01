@@ -745,6 +745,12 @@ cargo test
 cargo run -- --list
 ```
 
+The CLI tests in `tests/cli/` run the built binary against a temporary `HOME`
+and fake tools on `PATH`. `init` normally puts `/opt/homebrew/bin` and
+`/usr/local/bin` ahead of `PATH`; the tests set the private
+`MANUL_INIT_SYSTEM_PATH` (a `PATH`-style list, empty for none) to replace those
+directories, so host tools are never reached.
+
 The Cargo package version is the single version source and releases use matching
 `vX.Y.Z` tags.
 

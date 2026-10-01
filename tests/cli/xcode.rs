@@ -42,8 +42,8 @@ fn run_xcode_in_project(
     registered: bool,
 ) -> (std::process::Output, String) {
     let dir = tempfile::tempdir().unwrap();
-    // `init` prepends ~/.local/bin ahead of Homebrew paths, so the fakes win
-    // over a real xcodes on CI runners.
+    // The fakes in ~/.local/bin are all `init` sees: `MANUL_INIT_SYSTEM_PATH`
+    // drops the Homebrew paths it would add, so a host xcodes never runs.
     let bin = dir.path().join(".local/bin");
     let config = dir.path().join("config");
     let project = dir.path().join("project");
@@ -83,6 +83,7 @@ fn run_xcode_in_project(
         .env("MANUL_TEST_LOG", &log)
         .env("HOME", dir.path())
         .env("PATH", &bin)
+        .env("MANUL_INIT_SYSTEM_PATH", "")
         .env_remove("FAKE_XCODES_INSTALLED")
         .env_remove("FAKE_XCODES_RUNTIMES")
         .env_remove("FAKE_XCODES_FAIL")

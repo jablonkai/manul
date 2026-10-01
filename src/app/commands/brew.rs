@@ -200,25 +200,33 @@ fn managed_item_command(action: &str, kind: &str, package: &str) -> Result<bool,
         .map_err(|error| error.to_string())
 }
 
-fn config_contains(config: &Config, kind: &str, package: &str) -> bool {
+/// Whether config entry `item` names the same `kind` package as `package`.
+/// Homebrew names are case-insensitive, and a tap-qualified entry
+/// (`user/tap/name`) matches its bare name (`name`) and vice versa; two
+/// different fully qualified names never match. VS Code extension ids are
+/// case-insensitive (as in the installed check); other kinds compare exactly.
+fn same_package(kind: &str, item: &str, package: &str) -> bool {
     match kind {
-        "brew" => {
-            config.brew_brews.iter().any(|item| item == package)
-                || config
-                    .legacy_brew_packages
-                    .iter()
-                    .any(|item| item == package)
+        "brew" | "cask" | "auto" => {
+            if item.contains('/') && package.contains('/') {
+                return item.eq_ignore_ascii_case(package);
+            }
+            let short = |name: &str| name.rsplit('/').next().unwrap_or(name).to_owned();
+            short(item).eq_ignore_ascii_case(&short(package))
         }
-        "cask" => {
-            config.brew_casks.iter().any(|item| item == package)
-                || config
-                    .legacy_brew_packages
-                    .iter()
-                    .any(|item| item == package)
-        }
-        "mas" => config.brew_mas.iter().any(|item| item == package),
-        "vscode" => config.brew_vscode.iter().any(|item| item == package),
-        "whalebrew" => config.brew_whalebrew.iter().any(|item| item == package),
+        "vscode" => item.eq_ignore_ascii_case(package),
+        _ => item == package,
+    }
+}
+
+fn config_contains(config: &Config, kind: &str, package: &str) -> bool {
+    let has = |items: &[String]| items.iter().any(|item| same_package(kind, item, package));
+    match kind {
+        "brew" => has(&config.brew_brews) || has(&config.legacy_brew_packages),
+        "cask" => has(&config.brew_casks) || has(&config.legacy_brew_packages),
+        "mas" => has(&config.brew_mas),
+        "vscode" => has(&config.brew_vscode),
+        "whalebrew" => has(&config.brew_whalebrew),
         _ => false,
     }
 }
@@ -241,24 +249,25 @@ fn config_remove(config: &mut Config, kind: &str, package: &str) -> bool {
         + config.brew_vscode.len()
         + config.brew_whalebrew.len()
         + config.legacy_brew_packages.len();
+    let drop = |items: &mut Vec<String>| items.retain(|item| !same_package(kind, item, package));
     match kind {
         // `config_contains` also matches untyped legacy entries for these
         // kinds; drop them too, or `save_brew` would migrate them back.
         "brew" => {
-            config.brew_brews.retain(|item| item != package);
-            config.legacy_brew_packages.retain(|item| item != package);
+            drop(&mut config.brew_brews);
+            drop(&mut config.legacy_brew_packages);
         }
         "cask" => {
-            config.brew_casks.retain(|item| item != package);
-            config.legacy_brew_packages.retain(|item| item != package);
+            drop(&mut config.brew_casks);
+            drop(&mut config.legacy_brew_packages);
         }
-        "mas" => config.brew_mas.retain(|item| item != package),
-        "vscode" => config.brew_vscode.retain(|item| item != package),
-        "whalebrew" => config.brew_whalebrew.retain(|item| item != package),
+        "mas" => drop(&mut config.brew_mas),
+        "vscode" => drop(&mut config.brew_vscode),
+        "whalebrew" => drop(&mut config.brew_whalebrew),
         "auto" => {
-            config.brew_brews.retain(|item| item != package);
-            config.brew_casks.retain(|item| item != package);
-            config.legacy_brew_packages.retain(|item| item != package);
+            drop(&mut config.brew_brews);
+            drop(&mut config.brew_casks);
+            drop(&mut config.legacy_brew_packages);
         }
         _ => {}
     }
@@ -502,6 +511,43 @@ mod tests {
             assert_eq!(config.legacy_brew_packages, vec!["bar".to_string()]);
             assert!(!config_contains(&config, kind, "foo"));
         }
+    }
+
+    #[test]
+    fn short_and_tap_qualified_names_match_each_other() {
+        // GitHub issue #245: `manul brew uninstall mole` left the
+        // `tw93/tap/mole` entry behind, so the next run reinstalled it.
+        for kind in ["brew", "cask", "auto"] {
+            let mut config = Config {
+                brew_brews: vec!["tw93/tap/mole".to_string(), "jq".to_string()],
+                brew_casks: vec!["tw93/tap/mole".to_string()],
+                ..Config::default()
+            };
+            let probe = if kind == "auto" { "brew" } else { kind };
+            assert!(config_contains(&config, probe, "mole"));
+            assert!(config_contains(&config, probe, "Tw93/Tap/Mole"));
+            assert!(!config_contains(&config, probe, "other/tap/mole"));
+            assert!(config_remove(&mut config, kind, "mole"));
+            assert!(!config_contains(&config, probe, "mole"));
+        }
+        let config = Config {
+            brew_brews: vec!["mole".to_string()],
+            ..Config::default()
+        };
+        assert!(config_contains(&config, "brew", "tw93/tap/mole"));
+    }
+
+    #[test]
+    fn vscode_ids_match_case_insensitively() {
+        let mut config = Config {
+            brew_vscode: vec!["MS-Python.Python".to_string()],
+            brew_mas: vec!["497799835".to_string()],
+            ..Config::default()
+        };
+        assert!(config_contains(&config, "vscode", "ms-python.python"));
+        assert!(config_remove(&mut config, "vscode", "ms-python.python"));
+        assert!(config.brew_vscode.is_empty());
+        assert!(!config_contains(&config, "mas", "49779983"));
     }
 
     #[test]

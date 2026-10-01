@@ -92,7 +92,9 @@ manul brew uninstall whalebrew whalebrew/wget
 ```
 
 Configuration changes are written only after the package-manager operation
-succeeds.
+succeeds. Config entries are matched by name: a short formula or cask name
+matches its tap-qualified entry (`mole` matches `tw93/tap/mole`), and VS Code
+extension ids match case-insensitively.
 Every explicit package type accepts both `TYPE` and `--TYPE` (for example,
 `cask`/`--cask`, `mas`/`--mas`, `vscode`/`--vscode`, and
 `whalebrew`/`--whalebrew`). The type is optional for formulae and casks, and

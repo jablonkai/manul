@@ -193,6 +193,56 @@ fn brew_install_reports_package_already_in_config() {
 
 #[cfg(unix)]
 #[test]
+fn brew_uninstall_short_name_removes_tap_qualified_config_entry() {
+    // GitHub issue #245: the `tw93/tap/mole` entry survived
+    // `manul brew uninstall mole`, so the next run reinstalled it.
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    let brew = bin.join("brew");
+    fs::write(
+        &brew,
+        r#"#!/bin/sh
+case "$*" in
+  "list --formula mole"|"uninstall mole") exit 0 ;;
+esac
+exit 1
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&brew, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = config.join("config.toml");
+    fs::write(
+        &path,
+        "[brew]\ntaps=[]\nbrews=[\"tw93/tap/mole\", \"jq\"]\ncasks=[]\n",
+    )
+    .unwrap();
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("PATH", &bin)
+        .args(["brew", "uninstall", "mole"])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .contains(&format!("removed from {}: mole", path.display()))
+    );
+    let saved = fs::read_to_string(&path).unwrap();
+    assert!(!saved.contains("mole"), "{saved}");
+    assert!(saved.contains("\"jq\""), "{saved}");
+}
+
+#[cfg(unix)]
+#[test]
 fn brew_uninstall_reports_package_not_in_config() {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("bin");

@@ -111,11 +111,18 @@ impl App {
                 &self.config.skill_targets,
             ),
         };
-        let resolved = if project.is_some() {
+        let mut resolved = if project.is_some() {
             skills::resolve_project(&self.config.groups, selected, extras)
         } else {
             skills::resolve(&self.config.groups, selected, extras)
         };
+        // `skills` and `android-skills` resolve the same global config:
+        // report its problems with whichever of them runs first, only once.
+        if project.is_none() && std::mem::replace(&mut self.global_skill_issues_reported, true) {
+            resolved.unknown_groups.clear();
+            resolved.conflicts.clear();
+            resolved.warnings.clear();
+        }
         // An unknown group fails only itself: record it for the summary and
         // keep syncing every skill the known groups and extras resolved to.
         let step = match (project, android_only) {

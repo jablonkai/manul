@@ -93,6 +93,7 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
         self_updated: false,
         xcode_done: handoff.done.xcode_done,
         chezmoi_done: handoff.done.chezmoi_done,
+        global_skill_issues_reported: false,
     };
     // Like a failed step, a registry error is recorded for the summary but
     // must not stop the selected steps from running. A resumed process skips
@@ -152,6 +153,10 @@ struct App {
     /// Set once `manul init` initialized and applied the chezmoi repository,
     /// so `manul init chezmoi` does not immediately update it again.
     chezmoi_done: bool,
+    /// Set once the global skill config's unknown groups, conflicts and
+    /// malformed entries were reported, so `skills` and `android-skills`
+    /// (which resolve the same config) report each problem only once.
+    global_skill_issues_reported: bool,
 }
 
 impl App {

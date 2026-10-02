@@ -109,6 +109,7 @@ pub(crate) fn project_command(config: &Config, args: &[String]) -> Result<i32, S
                 self_updated: false,
                 xcode_done: false,
                 chezmoi_done: false,
+                global_skill_issues_reported: false,
             };
             let p = projects::load(&root)?;
             app.install_skills(false, Some((&root, &p)));

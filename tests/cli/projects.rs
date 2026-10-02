@@ -197,6 +197,61 @@ fn invalid_project_skill_target_or_entry_fails_the_projects_step() {
 
 #[cfg(unix)]
 #[test]
+fn global_skill_problems_are_reported_once_across_skill_steps() {
+    // GitHub issue #277: `skills` and `android-skills` resolve the same
+    // global config and used to report every problem twice.
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let home = dir.path().join("home");
+    for d in [&bin, &config, &home] {
+        fs::create_dir_all(d).unwrap();
+    }
+    make_executable(&bin.join("gh"), "#!/bin/sh\nexit 0\n");
+    fs::write(
+        config.join("config.toml"),
+        "enabled_groups = [\"typo\", \"web\"]\n\
+         skill_targets = [\"claude-code\"]\n\
+         [skill_groups]\n\
+         web = [\"gh:o/r|skills/a\", \"gh:x/y|tools/a\", \"android:b\"]\n",
+    )
+    .unwrap();
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("HOME", &home)
+        .env("PATH", &bin)
+        .args(["--only", "skills,android-skills"])
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    let summary = stdout.split("\nSummary\n").nth(1).unwrap();
+    assert_eq!(
+        summary.matches("unknown skill group: typo").count(),
+        1,
+        "summary: {summary}"
+    );
+    assert_eq!(
+        summary.matches("conflicting skill entries for 'a'").count(),
+        1,
+        "summary: {summary}"
+    );
+    assert_eq!(
+        stderr.matches("unknown skill group 'typo'").count(),
+        1,
+        "stderr: {stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn project_skill_dir_symlinked_outside_the_project_is_refused() {
     // GitHub issue #250: a project committing `.agents/skills` as a symlink
     // to the user's global skills must not get skills installed through it.

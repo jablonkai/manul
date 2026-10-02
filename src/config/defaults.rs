@@ -55,7 +55,7 @@ impl Default for Config {
     fn default() -> Self {
         let mut c = Self {
             steps: default_steps(),
-            skill_targets: vec!["claude-code", "antigravity", "common"]
+            skill_targets: vec!["claude-code", "antigravity2.0", "universal"]
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),

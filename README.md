@@ -117,11 +117,11 @@ vscode = ["editorconfig.editorconfig"]
 whalebrew = ["whalebrew/wget"]
 
 [skill_groups]
-web = ["gh:owner/repo|skills/react-skill"]
-pinned = ["gh:owner/repo|skills/stable-skill@v1.2.0"]
+web = ["owner/repo|skills/react-skill"]
+pinned = ["owner/repo|skills/stable-skill@v1.2.0"]
 
 [skill_groups_extra]
-base = ["gh:owner/repo|skills/another-skill"]
+base = ["owner/repo|skills/another-skill"]
 ```
 
 `steps` controls execution order and enablement. Listed steps run first in the
@@ -487,9 +487,7 @@ extra skill still install. Skills install into a directory named after the
 last path segment, so entries are deduplicated by that name: repeating the
 same entry installs it once, while the same name with a different repository,
 path or pin is recorded as a failure naming both entries, and only the first
-is installed. In `config.toml`, an unsupported `skill_targets` value
-(supported: `claude-code`, `antigravity`, `antigravity-cli`,
-`antigravity2.0`, `opencode`, `common`, `agents`), a malformed
+is installed. In `config.toml`, an invalid (not a single word) `skill_targets` value, a malformed
 `extra_skills` or skill-group entry, or an invalid `enabled_groups` name is a
 configuration error; in a project's `.manul.conf`, an unsupported `TARGETS`
 value or malformed skill entry is skipped and recorded as a failure while the
@@ -518,21 +516,24 @@ since manul last installed or updated them; edited directories are left in
 place and reported, and symlinks are never touched. With an unknown skill
 group or conflicting entries in the config it removes nothing.
 
-The `antigravity` target installs global skills into `~/.gemini/config/skills`
-and project skills into the workspace `.agents/skills`. Both are read by the
-Antigravity 2.0 app, the IDE and the `agy` CLI. Older manul versions used the
-IDE-only `~/.gemini/antigravity/skills`; the IDE and the 2.0 app still read it,
-so remove skills left there to avoid duplicates. `antigravity-cli` and
-`antigravity2.0` (gh's agent names for the `agy` CLI and the 2.0 app) are
-aliases of `antigravity` and share its directory, so a skill is installed
-there once. The `opencode` target installs global skills into
-`~/.config/opencode/skills` and project skills into the workspace
-`.agents/skills`.
+Skill entries are `owner/repo|path[@pin]` (a leading `gh:` is accepted but not
+needed) or `android:name`. Skill targets (`skill_targets`, `TARGETS`) are
+passed verbatim to `gh skill install --agent <target> --scope user` (or
+`--scope project`), so any agent gh supports works; there are no aliases. The
+defaults are `claude-code`, `antigravity2.0` (`~/.gemini/config/skills`, read
+by the Antigravity 2.0 app, the IDE and the `agy` CLI) and `universal`
+(`~/.agents/skills`). manul knows where gh installs the common agents
+(`claude-code`, `antigravity`, `antigravity-cli`, `antigravity2.0`,
+`opencode`, `universal`, `codex`, `gemini-cli`, `github-copilot`, `cursor`,
+`kiro-cli`, `kilo`) and uses that for the already-installed and pin checks,
+the project symlink guard and orphan tracking. Any other global target is
+reinstalled by gh on every run without that bookkeeping; in a project it is
+refused, because the symlink guard cannot be applied.
 
 ```bash
 SKILL_GROUPS=(flutter firebase)
-EXTRA_SKILLS=("gh:owner/repo|skills/my-skill")
-TARGETS=(claude-code agents)
+EXTRA_SKILLS=("owner/repo|skills/my-skill")
+TARGETS=(claude-code universal)
 ```
 
 The Rust parser never executes this file and rejects substitutions, commands,
@@ -540,7 +541,7 @@ expansions, escapes, and unknown assignments. Each assignment, including its
 whole `( … )` array, must fit on one line; multi-line arrays are rejected.
 Quoted and unquoted text must be separated by whitespace: `"a"b` or `a"b"` is
 an error rather than one joined word as in Bash, so write a pinned skill as
-`"gh:owner/repo|skills/my-skill@v1.2.0"`. A leading UTF-8 BOM is ignored.
+`"owner/repo|skills/my-skill@v1.2.0"`. A leading UTF-8 BOM is ignored.
 
 ```bash
 manul project init [PATH]

@@ -149,7 +149,7 @@ fn apply_groups(
         let entries = strings(value.clone(), source, name)?;
         if let Some(bad) = entries.iter().find(|e| !skills::valid_skill_entry(e)) {
             return Err(format!(
-                "manul: {source}: invalid skill entry '{}' in group '{name}' (expected 'gh:owner/repo|path[@pin]' or 'android:name')",
+                "manul: {source}: invalid skill entry '{}' in group '{name}' (expected 'owner/repo|path[@pin]' or 'android:name')",
                 skills::escape_control(bad)
             ));
         }
@@ -275,9 +275,8 @@ impl Config {
                     let targets = strings(value, source, &key)?;
                     if let Some(bad) = targets.iter().find(|t| !skills::valid_skill_target(t)) {
                         return Err(format!(
-                            "manul: {source}: unsupported 'skill_targets' entry '{}' (supported: {})",
-                            skills::escape_control(bad),
-                            skills::SKILL_TARGETS.join(", ")
+                            "manul: {source}: invalid 'skill_targets' entry '{}' (expected a gh skill agent name)",
+                            skills::escape_control(bad)
                         ));
                     }
                     self.skill_targets = targets;
@@ -632,8 +631,8 @@ mod tests {
         // GitHub issue #263.
         for (toml, needle) in [
             (
-                "skill_targets = [\"claude\"]",
-                "unsupported 'skill_targets' entry 'claude'",
+                "skill_targets = [\"--dir\"]",
+                "invalid 'skill_targets' entry '--dir'",
             ),
             (
                 "enabled_groups = [\"Bad Group\"]",
@@ -661,13 +660,13 @@ mod tests {
         }
         let mut c = Config::default();
         c.apply_str(
-            "skill_targets = [\"claude-code\", \"agents\"]\nenabled_groups = [\"web\"]\nextra_skills = [\"gh:o/r|skills/a@v1\", \"android:b\"]\n[skill_groups]\nweb = [\"gh:o/r|skills/w\"]",
+            "skill_targets = [\"claude-code\", \"agents\"]\nenabled_groups = [\"web\"]\nextra_skills = [\"o/r|skills/a@v1\", \"android:b\"]\n[skill_groups]\nweb = [\"gh:o/r|skills/w\"]",
             "x",
         )
         .unwrap();
         assert_eq!(c.skill_targets, vec!["claude-code", "agents"]);
         c.apply_str(
-            "skill_targets = [\"claude-code\", \"antigravity-cli\", \"antigravity2.0\", \"opencode\", \"common\"]",
+            "skill_targets = [\"claude-code\", \"antigravity-cli\", \"antigravity2.0\", \"opencode\", \"amp\"]",
             "x",
         )
         .unwrap();

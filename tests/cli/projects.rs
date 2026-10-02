@@ -116,8 +116,8 @@ fn invalid_global_skill_target_or_entry_is_a_config_error() {
     // GitHub issue #263: these used to warn on stderr and exit 0.
     for (toml, needle) in [
         (
-            "skill_targets = [\"claude\"]\n",
-            "unsupported 'skill_targets' entry 'claude'",
+            "skill_targets = [\"--dir\"]\n",
+            "invalid 'skill_targets' entry '--dir'",
         ),
         (
             "extra_skills = [\"gh:o/r\"]\n",
@@ -160,7 +160,7 @@ fn invalid_project_skill_target_or_entry_fails_the_projects_step() {
     );
     fs::write(
         project.join(".manul.conf"),
-        "TARGETS=(claude claude-code)\nEXTRA_SKILLS=(bogus:entry 'gh:o/r|skills/ok')\n",
+        "TARGETS=(amp claude-code)\nEXTRA_SKILLS=(bogus:entry 'o/r|skills/ok')\n",
     )
     .unwrap();
     fs::write(
@@ -180,11 +180,11 @@ fn invalid_project_skill_target_or_entry_fails_the_projects_step() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(1), "{}", summary(&output));
     assert!(
-        stdout.contains("skill targets — unsupported skill target: claude"),
+        stdout.contains("skill targets — unsupported project skill target: amp"),
         "stdout: {stdout}"
     );
     assert!(
-        stdout.contains("skill entries — skipping skill entry with unknown prefix: bogus:entry"),
+        stdout.contains("skill entries — skipping malformed skill entry: bogus:entry"),
         "stdout: {stdout}"
     );
     // The valid entry still installs into the valid target.
@@ -298,7 +298,7 @@ fn project_skill_dir_symlinked_outside_the_project_is_refused() {
         "stdout: {stdout}\nstderr: {stderr}"
     );
     assert!(
-        stdout.contains("skills → agents — refusing")
+        stdout.contains("skills → universal — refusing")
             && stdout.contains("resolves outside the project"),
         "stdout: {stdout}"
     );
@@ -1177,7 +1177,7 @@ fn skills_dropped_from_config_are_reported_and_pruned_on_request() {
 
 #[cfg(unix)]
 #[test]
-fn antigravity_skills_go_to_the_directory_every_antigravity_surface_reads() {
+fn skill_targets_are_passed_to_gh_verbatim() {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("bin");
     let config = dir.path().join("config");
@@ -1192,7 +1192,7 @@ fn antigravity_skills_go_to_the_directory_every_antigravity_surface_reads() {
     );
     fs::write(
         config.join("config.toml"),
-        "enabled_groups = []\nextra_skills = [\"gh:o/r|skills/a\"]\nskill_targets = [\"antigravity\", \"common\"]\n",
+        "enabled_groups = []\nextra_skills = [\"o/r|skills/a\"]\nskill_targets = [\"antigravity2.0\", \"universal\", \"amp\"]\n",
     )
     .unwrap();
     let run = || {
@@ -1208,29 +1208,29 @@ fn antigravity_skills_go_to_the_directory_every_antigravity_surface_reads() {
         assert!(output.status.success(), "{}", summary(&output));
         fs::read_to_string(&log).unwrap_or_default()
     };
-    let antigravity = home.join(".gemini/config/skills");
-    let common = home.join(".agents/skills");
 
     let calls = run();
-    for (agent, target) in [("antigravity", &antigravity), ("universal", &common)] {
-        let expected = format!(
-            "skill install o/r skills/a --agent {agent} --dir {} --force",
-            target.display()
-        );
+    assert!(!calls.contains("--dir"), "gh calls: {calls}");
+    for agent in ["antigravity2.0", "universal", "amp"] {
+        let expected = format!("skill install o/r skills/a --agent {agent} --scope user --force");
         assert!(calls.contains(&expected), "gh calls: {calls}");
     }
 
-    // Once installed in both custom directories, each one is updated.
-    for target in [&antigravity, &common] {
-        fs::create_dir_all(target.join("a")).unwrap();
-        fs::write(target.join("a/SKILL.md"), "").unwrap();
+    // Installed where gh puts them, both are updated by one `gh skill
+    // update`; `amp` has no known directory and is simply reinstalled.
+    for sub in [".gemini/config/skills", ".agents/skills"] {
+        fs::create_dir_all(home.join(sub).join("a")).unwrap();
+        fs::write(home.join(sub).join("a/SKILL.md"), "").unwrap();
     }
     let calls = run();
-    assert!(!calls.contains("skill install"), "gh calls: {calls}");
-    for target in [&antigravity, &common] {
-        let expected = format!("skill update a --dir {} --all", target.display());
-        assert!(calls.contains(&expected), "gh calls: {calls}");
-    }
+    assert_eq!(
+        calls.lines().collect::<Vec<_>>(),
+        [
+            "skill install o/r skills/a --agent amp --scope user --force",
+            "skill update a --all",
+        ],
+        "gh calls: {calls}"
+    );
 }
 
 /// Fixture for `project refresh`: a project under a fake `$HOME` shipping an

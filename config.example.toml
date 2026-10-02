@@ -64,20 +64,13 @@ steps = [
 # Skills
 # ---------------------------------------------------------------------------
 
-# Agents that get every enabled skill. Each maps to a `gh skill install`
-# placement: `claude-code` → ~/.claude/skills (--scope user),
-# `antigravity` → ~/.gemini/config/skills via `--dir`, the global location
-# read by the Antigravity 2.0 app, the IDE and the `agy` CLI (gh's antigravity
-# scope uses the legacy ~/.gemini/antigravity/skills, which the CLI ignores),
-# and `common` → ~/.agents/skills via `--agent universal --dir` (gh's
-# universal user-scope directory differs, so manul pins the shared
-# ~/.agents/skills location). In a project, `antigravity` and `common` both
-# install into the workspace `.agents/skills`, which every Antigravity
-# surface reads. `antigravity-cli` and `antigravity2.0` are aliases of
-# `antigravity` (same directory, installed once), `opencode` →
-# ~/.config/opencode/skills (the workspace `.agents/skills` in a project), and
-# `agents` is an alias of `common`; any other value is a configuration error.
-#skill_targets = ["claude-code", "antigravity", "common"]
+# Agents that get every enabled skill. Each value is passed verbatim to
+# `gh skill install --agent <target> --scope user` (`--scope project` for a
+# project), so any agent gh supports works (see `gh skill install --help`).
+# `antigravity2.0` → ~/.gemini/config/skills, read by the Antigravity 2.0 app,
+# the IDE and the `agy` CLI; `universal` → ~/.agents/skills. A value that is
+# not a single word (e.g. option-shaped) is a configuration error.
+#skill_targets = ["claude-code", "antigravity2.0", "universal"]
 
 # Skill groups installed globally by the skills/android-skills steps.
 # Default: all built-in groups (base, kmp, android, flutter, firebase,
@@ -86,12 +79,12 @@ steps = [
 #enabled_groups = ["base", "kmp", "android", "flutter"]
 
 # One-off skills outside any group. Entry format decides the installer:
-#   "gh:OWNER/REPO|PATH"         a skill from any GitHub repo (PATH contains SKILL.md)
-#   "gh:OWNER/REPO|PATH@VERSION" pinned to a git tag or commit SHA (never updated)
-#   "android:NAME"               a skill from the android/skills repo, selected by name
+#   "OWNER/REPO|PATH"         a skill from any GitHub repo (PATH contains SKILL.md)
+#   "OWNER/REPO|PATH@VERSION" pinned to a git tag or commit SHA (never updated)
+#   "android:NAME"            a skill from the android/skills repo, selected by name
 # All install via `gh skill install` (installed skills update via `gh skill update`).
 # A malformed entry here or in a skill group is a configuration error.
-#extra_skills = ["gh:owner/repo|skills/my-skill", "gh:owner/repo|skills/pinned@v1.2.0", "android:some-skill"]
+#extra_skills = ["owner/repo|skills/my-skill", "owner/repo|skills/pinned@v1.2.0", "android:some-skill"]
 
 # What a normal run does when the current directory is inside a project with
 # .manul.conf that is not yet registered. Registering a project lets it
@@ -340,10 +333,10 @@ steps = [
 # `manul --help`/`--list`, which only show the fixed step registry):
 #[skill_groups]
 #web = [
-#  "gh:owner/repo|skills/react-skill",
-#  "gh:owner/repo|skills/css-skill",
+#  "owner/repo|skills/react-skill",
+#  "owner/repo|skills/css-skill",
 #]
 
 # Extend an existing group instead of replacing it:
 #[skill_groups_extra]
-#base = ["gh:owner/repo|skills/another-skill"]
+#base = ["owner/repo|skills/another-skill"]

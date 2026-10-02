@@ -129,10 +129,11 @@ steps = [
 # Where the Flutter SDK is (or should be) extracted. Leading ~ is expanded.
 #flutter_dir = "~/Utils/flutter"
 
-# How the `flutter` step upgrades the SDK: "safe" (default) runs
-# `flutter upgrade`; "force" runs `flutter upgrade --force`, which discards
-# local Flutter SDK framework/engine changes. Any other value is an error.
-#flutter_upgrade_mode = "safe"
+# How the `flutter` step upgrades the SDK: "force" (default) runs
+# `flutter upgrade --force`, which discards local Flutter SDK framework/engine
+# changes; "safe" runs plain `flutter upgrade` and keeps them. Any other value
+# is an error.
+#flutter_upgrade_mode = "force"
 
 # Optional Flutter channel selected via `flutter channel <value>` before the
 # upgrade. Empty (default) leaves the current channel unchanged. If selecting

@@ -117,7 +117,7 @@ impl Default for Config {
             .collect(),
             pin_sha256: Vec::new(),
             flutter_dir: home_dir().unwrap_or_default().join("Utils/flutter"),
-            flutter_upgrade_mode: FlutterUpgradeMode::Safe,
+            flutter_upgrade_mode: FlutterUpgradeMode::Force,
             flutter_channel: String::new(),
             flutter_version: String::new(),
             source_repo: "jablonkai/agent-tools".into(),

@@ -15,9 +15,9 @@ pub const USER_CONFIG_TEMPLATE: &str = r#"# manul user config (TOML)
 # "always" registers it without asking, "never" leaves it to
 # `manul project add`.
 #auto_register = "ask"
-# "safe" (default) runs `flutter upgrade`; "force" adds --force and discards
-# local Flutter SDK changes.
-#flutter_upgrade_mode = "safe"
+# "force" (default) runs `flutter upgrade --force`, discarding local Flutter
+# SDK changes; "safe" runs plain `flutter upgrade` and keeps them.
+#flutter_upgrade_mode = "force"
 # Optional Flutter channel (e.g. "stable", "beta") selected via
 # `flutter channel` before upgrading; empty (default) keeps the current one.
 #flutter_channel = ""
@@ -131,7 +131,7 @@ mod tests {
 
     #[test]
     fn user_template_documents_flutter_upgrade_mode() {
-        assert!(USER_CONFIG_TEMPLATE.contains("#flutter_upgrade_mode = \"safe\""));
+        assert!(USER_CONFIG_TEMPLATE.contains("#flutter_upgrade_mode = \"force\""));
     }
 
     #[test]

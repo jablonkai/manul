@@ -43,8 +43,9 @@ pub const USER_CONFIG_TEMPLATE: &str = r#"# manul user config (TOML)
 # (clippy, rustfmt, ...) stay with rustup and do not belong here. Updates use
 # cargo-update (`cargo install-update`), which `manul init` installs when this
 # table lists tools. update_all = true also updates every other Cargo binary.
+# Pin an exact version with "name@1.2.3"; a changed pin forces a reinstall.
 #[cargo]
-#tools = ["cargo-edit", "cargo-nextest"]
+#tools = ["cargo-edit", "cargo-nextest@0.9.72"]
 #update_all = false
 
 # Global npm CLIs managed by the `npm-tools` step (and installed by

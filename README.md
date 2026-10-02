@@ -275,7 +275,13 @@ The `cargo-tools` step is opt-in because updates can trigger long native
 builds; `manul cargo-tools` runs it explicitly. It is skipped when Cargo is
 unavailable. It reads `cargo install --list`, runs `cargo install <crate>` for
 missing tools, and `cargo install-update <crate>` for each installed one, so
-every tool is reported separately. Other Cargo-installed binaries are left
+every tool is reported separately. A tool pinned as `name@MAJOR.MINOR.PATCH`
+(e.g. `ripgrep@14.1.0`, optional pre-release) is installed with
+`cargo install <crate> --version <pin>`, skipped while `cargo install --list`
+reports that exact version, and reinstalled with `--force` when the pin
+changes; pinned tools are never passed to `cargo install-update <crate>`.
+`update_all = true` can still move them off their pin (manul warns), and the
+next run reinstalls the pinned version. Other Cargo-installed binaries are left
 alone unless `update_all = true`, which additionally runs
 `cargo install-update --all`. `manul init` installs
 [cargo-update](https://github.com/nabijaczleweli/cargo-update) when Cargo

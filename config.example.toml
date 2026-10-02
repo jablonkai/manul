@@ -204,12 +204,14 @@ steps = [
 # - `[cargo].tools` lists crates installed with `cargo install`. The
 #   `cargo-tools` step installs missing ones and updates installed ones, one
 #   by one, with cargo-update (`cargo install-update <crate>`); `manul init`
-#   installs cargo-update when this table is configured.
+#   installs cargo-update when this table is configured. Pin an exact
+#   version with "name@1.2.3": it is installed with `--version`, left alone
+#   while it matches, and reinstalled with `--force` when the pin changes.
 # Other binaries recorded in Cargo's install metadata are left alone unless
 # update_all = true, which additionally runs `cargo install-update --all`.
 # Crate names must start with A-Z/a-z/0-9 and use only A-Z a-z 0-9 _ -.
 #[cargo]
-#tools = ["cargo-edit", "cargo-nextest"]
+#tools = ["cargo-edit", "cargo-nextest@0.9.72"]
 #update_all = false
 
 # ---------------------------------------------------------------------------

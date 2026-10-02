@@ -49,7 +49,7 @@ impl App {
         let home = match home_dir() {
             Ok(h) => h,
             Err(e) => {
-                self.runner.skip("init", e);
+                self.runner.fail("init", e);
                 return;
             }
         };

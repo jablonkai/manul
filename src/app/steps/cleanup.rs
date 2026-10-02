@@ -32,7 +32,7 @@ impl App {
         let home = match home_dir() {
             Ok(h) => h,
             Err(e) => {
-                self.runner.skip("developer cache cleanup", e);
+                self.runner.fail("developer cache cleanup", e);
                 return;
             }
         };

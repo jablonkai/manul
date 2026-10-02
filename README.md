@@ -458,9 +458,9 @@ auto_register = "ask"  # default; or "always" / "never"
 ```
 
 - `ask` (default): on a terminal, manul shows the project root and the skill
-  groups and extra skills its `.manul.conf` names, then asks before
-  registering. Without a terminal (CI, pipes) it never registers and prints a
-  hint to run `manul project add` instead.
+  groups, extra skills and agent targets its `.manul.conf` names, then asks
+  before registering. Without a terminal (CI, pipes) it never registers and
+  prints a hint to run `manul project add` instead.
 - `always`: registers the project without asking.
 - `never`: never registers automatically; use `manul project add`.
 

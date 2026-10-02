@@ -59,15 +59,34 @@ fn run_self_step_env(
         &bin.join("curl"),
         "#!/bin/sh\nprintf 'curl %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n\
          case \" $* \" in *' -K - '*) printf 'curl stdin %s\\n' \"$(/bin/cat)\" >> \"$MANUL_TEST_LOG\" ;; esac\n\
+         for arg; do url=$arg; done\n\
+         case \"$url\" in */releases/assets/*)\n\
+           f=\"$FAKE_ASSET_DIR/${url##*/}\"\n\
+           if [ -n \"$FAKE_ASSET_DIR\" ] && [ -f \"$f\" ]; then /bin/cat \"$f\"; printf '\\n200'; exit 0; fi\n\
+           printf '\\n404'; exit 22 ;;\n\
+         esac\n\
          if [ -z \"$FAKE_RELEASE\" ]; then printf '\\n%s' \"${FAKE_HTTP_STATUS:-000}\"; exit 22; fi\n\
          printf '%s\\n%s' \"$FAKE_RELEASE\" \"${FAKE_HTTP_STATUS:-200}\"\n",
     );
     // The fake gh answers `gh api` per FAKE_GH: `ok` prints FAKE_RELEASE,
     // `404` fails like a missing/inaccessible release, anything else fails
     // like an unauthenticated gh (manul then falls back to curl).
+    // `gh release download` copies FAKE_ASSET_DIR/1 (the binary) or /2 (a
+    // `.sha256` pattern) into `--dir` under the pattern's name.
     make_executable(
         &bin.join("gh"),
         "#!/bin/sh\nprintf 'gh %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n\
+         if [ \"$1\" = release ]; then\n\
+           while [ \"$#\" -gt 0 ]; do\n\
+             case \"$1\" in\n\
+               --dir) dir=\"$2\" ;;\n\
+               --pattern) case \"$2\" in *.sha256) id=2 ;; *) id=1 ;; esac\n\
+                 /bin/cp \"$FAKE_ASSET_DIR/$id\" \"$dir/$2\" || exit 1 ;;\n\
+             esac\n\
+             shift\n\
+           done\n\
+           exit 0\n\
+         fi\n\
          case \"$FAKE_GH\" in\n\
            ok) printf '%s' \"$FAKE_RELEASE\" ;;\n\
            404) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;\n\
@@ -510,7 +529,16 @@ fn self_update_dry_run_does_not_query_releases() {
     } = run_self_step(Some(&release_json("v999.0.0")), &["--dry-run"], false);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{stdout}");
-    assert!(stdout.contains("--tag <latest-release-tag>"), "{stdout}");
+    match platform_asset_name() {
+        Some(name) => {
+            assert!(
+                stdout.contains(&format!("would download {name}")),
+                "{stdout}"
+            );
+            assert!(stdout.contains("verify its SHA-256"), "{stdout}");
+        }
+        None => assert!(stdout.contains("--tag <latest-release-tag>"), "{stdout}"),
+    }
     assert!(log.is_empty(), "{log}");
     assert!(!stdout.contains("restarting"), "{stdout}");
     assert_eq!(installed, "unchanged");
@@ -638,6 +666,185 @@ fn self_update_builds_when_rustc_meets_msrv() {
         &[("FAKE_RUSTC", "999.0.0 (abc 2099-01-01)")],
     );
     assert!(step.log.contains("cargo install"), "{}", step.log);
+    assert!(
+        step.installed.contains("VERSION=999.10.0"),
+        "{}",
+        step.installed
+    );
+}
+
+/// The release asset manul downloads on this platform (mirrors
+/// `platform_asset_name` and the `release.yml` build matrix).
+#[cfg(unix)]
+fn platform_asset_name() -> Option<&'static str> {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        Some("manul-aarch64-apple-darwin")
+    } else if cfg!(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_env = "gnu"
+    )) {
+        Some("manul-x86_64-unknown-linux-gnu")
+    } else {
+        None
+    }
+}
+
+/// Release metadata for `tag` publishing `name` (asset id 1) and
+/// `name.sha256` (asset id 2), plus a prebuilt fake manul for `tag` in a
+/// fresh FAKE_ASSET_DIR whose checksum file hashes `checksum_of` (the binary
+/// itself when `None`).
+#[cfg(unix)]
+fn asset_release(tag: &str, name: &str, checksum_of: Option<&[u8]>) -> (String, tempfile::TempDir) {
+    use sha2::{Digest, Sha256};
+    let api = "https://api.github.com/repos/example/manul/releases/assets";
+    let json = format!(
+        r#"{{"tag_name":"{tag}","draft":false,"prerelease":false,"assets":[
+            {{"name":"{name}","url":"{api}/1"}},
+            {{"name":"{name}.sha256","url":"{api}/2"}}]}}"#
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let binary = format!(
+        "#!/bin/sh\nVERSION={}\n{FAKE_CHILD}",
+        tag.trim_start_matches('v')
+    );
+    fs::write(dir.path().join("1"), &binary).unwrap();
+    let hash = Sha256::digest(checksum_of.unwrap_or(binary.as_bytes()));
+    fs::write(dir.path().join("2"), format!("{hash:x}  {name}\n")).unwrap();
+    (json, dir)
+}
+
+#[cfg(unix)]
+#[test]
+fn self_update_installs_the_verified_release_asset_without_cargo() {
+    let Some(name) = platform_asset_name() else {
+        return;
+    };
+    let (release, assets) = asset_release("v999.10.0", name, None);
+    let step = run_self_step_env(
+        Some(&release),
+        &[],
+        &[
+            ("FAKE_ASSET_DIR", assets.path().to_str().unwrap()),
+            ("GH_TOKEN", "secret-token"),
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&step.output.stdout);
+    assert!(step.output.status.success(), "{stdout}");
+    assert!(stdout.contains("SHA-256 verified"), "{stdout}");
+    for id in [1, 2] {
+        assert!(
+            step.log.contains(&format!(
+                "-H Accept: application/octet-stream -w \\n%{{http_code}} -K - \
+                 https://api.github.com/repos/example/manul/releases/assets/{id}"
+            )),
+            "{}",
+            step.log
+        );
+    }
+    // The token reaches every download only through curl's stdin config.
+    assert_eq!(
+        step.log
+            .matches("curl stdin header = \"Authorization: Bearer secret-token\"")
+            .count(),
+        3,
+        "{}",
+        step.log
+    );
+    for line in step.log.lines().filter(|l| !l.starts_with("curl stdin ")) {
+        assert!(!line.contains("secret-token"), "{line}");
+    }
+    assert!(!step.log.contains("cargo "), "{}", step.log);
+    assert!(
+        step.installed.contains("VERSION=999.10.0"),
+        "{}",
+        step.installed
+    );
+    assert_eq!(step.backup, "original");
+    assert_eq!(step.entries, ["manul", "manul.bak"]);
+    assert!(stdout.contains("restarting the updated binary"), "{stdout}");
+    assert_marker_cleaned(&step.log);
+}
+
+#[cfg(unix)]
+#[test]
+fn self_update_downloads_the_release_asset_with_an_authenticated_gh() {
+    let Some(name) = platform_asset_name() else {
+        return;
+    };
+    let (release, assets) = asset_release("v999.10.0", name, None);
+    let step = run_self_step_env(
+        Some(&release),
+        &[],
+        &[
+            ("FAKE_ASSET_DIR", assets.path().to_str().unwrap()),
+            ("FAKE_GH", "ok"),
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&step.output.stdout);
+    assert!(step.output.status.success(), "{stdout}");
+    assert!(
+        step.log
+            .contains("gh release download v999.10.0 --repo example/manul --dir "),
+        "{}",
+        step.log
+    );
+    assert!(
+        step.log
+            .contains(&format!("--pattern {name} --pattern {name}.sha256")),
+        "{}",
+        step.log
+    );
+    assert!(!step.log.contains("curl"), "{}", step.log);
+    assert!(!step.log.contains("cargo "), "{}", step.log);
+    assert!(
+        step.installed.contains("VERSION=999.10.0"),
+        "{}",
+        step.installed
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn self_update_rejects_a_release_asset_with_a_wrong_checksum() {
+    let Some(name) = platform_asset_name() else {
+        return;
+    };
+    let (release, assets) = asset_release("v999.10.0", name, Some(b"something else"));
+    for gh in ["ok", "missing"] {
+        let step = run_self_step_env(
+            Some(&release),
+            &[],
+            &[
+                ("FAKE_ASSET_DIR", assets.path().to_str().unwrap()),
+                ("FAKE_GH", gh),
+            ],
+        );
+        let stdout = String::from_utf8_lossy(&step.output.stdout);
+        assert!(!step.output.status.success(), "{stdout}");
+        assert!(stdout.contains("checksum mismatch"), "{stdout}");
+        assert!(!stdout.contains("restarting"), "{stdout}");
+        assert!(!step.log.contains("cargo "), "{}", step.log);
+        assert_eq!(step.installed, "unchanged");
+        assert_eq!(step.backup, "none");
+        assert_eq!(step.entries, ["manul"]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn self_update_builds_with_cargo_when_the_release_lacks_the_checksum() {
+    let Some(name) = platform_asset_name() else {
+        return;
+    };
+    let release = format!(
+        r#"{{"tag_name":"v999.10.0","draft":false,"prerelease":false,"assets":[
+            {{"name":"{name}","url":"https://api.github.com/repos/example/manul/releases/assets/1"}}]}}"#
+    );
+    let step = run_self_step(Some(&release), &[], false);
+    assert!(step.output.status.success());
+    assert!(!step.log.contains("releases/assets"), "{}", step.log);
+    assert!(step.log.contains("cargo install --git"), "{}", step.log);
     assert!(
         step.installed.contains("VERSION=999.10.0"),
         "{}",

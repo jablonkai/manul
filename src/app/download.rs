@@ -89,6 +89,20 @@ pub(crate) fn fetch_text_with_status(
     headers: &[&str],
     secret_header: Option<&str>,
 ) -> Result<String, FetchError> {
+    let body = fetch_bytes_with_status(url, what, headers, secret_header)?;
+    String::from_utf8(body).map_err(|_| FetchError {
+        status: None,
+        message: format!("{what} is not valid UTF-8"),
+    })
+}
+
+/// [`fetch_text_with_status`] for binary content such as a release asset.
+pub(crate) fn fetch_bytes_with_status(
+    url: &str,
+    what: &str,
+    headers: &[&str],
+    secret_header: Option<&str>,
+) -> Result<Vec<u8>, FetchError> {
     let failed = |status, message| FetchError { status, message };
     if secret_header.is_some_and(|h| !is_config_safe(h)) {
         return Err(failed(
@@ -136,8 +150,7 @@ pub(crate) fn fetch_text_with_status(
             format!("could not download {what} ({detail})"),
         ));
     }
-    String::from_utf8(body.to_vec())
-        .map_err(|_| failed(status, format!("{what} is not valid UTF-8")))
+    Ok(body.to_vec())
 }
 
 pub(crate) fn is_sha256_hex(value: &str) -> bool {

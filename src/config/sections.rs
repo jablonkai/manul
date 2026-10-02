@@ -1,8 +1,8 @@
 use crate::config::Config;
 use crate::config::load::{string, strings};
 use crate::config::validate::{
-    XCODE_RUNTIME_PLATFORMS, normalize_python_name, npm_package_name, uv_tool_name,
-    valid_brew_package, valid_cargo_crate, valid_sdkman_candidate, validate_chezmoi_repo,
+    XCODE_RUNTIME_PLATFORMS, cargo_tool_spec, normalize_python_name, npm_package_name,
+    uv_tool_name, valid_brew_package, valid_sdkman_candidate, validate_chezmoi_repo,
     validate_xcode_version, xcode_runtime_key,
 };
 
@@ -79,14 +79,14 @@ impl Config {
                     let tools = strings(value.clone(), source, key)?;
                     let mut seen = std::collections::BTreeSet::new();
                     for tool in &tools {
-                        if !valid_cargo_crate(tool) {
+                        let Some((name, _)) = cargo_tool_spec(tool) else {
                             return Err(format!(
-                                "manul: {source}: invalid Cargo crate name '{tool}' in [cargo].tools (must start with A-Z a-z 0-9; allowed characters: A-Z a-z 0-9 _ -; max 64)"
+                                "manul: {source}: invalid Cargo crate name '{tool}' in [cargo].tools (must start with A-Z a-z 0-9; allowed characters: A-Z a-z 0-9 _ -; max 64; optionally pinned as name@MAJOR.MINOR.PATCH)"
                             ));
-                        }
-                        if !seen.insert(tool.as_str()) {
+                        };
+                        if !seen.insert(name) {
                             return Err(format!(
-                                "manul: {source}: duplicate Cargo crate '{tool}' in [cargo].tools"
+                                "manul: {source}: duplicate Cargo crate '{name}' in [cargo].tools"
                             ));
                         }
                     }
@@ -356,13 +356,13 @@ mod tests {
     fn parses_cargo_table() {
         let mut c = Config::default();
         c.apply_str(
-            "[cargo]\ntools = [\"cargo-edit\", \"cargo_nextest\", \"ripgrep\"]\nupdate_all = true",
+            "[cargo]\ntools = [\"cargo-edit\", \"cargo_nextest\", \"ripgrep@14.1.0\"]\nupdate_all = true",
             "x",
         )
         .unwrap();
         assert_eq!(
             c.cargo_tools,
-            vec!["cargo-edit", "cargo_nextest", "ripgrep"]
+            vec!["cargo-edit", "cargo_nextest", "ripgrep@14.1.0"]
         );
         assert!(c.cargo_update_all);
         c.apply_str("[cargo]\ntools = []", "x").unwrap();
@@ -385,6 +385,8 @@ mod tests {
             "[cargo]\ntools = [\"\"]",
             "[cargo]\ntools = [\"a b\"]",
             "[cargo]\ntools = [\"a@1.0\"]",
+            "[cargo]\ntools = [\"a@^1.0.0\"]",
+            "[cargo]\ntools = [\"a@1.0.0\", \"a\"]",
             "[cargo]\ntools = [\"a/b\"]",
             "[cargo]\ntools = [\"a;rm\"]",
             "[cargo]\ntools = [\"é\"]",

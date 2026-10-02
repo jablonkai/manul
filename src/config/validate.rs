@@ -248,6 +248,39 @@ pub fn valid_cargo_crate(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
+/// Splits a `[cargo].tools` entry into its crate name and optional exact
+/// version pin: `name` or `name@MAJOR.MINOR.PATCH[-pre]`. The name must pass
+/// [`valid_cargo_crate`] and the pin must be an exact semver version (digits,
+/// optional dot-separated `[A-Za-z0-9-]` pre-release), so neither part can be
+/// read as an option. Returns `None` for anything else (ranges, build
+/// metadata, empty parts).
+pub fn cargo_tool_spec(spec: &str) -> Option<(&str, Option<&str>)> {
+    let (name, version) = match spec.split_once('@') {
+        Some((name, version)) => (name, Some(version)),
+        None => (spec, None),
+    };
+    if !valid_cargo_crate(name) {
+        return None;
+    }
+    let Some(version) = version else {
+        return Some((name, None));
+    };
+    let (release, pre) = match version.split_once('-') {
+        Some((release, pre)) => (release, Some(pre)),
+        None => (version, None),
+    };
+    let release_ok = version.len() <= 64
+        && release.split('.').count() == 3
+        && release
+            .split('.')
+            .all(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    let pre_ok = pre.is_none_or(|pre| {
+        pre.split('.')
+            .all(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+    });
+    (release_ok && pre_ok).then_some((name, Some(version)))
+}
+
 /// Validates an SDKMAN candidate name (e.g. `java`, `kotlin`,
 /// `kotlintoolchain`) passed to `sdk install`/`sdk upgrade` as a single
 /// argument: it must start with an ASCII lowercase letter or digit (so it can
@@ -519,6 +552,37 @@ mod tests {
         }
         for bad in ["", "-x", "_x", "--locked", "a.b", "a+b", "a b"] {
             assert!(!valid_cargo_crate(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn parses_cargo_tool_specs() {
+        assert_eq!(cargo_tool_spec("ripgrep"), Some(("ripgrep", None)));
+        assert_eq!(
+            cargo_tool_spec("cargo-edit@0.13.0"),
+            Some(("cargo-edit", Some("0.13.0")))
+        );
+        assert_eq!(
+            cargo_tool_spec("x@1.0.0-rc.1"),
+            Some(("x", Some("1.0.0-rc.1")))
+        );
+        for bad in [
+            "",
+            "@1.0.0",
+            "-x@1.0.0",
+            "x@",
+            "x@1.0",
+            "x@^1.0.0",
+            "x@=1.0.0",
+            "x@v1.0.0",
+            "x@1.0.0+b",
+            "x@1.0.0-",
+            "x@1.0.0-a..b",
+            "x@1.0.0@2",
+            "x@--locked",
+            "x@1.x.0",
+        ] {
+            assert_eq!(cargo_tool_spec(bad), None, "{bad}");
         }
     }
 

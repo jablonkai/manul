@@ -84,6 +84,42 @@ fn cargo_tools_installs_missing_and_updates_installed_tools_separately() {
 
 #[cfg(unix)]
 #[test]
+fn cargo_tools_reinstalls_only_when_the_pin_changes() {
+    let (output, log) = run_cargo_tools_step(
+        "[cargo]\ntools = [\"cargo-edit@0.13.0\"]\n",
+        &[],
+        true,
+        None,
+    );
+    assert!(output.status.success());
+    assert_eq!(log, "install --list\n");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("already at pinned version"));
+
+    let (output, log) = run_cargo_tools_step(
+        "[cargo]\ntools = [\"cargo-edit@0.14.0\", \"ripgrep@14.1.0\"]\n",
+        &[],
+        true,
+        None,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        log,
+        "install --list\n\
+         install --force cargo-edit --version 0.14.0\n\
+         install ripgrep --version 14.1.0\n"
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .contains("cargo install cargo-edit@0.14.0 (pin changed from 0.13.0)")
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn cargo_tools_update_all_is_opt_in() {
     let (output, log) = run_cargo_tools_step(
         "[cargo]\ntools = [\"cargo-edit\"]\nupdate_all = true\n",

@@ -10,9 +10,19 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Written next to a pinned skill's `SKILL.md` after a successful install;
-/// holds the installed ref so a changed pin triggers a reinstall.
+/// Written next to a skill's `SKILL.md` after a successful install; holds the
+/// installed source (`repo|path`, plus `@ref` when pinned) so a changed
+/// repository, path or pin triggers a reinstall.
 const PINNED_VERSION_MARKER: &str = ".manul-version";
+
+/// The value recorded in [`PINNED_VERSION_MARKER`] for an install of
+/// `skill_arg` from `repo`, pinned to `version` if given.
+fn source_marker(repo: &str, skill_arg: &str, version: Option<&str>) -> String {
+    match version {
+        Some(v) => format!("{repo}|{skill_arg}@{v}"),
+        None => format!("{repo}|{skill_arg}"),
+    }
+}
 
 /// Records `version` in `marker` without ever following a symlink: the
 /// skill directory may come from an untrusted project, so an existing marker
@@ -200,6 +210,7 @@ impl App {
         targets: &[skills::SkillTarget],
     ) {
         let name = skills::skill_name(skill_arg);
+        let source = source_marker(repo, skill_arg, version);
         let mut installed_known = false;
         let mut installed_custom: Vec<&skills::SkillTarget> = Vec::new();
         for target in targets {
@@ -211,23 +222,23 @@ impl App {
                 continue;
             }
             if skill_dir.join("SKILL.md").is_file() {
+                let recorded = installed_pin(&marker);
                 match version {
-                    Some(wanted) if installed_pin(&marker).as_deref() == Some(wanted) => {
+                    Some(wanted) if recorded.as_deref() == Some(source.as_str()) => {
                         self.runner.skip_without_summary(
                             format!("gh skill install {name} → {}", target.name),
                             format!("pinned version {wanted} already installed"),
                         );
                         continue;
                     }
-                    // A different or unrecorded pinned ref: reinstall below.
+                    // A different or unrecorded pinned source: reinstall below.
                     Some(_) => {}
+                    // Installed from another repository or path (or pinned
+                    // before): reinstall below from the configured source.
+                    None if recorded.is_some_and(|r| r != source) => {}
+                    // Same source, or installed before manul recorded one:
+                    // unpinned skills are kept current by `gh skill update`.
                     None => {
-                        // Unpinned skills are kept current by `gh skill
-                        // update`, so a stale marker would be wrong once the
-                        // skill is pinned again.
-                        if !self.runner.dry_run {
-                            let _ = fs::remove_file(&marker);
-                        }
                         if target.custom_dir {
                             installed_custom.push(target);
                         } else {
@@ -265,21 +276,24 @@ impl App {
                 Some(dir) => self.runner.command_at(label, dir, "gh", args),
                 None => self.runner.command(label, "gh", args),
             };
-            if let Some(v) = version
-                && installed
+            // A pinned install must be recorded or it is redone every run;
+            // for an unpinned one the record only detects a source change,
+            // so a skill directory gh did not create is not an error.
+            if installed
                 && !self.runner.dry_run
-                && let Err(e) = write_pin_marker(&marker, v)
+                && (version.is_some() || skill_dir.is_dir())
+                && let Err(e) = write_pin_marker(&marker, &source)
             {
                 self.runner.fail(
                     format!("gh skill install {name} → {}", target.name),
                     format!(
-                        "could not record pinned version in {}: {e}",
+                        "could not record installed source in {}: {e}",
                         marker.display()
                     ),
                 );
             }
         }
-        // Pinned skills never reach here: they are skipped or reinstalled.
+        // Pinned skills never get updated: they are skipped or reinstalled.
         if !installed_known && installed_custom.is_empty() {
             return;
         }

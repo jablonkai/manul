@@ -759,7 +759,11 @@ without access, or no published release) skips the step with a hint about
 `gh auth login` / the token. Malformed release metadata, other API errors,
 download, checksum, build or verification failures, and staging, backup, or activation errors fail
 the step and leave the installed binary untouched. To
-roll back manually, move the `.bak` file over `manul_install_path`. Running
+roll back, run `manul self rollback` (`-n`/`--dry-run` only reports): it
+checks that the `.bak` copy reports a manul version, atomically restores it
+over `manul_install_path` (following a symlink like the update), keeps the
+backup, verifies the restored binary with `--version` and prints the version
+rolled back to; without a usable backup it fails and changes nothing. Running
 from a checkout never overwrites the installed binary, and `--dry-run` does not
 query GitHub, download, build, back up, install, or restart anything.
 

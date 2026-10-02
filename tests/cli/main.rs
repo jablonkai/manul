@@ -15,6 +15,7 @@ mod npm;
 mod pins;
 mod projects;
 mod sdkman;
+mod self_rollback;
 mod self_update;
 mod self_update_branches;
 mod uv;

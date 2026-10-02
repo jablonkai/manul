@@ -494,6 +494,41 @@ fn stage_copy(source: &Path, dir: &Path, prefix: &str) -> Result<tempfile::TempP
     Ok(staged.into_temp_path())
 }
 
+/// Runs `binary --version`. A process forked concurrently while the file was
+/// still open for writing can briefly hold that descriptor, making exec fail
+/// with ETXTBSY, so that is retried briefly.
+fn version_output(binary: &Path) -> std::io::Result<std::process::Output> {
+    let mut attempts = 0;
+    loop {
+        match Command::new(binary)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 20 => {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+}
+
+/// The version a manul executable reports via `--version` (`manul X`).
+fn manul_version(binary: &Path) -> Result<String, String> {
+    let output = version_output(binary).map_err(|e| format!("does not run: {e}"))?;
+    let reported = String::from_utf8_lossy(&output.stdout);
+    let reported = reported.trim();
+    match reported.strip_prefix("manul ") {
+        Some(version) if output.status.success() && !version.is_empty() => Ok(version.to_owned()),
+        _ => Err(format!(
+            "--version reported {reported:?} ({}), expected \"manul <version>\"",
+            output.status
+        )),
+    }
+}
+
 /// Checks that a staged executable is a non-empty, executable manul binary
 /// reporting `expected_version`.
 fn verify_manul_binary(staged: &Path, expected_version: &str) -> Result<(), String> {
@@ -508,23 +543,8 @@ fn verify_manul_binary(staged: &Path, expected_version: &str) -> Result<(), Stri
             return Err("replacement binary is not executable".to_owned());
         }
     }
-    // A process forked concurrently while the staged file was still open for
-    // writing can briefly hold that descriptor, making exec fail with ETXTBSY.
-    let mut attempts = 0;
-    let output = loop {
-        match Command::new(staged)
-            .arg("--version")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-        {
-            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 20 => {
-                attempts += 1;
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            result => break result.map_err(|e| format!("replacement binary does not run: {e}"))?,
-        }
-    };
+    let output =
+        version_output(staged).map_err(|e| format!("replacement binary does not run: {e}"))?;
     let reported = String::from_utf8_lossy(&output.stdout);
     let reported = reported.trim();
     if !output.status.success() || reported != format!("manul {expected_version}") {
@@ -681,6 +701,38 @@ fn restore_backup(install: &Path) -> Result<(), String> {
     stage_copy(&backup_path(install), parent, ".manul-rollback-")?
         .persist(install)
         .map_err(|e| e.error.to_string())
+}
+
+/// `manul self rollback`: restores the `<target>.bak` kept by the last
+/// self-update over `install` (following a symlinked install like the
+/// update did) and returns the restored version. The backup must exist and
+/// report a manul version before anything is replaced, and the restored
+/// install must report the same version afterwards. `dry_run` only checks
+/// the backup. Returns `(backup, version)`.
+pub(crate) fn rollback(install: &Path, dry_run: bool) -> Result<(PathBuf, String), String> {
+    let target = install_target(install)?;
+    let backup = backup_path(&target);
+    if !backup.is_file() {
+        return Err(format!(
+            "no backup to roll back to: {} does not exist",
+            backup.display()
+        ));
+    }
+    let version = manul_version(&backup)
+        .map_err(|e| format!("backup {} is not a usable manul: {e}", backup.display()))?;
+    if dry_run {
+        return Ok((backup, version));
+    }
+    restore_backup(install).map_err(|e| format!("rollback failed: {e}"))?;
+    let restored = manul_version(&target)
+        .map_err(|e| format!("restored {} does not verify: {e}", target.display()))?;
+    if restored != version {
+        return Err(format!(
+            "restored {} reports {restored}, expected {version}",
+            target.display()
+        ));
+    }
+    Ok((backup, restored))
 }
 
 /// `cargo install` arguments building `tag` of `url` into `root`. The root is

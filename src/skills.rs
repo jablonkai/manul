@@ -49,6 +49,27 @@ pub fn resolve(
     selected: &[String],
     extras: &[String],
 ) -> ResolvedSkills {
+    resolve_entries(groups, selected, extras, true)
+}
+
+/// Like `resolve`, for project scope: `android:` entries are global-only and
+/// never installed into a project, so they are still collected in `android`
+/// (for the caller's warning) but do not claim a skill name and cannot push
+/// out a same-named `gh:` skill.
+pub fn resolve_project(
+    groups: &BTreeMap<String, Vec<String>>,
+    selected: &[String],
+    extras: &[String],
+) -> ResolvedSkills {
+    resolve_entries(groups, selected, extras, false)
+}
+
+fn resolve_entries(
+    groups: &BTreeMap<String, Vec<String>>,
+    selected: &[String],
+    extras: &[String],
+    claim_android: bool,
+) -> ResolvedSkills {
     let mut out = ResolvedSkills::default();
     let mut entries = Vec::new();
     for group in selected {
@@ -116,7 +137,9 @@ pub fn resolve(
                     "skipping malformed android: skill entry: {}",
                     escape_control(&entry)
                 ));
-            } else if claim(&mut out, name, format!("{ANDROID_REPO}|{name}"), &entry) {
+            } else if !claim_android
+                || claim(&mut out, name, format!("{ANDROID_REPO}|{name}"), &entry)
+            {
                 out.android.push(name.into());
             }
         } else {
@@ -439,6 +462,29 @@ mod tests {
                 "conflicting skill entries for 'b': gh:o/r|skills/b and android:b; keeping gh:o/r|skills/b",
             ]
         );
+    }
+    #[test]
+    fn project_resolution_ignores_android_entries_for_conflicts() {
+        // GitHub issue #278: android entries are never installed into a
+        // project, so they must not push out a same-named gh: skill.
+        let groups = BTreeMap::from([("android".into(), vec!["android:compose".into()])]);
+        let selected = ["android".into()];
+        let extras = ["gh:me/s|skills/compose".into()];
+        let r = resolve_project(&groups, &selected, &extras);
+        assert_eq!(
+            r.github,
+            vec![GithubSkill {
+                repo: "me/s".into(),
+                path: "skills/compose".into(),
+                version: None
+            }]
+        );
+        assert_eq!(r.android, vec!["compose"]);
+        assert!(r.conflicts.is_empty());
+        // Global scope still reports the conflict and keeps the first entry.
+        let r = resolve(&groups, &selected, &extras);
+        assert!(r.github.is_empty());
+        assert_eq!(r.conflicts.len(), 1);
     }
     #[test]
     fn identical_skills_from_several_groups_are_not_conflicts() {

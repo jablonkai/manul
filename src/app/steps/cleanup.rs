@@ -133,3 +133,84 @@ impl App {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::is_strictly_within_home;
+    use std::fs;
+    use std::path::Path;
+
+    #[test]
+    fn accepts_existing_descendant() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let target = home.join(".gradle/caches");
+        fs::create_dir_all(&target).unwrap();
+        assert!(is_strictly_within_home(&home, &target));
+    }
+
+    #[test]
+    fn rejects_home_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        fs::create_dir_all(home.join("sub")).unwrap();
+        assert!(!is_strictly_within_home(&home, &home));
+        assert!(!is_strictly_within_home(&home, &home.join(".")));
+        assert!(!is_strictly_within_home(&home, &home.join("sub/..")));
+    }
+
+    #[test]
+    fn rejects_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        fs::create_dir_all(&home).unwrap();
+        assert!(!is_strictly_within_home(&home, Path::new("/")));
+        assert!(!is_strictly_within_home(Path::new("/"), dir.path()));
+    }
+
+    #[test]
+    fn rejects_missing_target_or_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        fs::create_dir_all(&home).unwrap();
+        assert!(!is_strictly_within_home(&home, &home.join("missing")));
+        let target = dir.path().join("other");
+        fs::create_dir_all(&target).unwrap();
+        assert!(!is_strictly_within_home(&dir.path().join("nope"), &target));
+    }
+
+    #[test]
+    fn rejects_sibling_outside_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let sibling = dir.path().join("home-other");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&sibling).unwrap();
+        assert!(!is_strictly_within_home(&home, &sibling));
+        assert!(!is_strictly_within_home(&home, &home.join("../home-other")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_cache_resolving_outside_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(home.join(".gradle")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let link = home.join(".gradle/caches");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        assert!(!is_strictly_within_home(&home, &link));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn accepts_descendant_through_symlinked_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let real_home = dir.path().join("real-home");
+        fs::create_dir_all(real_home.join(".gradle/caches")).unwrap();
+        let home = dir.path().join("home");
+        std::os::unix::fs::symlink(&real_home, &home).unwrap();
+        assert!(is_strictly_within_home(&home, &home.join(".gradle/caches")));
+    }
+}

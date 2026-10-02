@@ -87,6 +87,82 @@ fn cleanup_poetry_clears_every_named_cache() {
 
 #[cfg(unix)]
 #[test]
+fn cleanup_removes_verified_caches_and_refuses_symlinks_outside_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let outside = dir.path().join("outside");
+    let log = dir.path().join("rm.log");
+    for d in [&bin, &config, &outside] {
+        fs::create_dir_all(d).unwrap();
+    }
+    for rel in [
+        "Library/Caches/deno",
+        "Library/Caches/Google/AndroidStudio2024.1",
+        ".gradle",
+    ] {
+        fs::create_dir_all(home.join(rel)).unwrap();
+    }
+    // A curated cache directory and an Android Studio cache that both
+    // resolve outside $HOME must be refused, never handed to `rm`.
+    std::os::unix::fs::symlink(&outside, home.join(".gradle/caches")).unwrap();
+    std::os::unix::fs::symlink(
+        &outside,
+        home.join("Library/Caches/Google/AndroidStudioEvil"),
+    )
+    .unwrap();
+    // The fake `rm` logs its argv (one argument per line, then a separator)
+    // instead of deleting anything.
+    make_executable(
+        &bin.join("rm"),
+        &format!(
+            "#!/bin/sh\nfor a in \"$@\"; do echo \"$a\"; done >> '{log}'\necho -- >> '{log}'\n",
+            log = log.display()
+        ),
+    );
+    let output = manul()
+        .env("HOME", &home)
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("PATH", &bin)
+        .args(["--only", "cleanup"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let log = fs::read_to_string(&log).unwrap();
+    let mut invocations: Vec<String> = log
+        .split("--\n")
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+    invocations.sort();
+    let mut expected: Vec<String> = [
+        "Library/Caches/deno",
+        "Library/Caches/Google/AndroidStudio2024.1",
+    ]
+    .iter()
+    .map(|rel| format!("-rf\n{}\n", home.join(rel).display()))
+    .collect();
+    expected.sort();
+    assert_eq!(invocations, expected, "unexpected rm argv: {log}");
+
+    for refused in [
+        "rm -rf ~/.gradle/caches — refusing: target is not a verified descendant of $HOME",
+        "rm -rf ~/Library/Caches/Google/AndroidStudioEvil — refusing: target is not a verified descendant of $HOME",
+    ] {
+        assert!(stdout.contains(refused), "missing {refused}: {stdout}");
+    }
+    assert!(outside.is_dir());
+}
+
+#[cfg(unix)]
+#[test]
 fn cleanup_tools_run_from_home_not_caller_directory() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");

@@ -182,7 +182,8 @@ pub(crate) fn configured_skill_dirs(
         .collect();
     Ok(targets
         .iter()
-        .flat_map(|t| names.iter().map(|n| t.dir.join(n)))
+        .filter_map(|t| t.dir.as_ref())
+        .flat_map(|dir| names.iter().map(|n| dir.join(n)))
         .collect())
 }
 

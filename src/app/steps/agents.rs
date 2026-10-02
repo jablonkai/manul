@@ -173,12 +173,18 @@ impl App {
         // A project may commit its skills directory as a symlink leaving the
         // project (e.g. to the user's global skills); never install through it.
         if let Some(root) = cwd {
-            targets.retain(|target| match escapes_project(root, &target.dir) {
-                None => true,
-                Some(reason) => {
-                    self.runner
-                        .fail(format!("{step}: skills → {}", target.name), reason);
-                    false
+            targets.retain(|target| {
+                match target
+                    .dir
+                    .as_ref()
+                    .and_then(|dir| escapes_project(root, dir))
+                {
+                    None => true,
+                    Some(reason) => {
+                        self.runner
+                            .fail(format!("{step}: skills → {}", target.agent), reason);
+                        false
+                    }
                 }
             });
         }
@@ -222,48 +228,42 @@ impl App {
     ) {
         let name = skills::skill_name(skill_arg);
         let source = source_marker(repo, skill_arg, version);
-        let mut installed_known: Vec<&skills::SkillTarget> = Vec::new();
-        let mut installed_custom: Vec<&skills::SkillTarget> = Vec::new();
+        let mut installed: Vec<PathBuf> = Vec::new();
         for target in targets {
-            let skill_dir = target.dir.join(name);
-            let marker = skill_dir.join(PINNED_VERSION_MARKER);
-            if let Some(reason) = root.and_then(|root| escapes_project(root, &skill_dir)) {
-                self.runner
-                    .fail(format!("gh skill install {name} → {}", target.name), reason);
-                continue;
-            }
-            if skill_dir.join("SKILL.md").is_file() {
-                let recorded = installed_pin(&marker);
-                match version {
-                    Some(wanted) if recorded.as_deref() == Some(source.as_str()) => {
-                        self.runner.skip_without_summary(
-                            format!("gh skill install {name} → {}", target.name),
-                            format!("pinned version {wanted} already installed"),
-                        );
-                        continue;
-                    }
-                    // A different or unrecorded pinned source: reinstall below.
-                    Some(_) => {}
-                    // Installed from another repository or path (or pinned
-                    // before): reinstall below from the configured source.
-                    None if recorded.is_some_and(|r| r != source) => {}
-                    // Same source, or installed before manul recorded one:
-                    // unpinned skills are kept current by `gh skill update`.
-                    None => {
-                        if target.custom_dir {
-                            installed_custom.push(target);
-                        } else {
-                            installed_known.push(target);
+            let label = format!("gh skill install {name} → {}", target.agent);
+            let skill_dir = target.dir.as_ref().map(|dir| dir.join(name));
+            if let Some(skill_dir) = &skill_dir {
+                if let Some(reason) = root.and_then(|root| escapes_project(root, skill_dir)) {
+                    self.runner.fail(label, reason);
+                    continue;
+                }
+                if skill_dir.join("SKILL.md").is_file() {
+                    let recorded = installed_pin(&skill_dir.join(PINNED_VERSION_MARKER));
+                    match version {
+                        Some(wanted) if recorded.as_deref() == Some(source.as_str()) => {
+                            self.runner.skip_without_summary(
+                                label,
+                                format!("pinned version {wanted} already installed"),
+                            );
+                            continue;
                         }
-                        self.runner.skip_without_summary(
-                            format!("gh skill install {name} → {}", target.name),
-                            "already installed, will update",
-                        );
-                        continue;
+                        // A different or unrecorded pinned source: reinstall below.
+                        Some(_) => {}
+                        // Installed from another repository or path (or pinned
+                        // before): reinstall below from the configured source.
+                        None if recorded.is_some_and(|r| r != source) => {}
+                        // Same source, or installed before manul recorded one:
+                        // unpinned skills are kept current by `gh skill update`.
+                        None => {
+                            installed.push(skill_dir.clone());
+                            self.runner
+                                .skip_without_summary(label, "already installed, will update");
+                            continue;
+                        }
                     }
                 }
             }
-            let mut args: Vec<String> = vec![
+            let args: Vec<String> = vec![
                 "skill".into(),
                 "install".into(),
                 repo.into(),
@@ -273,76 +273,51 @@ impl App {
                 },
                 "--agent".into(),
                 target.agent.clone(),
+                "--scope".into(),
+                if root.is_some() { "project" } else { "user" }.into(),
+                "--force".into(),
             ];
-            if target.custom_dir {
-                args.push("--dir".into());
-                args.push(target.dir.display().to_string());
-            } else {
-                args.push("--scope".into());
-                args.push(if root.is_some() { "project" } else { "user" }.into());
-            }
-            args.push("--force".into());
-            let label = format!("gh skill install {name} → {}", target.name);
-            let installed = match root {
-                Some(dir) => self.runner.command_at(label, dir, "gh", args),
-                None => self.runner.command(label, "gh", args),
+            let ok = match root {
+                Some(dir) => self.runner.command_at(label.clone(), dir, "gh", args),
+                None => self.runner.command(label.clone(), "gh", args),
+            };
+            let Some(skill_dir) = skill_dir.filter(|_| ok) else {
+                continue;
             };
             // A pinned install must be recorded or it is redone every run;
             // for an unpinned one the record only detects a source change,
             // so a skill directory gh did not create is not an error.
-            if installed
-                && !self.runner.dry_run
+            let marker = skill_dir.join(PINNED_VERSION_MARKER);
+            if !self.runner.dry_run
                 && (version.is_some() || skill_dir.is_dir())
                 && let Err(e) = write_pin_marker(&marker, &source)
             {
                 self.runner.fail(
-                    format!("gh skill install {name} → {}", target.name),
+                    label,
                     format!(
                         "could not record installed source in {}: {e}",
                         marker.display()
                     ),
                 );
             }
-            if installed && root.is_none() {
+            if root.is_none() {
                 self.record_skill(&skill_dir);
             }
         }
         // Pinned skills never get updated: they are skipped or reinstalled.
-        if installed_known.is_empty() && installed_custom.is_empty() {
+        // `gh skill update` scans every agent directory gh knows by itself.
+        if installed.is_empty() {
             return;
         }
-        let mut run_update = |label: String, args: Vec<String>| match root {
+        let label = format!("gh skill update {name}");
+        let args: Vec<String> = vec!["skill".into(), "update".into(), name.into(), "--all".into()];
+        let ok = match root {
             Some(root) => self.runner.command_at(label, root, "gh", args),
             None => self.runner.command(label, "gh", args),
         };
-        let mut updated: Vec<&skills::SkillTarget> = Vec::new();
-        if !installed_known.is_empty()
-            && run_update(
-                format!("gh skill update {name}"),
-                vec!["skill".into(), "update".into(), name.into(), "--all".into()],
-            )
-        {
-            updated.extend(installed_known);
-        }
-        for custom in installed_custom {
-            let ok = run_update(
-                format!("gh skill update {name} → {}", custom.name),
-                vec![
-                    "skill".into(),
-                    "update".into(),
-                    name.into(),
-                    "--dir".into(),
-                    custom.dir.display().to_string(),
-                    "--all".into(),
-                ],
-            );
-            if ok {
-                updated.push(custom);
-            }
-        }
-        if root.is_none() {
-            for target in updated {
-                self.record_skill(&target.dir.join(name));
+        if ok && root.is_none() {
+            for skill_dir in installed {
+                self.record_skill(&skill_dir);
             }
         }
     }

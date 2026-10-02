@@ -8,7 +8,7 @@ pub const USER_CONFIG_TEMPLATE: &str = r#"# manul user config (TOML)
 #  { id = "brew-cleanup", enabled = false },
 #]
 #enabled_groups = ["base", "kmp", "android", "flutter"]
-#extra_skills = ["gh:owner/repo|skills/my-skill", "gh:owner/repo|skills/pinned@v1.2.0"]
+#extra_skills = ["owner/repo|skills/my-skill", "owner/repo|skills/pinned@v1.2.0"]
 #pin_sha256 = ["sdkman|<sha256>"]
 # What a normal run does inside an unregistered project with .manul.conf:
 # "ask" (default) prompts on a terminal and otherwise only prints a hint,
@@ -107,7 +107,7 @@ pub const USER_CONFIG_TEMPLATE: &str = r#"# manul user config (TOML)
 #docker = false
 
 #[skill_groups]
-#web = ["gh:owner/repo|skills/react-skill"]
+#web = ["owner/repo|skills/react-skill"]
 "#;
 
 #[cfg(test)]

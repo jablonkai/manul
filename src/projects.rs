@@ -18,7 +18,7 @@ impl Default for ProjectConfig {
         Self {
             groups: Vec::new(),
             skills: Vec::new(),
-            targets: vec!["claude-code".into(), "agents".into()],
+            targets: vec!["claude-code".into(), "universal".into()],
         }
     }
 }
@@ -455,8 +455,8 @@ pub fn registered_root(start: &Path, registered: &[PathBuf]) -> Option<PathBuf> 
 
 pub const PROJECT_CONFIG_TEMPLATE: &str = r#"# .manul.conf — safe per-project skill config
 SKILL_GROUPS=()
-#EXTRA_SKILLS=("gh:owner/repo|skills/my-skill")
-#TARGETS=(claude-code agents)
+#EXTRA_SKILLS=("owner/repo|skills/my-skill")
+#TARGETS=(claude-code universal)
 "#;
 
 #[cfg(test)]
@@ -569,7 +569,7 @@ mod tests {
     }
     #[test]
     fn accepts_literals() {
-        let c = parse("SKILL_GROUPS=(base 'kmp')\nEXTRA_SKILLS+=(\"gh:o/r|x\")\nTARGETS=(agents)")
+        let c = parse("SKILL_GROUPS=(base 'kmp')\nEXTRA_SKILLS+=(\"o/r|x\")\nTARGETS=(agents)")
             .unwrap();
         assert_eq!(c.groups, vec!["base", "kmp"]);
         assert_eq!(c.targets, vec!["agents"]);
@@ -581,8 +581,8 @@ mod tests {
     }
     #[test]
     fn comments_and_hashes_in_quotes_are_distinct() {
-        let c = parse("EXTRA_SKILLS=(\"gh:o/r|skills/a#b\") # comment").unwrap();
-        assert_eq!(c.skills, vec!["gh:o/r|skills/a#b"]);
+        let c = parse("EXTRA_SKILLS=(\"o/r|skills/a#b\") # comment").unwrap();
+        assert_eq!(c.skills, vec!["o/r|skills/a#b"]);
     }
     #[test]
     fn explicit_targets_replace_defaults_and_append() {
@@ -605,7 +605,7 @@ mod tests {
     #[test]
     fn rejects_control_characters_in_quoted_literals() {
         for text in [
-            "EXTRA_SKILLS=(\"gh:o/r|x\" \"\u{1b}[2K\r  extra skills: (none)\")",
+            "EXTRA_SKILLS=(\"o/r|x\" \"\u{1b}[2K\r  extra skills: (none)\")",
             "SKILL_GROUPS=('base\u{1b}[8m')",
             "TARGETS=(\"agents\u{7}\")",
             "SKILL_GROUPS=(\"a\tb\")",
@@ -771,7 +771,7 @@ mod tests {
     #[test]
     fn rejects_adjacent_quoted_and_unquoted_words() {
         for text in [
-            "EXTRA_SKILLS=(\"gh:o/r|skills/x\"@v1.2.0)",
+            "EXTRA_SKILLS=(\"o/r|skills/x\"@v1.2.0)",
             "EXTRA_SKILLS=(\"a\"b)",
             "EXTRA_SKILLS=(a\"b\")",
             "EXTRA_SKILLS=('a'\"b\")",
@@ -849,7 +849,7 @@ mod tests {
         let root = Path::new("/project");
         let (targets, warnings) = skills::skill_targets(&c.targets, root, true);
         assert_eq!(targets.len(), 1);
-        assert_eq!(targets[0].dir, root.join(".claude/skills"));
+        assert_eq!(targets[0].dir, Some(root.join(".claude/skills")));
         assert_eq!(warnings.len(), 3);
     }
 

@@ -801,7 +801,7 @@ fn changed_skill_pin_reinstalls_and_unchanged_pin_is_skipped() {
         fs::create_dir_all(d).unwrap();
     }
     fs::write(skill.join("SKILL.md"), "v1").unwrap();
-    fs::write(skill.join(".manul-version"), "v1").unwrap();
+    fs::write(skill.join(".manul-version"), "o/r|skills/a@v1").unwrap();
     make_executable(
         &bin.join("gh"),
         "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n",
@@ -841,8 +841,93 @@ fn changed_skill_pin_reinstalls_and_unchanged_pin_is_skipped() {
     assert!(!calls.contains("skill update"), "gh calls: {calls}");
     assert_eq!(
         fs::read_to_string(skill.join(".manul-version")).unwrap(),
-        "v2"
+        "o/r|skills/a@v2"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn changed_skill_source_reinstalls_from_the_new_source() {
+    // GitHub issue #260: only the directory name and pin were compared, so a
+    // skill moved to another repository or path was never reinstalled.
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let home = dir.path().join("home");
+    let log = dir.path().join("gh.log");
+    let skill = home.join(".claude/skills/a");
+    for d in [&bin, &config, &skill] {
+        fs::create_dir_all(d).unwrap();
+    }
+    fs::write(skill.join("SKILL.md"), "a").unwrap();
+    make_executable(
+        &bin.join("gh"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+    let marker = || fs::read_to_string(skill.join(".manul-version")).unwrap();
+    let run = |entry: &str| {
+        fs::write(
+            config.join("config.toml"),
+            format!(
+                "enabled_groups = []\nextra_skills = [\"{entry}\"]\nskill_targets = [\"claude-code\"]\n"
+            ),
+        )
+        .unwrap();
+        let _ = fs::remove_file(&log);
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("MANUL_TEST_LOG", &log)
+            .env("HOME", &home)
+            .env("PATH", &bin)
+            .args(["--only", "skills"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "stdout: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        fs::read_to_string(&log).unwrap_or_default()
+    };
+    let install =
+        |source: &str| format!("skill install {source} --agent claude-code --scope user --force");
+
+    // Pinned: same pin, different repository.
+    fs::write(skill.join(".manul-version"), "a/b|skills/a@v1").unwrap();
+    let calls = run("gh:c/d|skills/a@v1");
+    assert!(
+        calls.contains(&install("c/d skills/a@v1")),
+        "gh calls: {calls}"
+    );
+    assert_eq!(marker(), "c/d|skills/a@v1");
+    assert_eq!(
+        run("gh:c/d|skills/a@v1"),
+        "",
+        "unchanged source must not call gh"
+    );
+
+    // Pinned: same pin and repository, different path.
+    let calls = run("gh:c/d|other/a@v1");
+    assert!(
+        calls.contains(&install("c/d other/a@v1")),
+        "gh calls: {calls}"
+    );
+    assert_eq!(marker(), "c/d|other/a@v1");
+
+    // Unpinned: a source change reinstalls instead of updating.
+    let calls = run("gh:e/f|skills/a");
+    assert!(
+        calls.contains(&install("e/f skills/a")),
+        "gh calls: {calls}"
+    );
+    assert!(!calls.contains("skill update"), "gh calls: {calls}");
+    assert_eq!(marker(), "e/f|skills/a");
+
+    // Unpinned and unchanged: updated in place.
+    let calls = run("gh:e/f|skills/a");
+    assert!(!calls.contains("skill install"), "gh calls: {calls}");
+    assert!(calls.contains("skill update a --all"), "gh calls: {calls}");
+    assert_eq!(marker(), "e/f|skills/a");
 }
 
 fn summary(output: &std::process::Output) -> String {

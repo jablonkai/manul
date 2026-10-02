@@ -13,6 +13,7 @@ mod npm;
 mod pipx;
 mod sdkman;
 pub(crate) mod self_update;
+pub(crate) mod skill_records;
 mod uv;
 mod xcode;
 

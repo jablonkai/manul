@@ -1,0 +1,392 @@
+//! Records of the global skill directories manul installed or updated, so
+//! skills dropped from the config can be reported and, on request, pruned.
+//!
+//! Each record lives in `<config dir>/synced-skills/<sha256(path)>` and holds
+//! the tree hash of the skill directory after manul's last install or update,
+//! a newline, and the directory path.
+
+use crate::config::Config;
+use crate::runner::{ResultKind, RunResult, Runner};
+use crate::skills;
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::fs;
+use std::io;
+use std::path::{Component, Path, PathBuf};
+
+/// Directory (inside the manul config dir) holding the skill records.
+pub(crate) const SKILL_STATE_DIR: &str = "synced-skills";
+
+/// Written by manul into pinned skills; not part of the skill's content.
+const IGNORED_TOP_LEVEL: &str = ".manul-version";
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn record_path(skill_dir: &Path, state_dir: &Path) -> PathBuf {
+    state_dir.join(sha256_hex(skill_dir.as_os_str().as_encoded_bytes()))
+}
+
+fn feed(hasher: &mut Sha256, bytes: &[u8]) {
+    hasher.update((bytes.len() as u64).to_le_bytes());
+    hasher.update(bytes);
+}
+
+fn hash_dir(hasher: &mut Sha256, dir: &Path, rel: &Path) -> io::Result<()> {
+    let mut entries = fs::read_dir(dir)?.collect::<io::Result<Vec<_>>>()?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let name = entry.file_name();
+        if rel.as_os_str().is_empty() && name == IGNORED_TOP_LEVEL {
+            continue;
+        }
+        let rel = rel.join(&name);
+        let path = entry.path();
+        let kind = fs::symlink_metadata(&path)?.file_type();
+        feed(hasher, rel.as_os_str().as_encoded_bytes());
+        if kind.is_symlink() {
+            hasher.update(b"l");
+            feed(hasher, fs::read_link(&path)?.as_os_str().as_encoded_bytes());
+        } else if kind.is_dir() {
+            hasher.update(b"d");
+            hash_dir(hasher, &path, &rel)?;
+            hasher.update(b"e");
+        } else {
+            hasher.update(b"f");
+            feed(hasher, &fs::read(&path)?);
+        }
+    }
+    Ok(())
+}
+
+/// Hash of every entry below `dir` (names, file contents and symlink
+/// targets; symlinks are never followed), ignoring manul's pin marker.
+pub(crate) fn tree_hash(dir: &Path) -> io::Result<String> {
+    let mut hasher = Sha256::new();
+    hash_dir(&mut hasher, dir, Path::new(""))?;
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// Records the current content of `skill_dir` as what manul last installed.
+pub(crate) fn record_skill(skill_dir: &Path, state_dir: &Path) -> io::Result<()> {
+    let Some(shown) = skill_dir.to_str() else {
+        return Err(io::Error::other("path is not valid UTF-8"));
+    };
+    let hash = tree_hash(skill_dir)?;
+    fs::create_dir_all(state_dir)?;
+    fs::write(
+        record_path(skill_dir, state_dir),
+        format!("{hash}\n{shown}"),
+    )
+}
+
+/// One recorded skill directory.
+struct Record {
+    file: PathBuf,
+    hash: String,
+    dir: PathBuf,
+}
+
+fn records(state_dir: &Path) -> io::Result<Vec<Record>> {
+    let entries = match fs::read_dir(state_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let file = entry?.path();
+        let Ok(text) = fs::read_to_string(&file) else {
+            continue;
+        };
+        let Some((hash, dir)) = text.split_once('\n') else {
+            continue;
+        };
+        let dir = PathBuf::from(dir);
+        // Ignore anything not written by `record_skill`.
+        if !dir.is_absolute() || record_path(&dir, state_dir) != file {
+            continue;
+        }
+        out.push(Record {
+            file,
+            hash: hash.trim().to_owned(),
+            dir,
+        });
+    }
+    Ok(out)
+}
+
+/// A skill directory manul installed that is no longer configured.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct OrphanedSkill {
+    pub(crate) dir: PathBuf,
+    /// False while the directory still holds exactly what manul last
+    /// installed or updated.
+    pub(crate) edited: bool,
+    record: PathBuf,
+}
+
+impl OrphanedSkill {
+    pub(crate) fn name(&self) -> String {
+        self.dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+}
+
+/// Recorded skill directories that still exist but are not in `configured`
+/// (the directories the current config installs to), sorted by path.
+pub(crate) fn orphaned_skills(
+    configured: &HashSet<PathBuf>,
+    state_dir: &Path,
+) -> io::Result<Vec<OrphanedSkill>> {
+    let mut out = Vec::new();
+    for record in records(state_dir)? {
+        if configured.contains(&record.dir) {
+            continue;
+        }
+        let is_dir = fs::symlink_metadata(&record.dir).is_ok_and(|m| m.is_dir());
+        if !is_dir || !record.dir.join("SKILL.md").is_file() {
+            continue;
+        }
+        let edited = tree_hash(&record.dir).map_or(true, |h| h != record.hash);
+        out.push(OrphanedSkill {
+            dir: record.dir,
+            edited,
+            record: record.file,
+        });
+    }
+    out.sort_by(|a, b| a.dir.cmp(&b.dir));
+    Ok(out)
+}
+
+/// The global skill directories the current config installs to, or why that
+/// cannot be told (an unknown group or conflicting entries would make
+/// configured skills look orphaned).
+pub(crate) fn configured_skill_dirs(
+    config: &Config,
+    home: &Path,
+) -> Result<HashSet<PathBuf>, String> {
+    let resolved = skills::resolve(&config.groups, &config.enabled_groups, &config.extra_skills);
+    if !resolved.unknown_groups.is_empty() || !resolved.conflicts.is_empty() {
+        return Err("the skill config has unknown groups or conflicting entries".into());
+    }
+    let (targets, _) = skills::skill_targets(&config.skill_targets, home, false);
+    let names: Vec<&str> = resolved
+        .github
+        .iter()
+        .map(|s| skills::skill_name(&s.path))
+        .chain(resolved.android.iter().map(|n| skills::skill_name(n)))
+        .collect();
+    Ok(targets
+        .iter()
+        .flat_map(|t| names.iter().map(|n| t.dir.join(n)))
+        .collect())
+}
+
+/// Whether `dir` lies strictly beneath `home` without any `..` component.
+fn beneath_home(dir: &Path, home: &Path) -> bool {
+    dir.strip_prefix(home).is_ok_and(|rel| {
+        !rel.as_os_str().is_empty() && rel.components().all(|c| matches!(c, Component::Normal(_)))
+    })
+}
+
+/// `manul skills prune`: deletes recorded skill directories that are no
+/// longer configured and unmodified since manul last installed or updated
+/// them. Edited directories, symlinks and anything outside `home` are left in
+/// place and reported. Records of directories that are already gone are
+/// dropped.
+pub(crate) fn prune_skills(
+    runner: &mut Runner,
+    home: &Path,
+    configured: &HashSet<PathBuf>,
+    state_dir: &Path,
+) {
+    if !runner.dry_run
+        && let Ok(all) = records(state_dir)
+    {
+        for record in all {
+            if fs::symlink_metadata(&record.dir).is_err() {
+                let _ = fs::remove_file(&record.file);
+            }
+        }
+    }
+    let orphans = match orphaned_skills(configured, state_dir) {
+        Ok(orphans) => orphans,
+        Err(e) => {
+            runner.fail("prune skills", format!("{}: {e}", state_dir.display()));
+            return;
+        }
+    };
+    if orphans.is_empty() {
+        runner.skip("prune skills", "no orphaned skills");
+        return;
+    }
+    for orphan in orphans {
+        let label = format!("skill {}", orphan.name());
+        let dir = &orphan.dir;
+        if !beneath_home(dir, home) {
+            runner.skip(
+                label,
+                format!(
+                    "{} is outside the home directory; left in place",
+                    dir.display()
+                ),
+            );
+            continue;
+        }
+        if orphan.edited {
+            runner.skip(
+                label,
+                format!(
+                    "{} edited since manul last installed it; left in place",
+                    dir.display()
+                ),
+            );
+            continue;
+        }
+        let (kind, detail) = if runner.dry_run {
+            (
+                ResultKind::DryRun,
+                format!("would remove {}", dir.display()),
+            )
+        } else {
+            match fs::remove_dir_all(dir) {
+                Ok(()) => {
+                    let _ = fs::remove_file(&orphan.record);
+                    (ResultKind::Ok, format!("removed {}", dir.display()))
+                }
+                Err(e) => {
+                    runner.fail(label, format!("{}: {e}", dir.display()));
+                    continue;
+                }
+            }
+        };
+        let mark = if kind == ResultKind::DryRun {
+            "[dry-run]"
+        } else {
+            "✓"
+        };
+        println!("{mark} {label} — {detail}");
+        runner.results.push(RunResult {
+            kind,
+            label,
+            detail,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn skill(root: &Path, name: &str) -> PathBuf {
+        let dir = root.join(name);
+        fs::create_dir_all(dir.join("refs")).unwrap();
+        fs::write(dir.join("SKILL.md"), "skill").unwrap();
+        fs::write(dir.join("refs/a.md"), "a").unwrap();
+        dir
+    }
+
+    #[test]
+    fn tree_hash_tracks_content_but_ignores_the_pin_marker() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = skill(tmp.path(), "s");
+        let before = tree_hash(&dir).unwrap();
+        fs::write(dir.join(IGNORED_TOP_LEVEL), "v1").unwrap();
+        assert_eq!(tree_hash(&dir).unwrap(), before);
+        fs::write(dir.join("refs/a.md"), "edited").unwrap();
+        assert_ne!(tree_hash(&dir).unwrap(), before);
+    }
+
+    #[test]
+    fn reports_only_recorded_unconfigured_skills() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path().join("state");
+        let kept = skill(tmp.path(), "kept");
+        let dropped = skill(tmp.path(), "dropped");
+        let edited = skill(tmp.path(), "edited");
+        let _unrecorded = skill(tmp.path(), "manual");
+        let gone = tmp.path().join("gone");
+        for dir in [&kept, &dropped, &edited] {
+            record_skill(dir, &state).unwrap();
+        }
+        fs::create_dir_all(&gone).unwrap();
+        fs::write(gone.join("SKILL.md"), "x").unwrap();
+        record_skill(&gone, &state).unwrap();
+        fs::remove_dir_all(&gone).unwrap();
+        fs::write(edited.join("SKILL.md"), "local edit").unwrap();
+
+        let configured = HashSet::from([kept.clone()]);
+        let orphans = orphaned_skills(&configured, &state).unwrap();
+        let summary: Vec<_> = orphans.iter().map(|o| (o.name(), o.edited)).collect();
+        assert_eq!(
+            summary,
+            vec![("dropped".to_owned(), false), ("edited".to_owned(), true)]
+        );
+    }
+
+    #[test]
+    fn prune_removes_unmodified_orphans_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let state = tmp.path().join("state");
+        let skills = home.join(".claude/skills");
+        let dropped = skill(&skills, "dropped");
+        let edited = skill(&skills, "edited");
+        let outside = skill(tmp.path(), "outside");
+        for dir in [&dropped, &edited, &outside] {
+            record_skill(dir, &state).unwrap();
+        }
+        fs::write(edited.join("refs/a.md"), "local edit").unwrap();
+
+        let mut dry = Runner::new(true);
+        prune_skills(&mut dry, &home, &HashSet::new(), &state);
+        assert!(dropped.is_dir(), "dry run must not delete");
+
+        let mut runner = Runner::new(false);
+        prune_skills(&mut runner, &home, &HashSet::new(), &state);
+        assert!(!runner.failed);
+        assert!(!dropped.exists());
+        assert!(edited.is_dir());
+        assert!(outside.is_dir());
+        assert!(!record_path(&dropped, &state).exists());
+        // Its record is dropped once the directory is gone.
+        let mut again = Runner::new(false);
+        prune_skills(&mut again, &home, &HashSet::new(), &state);
+        assert_eq!(
+            orphaned_skills(&HashSet::new(), &state)
+                .unwrap()
+                .iter()
+                .map(OrphanedSkill::name)
+                .collect::<Vec<_>>(),
+            vec!["edited".to_owned(), "outside".to_owned()]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_skill_dir_is_never_reported_or_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let state = tmp.path().join("state");
+        let real = skill(tmp.path(), "real");
+        let skills = home.join(".claude/skills");
+        fs::create_dir_all(&skills).unwrap();
+        let link = skills.join("linked");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        // A record for the link can only come from an earlier real install.
+        fs::create_dir_all(&state).unwrap();
+        fs::write(
+            record_path(&link, &state),
+            format!("{}\n{}", tree_hash(&real).unwrap(), link.display()),
+        )
+        .unwrap();
+        let mut runner = Runner::new(false);
+        prune_skills(&mut runner, &home, &HashSet::new(), &state);
+        assert!(real.join("SKILL.md").is_file());
+        assert!(fs::symlink_metadata(&link).is_ok());
+    }
+}

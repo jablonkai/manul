@@ -434,6 +434,23 @@ through a symlink, is refused and recorded as a failure for that target. An unre
 project registry fails the `projects` step, and an unresolvable `$HOME` fails
 the `skills`, `android-skills`, `agents` and `claude-md` steps.
 
+After each global install or update, manul records the skill directory and a
+hash of its contents in `~/.config/manul/synced-skills/`. A recorded skill
+that is no longer configured (dropped from its group, `extra_skills` or
+`skill_targets`) is reported in the `skills` summary and left in place. Skills
+manul never installed or updated, and project skills, are ignored. To remove
+the orphans, run the opt-in prune:
+
+```bash
+manul skills prune --dry-run  # list what would be removed
+manul skills prune
+```
+
+It deletes only recorded skill directories beneath `$HOME` that are unmodified
+since manul last installed or updated them; edited directories are left in
+place and reported, and symlinks are never touched. With an unknown skill
+group or conflicting entries in the config it removes nothing.
+
 The `antigravity` target installs global skills into `~/.gemini/config/skills`
 and project skills into the workspace `.agents/skills`. Both are read by the
 Antigravity 2.0 app, the IDE and the `agy` CLI. Older manul versions used the

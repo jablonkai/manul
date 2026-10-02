@@ -1106,6 +1106,77 @@ fn agents_dropped_from_config_are_reported_and_pruned_on_request() {
 
 #[cfg(unix)]
 #[test]
+fn skills_dropped_from_config_are_reported_and_pruned_on_request() {
+    // GitHub issue #217.
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let home = dir.path().join("home");
+    for d in [&bin, &config, &home] {
+        fs::create_dir_all(d).unwrap();
+    }
+    // `gh skill install <repo> <path> ...` creates the skill directory.
+    make_executable(
+        &bin.join("gh"),
+        "#!/bin/sh\nif [ \"$1 $2\" = 'skill install' ]; then\n  d=\"$HOME/.claude/skills/${4##*/}\"\n  /bin/mkdir -p \"$d\" && echo skill > \"$d/SKILL.md\"\nfi\n",
+    );
+    let run = |skills: &str, args: &[&str]| {
+        fs::write(
+            config.join("config.toml"),
+            format!(
+                "enabled_groups = []\nextra_skills = [{skills}]\nskill_targets = [\"claude-code\"]\n"
+            ),
+        )
+        .unwrap();
+        manul()
+            .current_dir(dir.path())
+            .env("HOME", &home)
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("PATH", &bin)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let skills = home.join(".claude/skills");
+    let all = "\"gh:o/r|skills/keep\", \"gh:o/r|skills/drop\", \"gh:o/r|skills/edit\"";
+
+    let output = run(all, &["--only", "skills"]);
+    assert!(output.status.success(), "{}", summary(&output));
+    fs::write(skills.join("edit/SKILL.md"), "local edit\n").unwrap();
+    fs::create_dir_all(skills.join("mine")).unwrap();
+    fs::write(skills.join("mine/SKILL.md"), "never installed\n").unwrap();
+
+    let keep = "\"gh:o/r|skills/keep\"";
+    let output = run(keep, &["--only", "skills"]);
+    assert!(output.status.success(), "{}", summary(&output));
+    let summary_text = summary(&output);
+    assert!(summary_text.contains("skill drop"), "{summary_text}");
+    assert!(summary_text.contains("skill edit"), "{summary_text}");
+    assert!(!summary_text.contains("skill mine"), "{summary_text}");
+    assert!(!summary_text.contains("skill keep"), "{summary_text}");
+    assert!(
+        summary_text.contains("manul skills prune"),
+        "{summary_text}"
+    );
+
+    let output = run(keep, &["skills", "prune", "--dry-run"]);
+    assert!(output.status.success(), "{}", summary(&output));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("would remove"));
+    assert!(skills.join("drop").is_dir());
+
+    let output = run(keep, &["skills", "prune"]);
+    assert!(output.status.success(), "{}", summary(&output));
+    assert!(!skills.join("drop").exists());
+    assert_eq!(
+        fs::read_to_string(skills.join("edit/SKILL.md")).unwrap(),
+        "local edit\n"
+    );
+    assert!(skills.join("keep/SKILL.md").is_file());
+    assert!(skills.join("mine/SKILL.md").is_file());
+}
+
+#[cfg(unix)]
+#[test]
 fn antigravity_skills_go_to_the_directory_every_antigravity_surface_reads() {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("bin");

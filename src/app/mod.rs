@@ -1,5 +1,5 @@
 //! Command-line entry point: argument dispatch, the ordered update steps and
-//! the `init`, `config`, `brew`, `project`, `pins` and `agents` subcommands.
+//! the `init`, `config`, `brew`, `project`, `pins`, `agents` and `skills` subcommands.
 
 mod bootstrap;
 mod cli;
@@ -17,6 +17,7 @@ use crate::app::commands::agents::agents_command;
 use crate::app::commands::brew::brew_command;
 use crate::app::commands::config::{config_command, warn_on_invalid_user_config};
 use crate::app::commands::project::project_command;
+use crate::app::commands::skills::skills_command;
 use crate::app::pins::pins_command;
 use crate::app::steps::self_update::{
     DoneFlags, combine_exit_code, create_startup_marker, hand_off_after_self_update,
@@ -66,6 +67,9 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
             // `agents` alone (or with other step IDs) still selects the step.
             "agents" if args.get(1).map(String::as_str) == Some("prune") => {
                 return agents_command(&config, &args[1..]);
+            }
+            "skills" if args.get(1).map(String::as_str) == Some("prune") => {
+                return skills_command(&config, &args[1..]);
             }
             "brew"
                 if matches!(

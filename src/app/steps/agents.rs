@@ -1,5 +1,6 @@
 use crate::app::App;
 use crate::app::paths::{resolve_write_target, write_atomic};
+use crate::app::steps::skill_records;
 use crate::config::home_dir;
 use crate::projects::Registry;
 use crate::runner::{ResultKind, RunResult, Runner, have};
@@ -207,6 +208,9 @@ impl App {
                 &targets,
             );
         }
+        if project.is_none() {
+            self.report_orphaned_skills(&base);
+        }
     }
     fn gh_skill(
         &mut self,
@@ -218,7 +222,7 @@ impl App {
     ) {
         let name = skills::skill_name(skill_arg);
         let source = source_marker(repo, skill_arg, version);
-        let mut installed_known = false;
+        let mut installed_known: Vec<&skills::SkillTarget> = Vec::new();
         let mut installed_custom: Vec<&skills::SkillTarget> = Vec::new();
         for target in targets {
             let skill_dir = target.dir.join(name);
@@ -249,7 +253,7 @@ impl App {
                         if target.custom_dir {
                             installed_custom.push(target);
                         } else {
-                            installed_known = true;
+                            installed_known.push(target);
                         }
                         self.runner.skip_without_summary(
                             format!("gh skill install {name} → {}", target.name),
@@ -299,23 +303,29 @@ impl App {
                     ),
                 );
             }
+            if installed && root.is_none() {
+                self.record_skill(&skill_dir);
+            }
         }
         // Pinned skills never get updated: they are skipped or reinstalled.
-        if !installed_known && installed_custom.is_empty() {
+        if installed_known.is_empty() && installed_custom.is_empty() {
             return;
         }
         let mut run_update = |label: String, args: Vec<String>| match root {
             Some(root) => self.runner.command_at(label, root, "gh", args),
             None => self.runner.command(label, "gh", args),
         };
-        if installed_known {
-            run_update(
+        let mut updated: Vec<&skills::SkillTarget> = Vec::new();
+        if !installed_known.is_empty()
+            && run_update(
                 format!("gh skill update {name}"),
                 vec!["skill".into(), "update".into(), name.into(), "--all".into()],
-            );
+            )
+        {
+            updated.extend(installed_known);
         }
         for custom in installed_custom {
-            run_update(
+            let ok = run_update(
                 format!("gh skill update {name} → {}", custom.name),
                 vec![
                     "skill".into(),
@@ -326,6 +336,55 @@ impl App {
                     "--all".into(),
                 ],
             );
+            if ok {
+                updated.push(custom);
+            }
+        }
+        if root.is_none() {
+            for target in updated {
+                self.record_skill(&target.dir.join(name));
+            }
+        }
+    }
+    /// Records a global skill directory manul just installed or updated, so
+    /// it can be reported (and pruned) once dropped from the config.
+    fn record_skill(&mut self, skill_dir: &Path) {
+        if self.runner.dry_run {
+            return;
+        }
+        let state_dir = self.config.config_dir.join(skill_records::SKILL_STATE_DIR);
+        if let Err(e) = skill_records::record_skill(skill_dir, &state_dir) {
+            self.runner.warn(format!(
+                "could not record installed skill {} in {} ({e}); it will not be \
+                 reported once removed from the config",
+                skill_dir.display(),
+                state_dir.display()
+            ));
+        }
+    }
+    /// Reports recorded global skills that are no longer configured.
+    fn report_orphaned_skills(&mut self, home: &Path) {
+        let configured = match skill_records::configured_skill_dirs(&self.config, home) {
+            Ok(dirs) => dirs,
+            Err(_) => return,
+        };
+        let state_dir = self.config.config_dir.join(skill_records::SKILL_STATE_DIR);
+        match skill_records::orphaned_skills(&configured, &state_dir) {
+            Ok(orphans) => {
+                for orphan in orphans {
+                    self.runner.skip(
+                        format!("skill {}", orphan.name()),
+                        format!(
+                            "no longer configured; {} left in place (run 'manul skills prune')",
+                            orphan.dir.display()
+                        ),
+                    );
+                }
+            }
+            Err(e) => self.runner.fail(
+                "skills: orphan check",
+                format!("{}: {e}", state_dir.display()),
+            ),
         }
     }
     pub(crate) fn refresh_projects(&mut self) {

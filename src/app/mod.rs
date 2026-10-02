@@ -19,7 +19,8 @@ use crate::app::commands::config::{config_command, warn_on_invalid_user_config};
 use crate::app::commands::project::project_command;
 use crate::app::pins::pins_command;
 use crate::app::steps::self_update::{
-    combine_exit_code, create_startup_marker, hand_off_after_self_update, take_handoff_env,
+    DoneFlags, combine_exit_code, create_startup_marker, hand_off_after_self_update,
+    take_handoff_env,
 };
 use crate::app::steps::{
     configured_step_disabled, ordered_steps, resume_index, should_run, validate_step_config,
@@ -88,14 +89,15 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
     let mut app = App {
         config,
         runner: Runner::new(options.dry_run),
-        brew_checked: false,
+        brew_checked: handoff.done.brew_checked,
         self_updated: false,
-        xcode_done: false,
-        chezmoi_done: false,
+        xcode_done: handoff.done.xcode_done,
+        chezmoi_done: handoff.done.chezmoi_done,
     };
     // Like a failed step, a registry error is recorded for the summary but
-    // must not stop the selected steps from running.
-    if let Err(e) = app.auto_register() {
+    // must not stop the selected steps from running. A resumed process skips
+    // it: the parent already offered (or was refused) the registration.
+    if !resuming && let Err(e) = app.auto_register() {
         app.runner.fail("auto-register project", e);
     }
     // A process resuming after a self-update handoff (or rollback) continues
@@ -117,10 +119,15 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
             app.runner.step(step.title);
             app.run_step(step.id);
             if app.self_updated {
-                if app.runner.failed {
-                    app.runner.summary();
-                }
-                let code = hand_off_after_self_update(&app.config.manul_install_path, &args);
+                // The resumed process reports only its own work, so what this
+                // process did (including `init`) is summarized here.
+                app.runner.summary();
+                let done = DoneFlags {
+                    brew_checked: app.brew_checked,
+                    xcode_done: app.xcode_done,
+                    chezmoi_done: app.chezmoi_done,
+                };
+                let code = hand_off_after_self_update(&app.config.manul_install_path, &args, done);
                 return Ok(combine_exit_code(app.runner.failed, code));
             }
         }

@@ -10,7 +10,7 @@ use crate::config::{
     AutoRegister, Config, FlutterUpgradeMode, StepConfig, config_dir_override, expand_home,
     home_dir,
 };
-use crate::skills::valid_repo;
+use crate::skills::{self, valid_repo};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -147,6 +147,12 @@ fn apply_groups(
             return Err(format!("manul: {source}: invalid skill group '{name}'"));
         }
         let entries = strings(value.clone(), source, name)?;
+        if let Some(bad) = entries.iter().find(|e| !skills::valid_skill_entry(e)) {
+            return Err(format!(
+                "manul: {source}: invalid skill entry '{}' in group '{name}' (expected 'gh:owner/repo|path[@pin]' or 'android:name')",
+                skills::escape_control(bad)
+            ));
+        }
         if append {
             groups.entry(name.clone()).or_default().extend(entries);
         } else {
@@ -265,10 +271,25 @@ impl Config {
                     let configured = steps(value, source)?;
                     self.steps = merge_steps(configured, &self.steps);
                 }
-                "skill_targets" => self.skill_targets = strings(value, source, &key)?,
+                "skill_targets" => {
+                    let targets = strings(value, source, &key)?;
+                    if let Some(bad) = targets.iter().find(|t| !skills::valid_skill_target(t)) {
+                        return Err(format!(
+                            "manul: {source}: unsupported 'skill_targets' entry '{}' (supported: {})",
+                            skills::escape_control(bad),
+                            skills::SKILL_TARGETS.join(", ")
+                        ));
+                    }
+                    self.skill_targets = targets;
+                }
                 "agents" => self.agents = checked_strings(value, source, &key, valid_agent_name)?,
-                "enabled_groups" => self.enabled_groups = strings(value, source, &key)?,
-                "extra_skills" => self.extra_skills = strings(value, source, &key)?,
+                "enabled_groups" => {
+                    self.enabled_groups = checked_strings(value, source, &key, valid_group)?
+                }
+                "extra_skills" => {
+                    self.extra_skills =
+                        checked_strings(value, source, &key, skills::valid_skill_entry)?
+                }
                 "android_sdk_packages" => {
                     self.android_sdk_packages =
                         checked_strings(value, source, &key, valid_android_sdk_package)?
@@ -607,6 +628,65 @@ mod tests {
     }
 
     #[test]
+    fn rejects_invalid_skill_targets_groups_and_entries() {
+        // GitHub issue #263.
+        for (toml, needle) in [
+            (
+                "skill_targets = [\"claude\"]",
+                "unsupported 'skill_targets' entry 'claude'",
+            ),
+            (
+                "enabled_groups = [\"Bad Group\"]",
+                "invalid 'enabled_groups' entry",
+            ),
+            (
+                "extra_skills = [\"gh:o/r\"]",
+                "invalid 'extra_skills' entry",
+            ),
+            (
+                "extra_skills = [\"other:x\"]",
+                "invalid 'extra_skills' entry",
+            ),
+            (
+                "[skill_groups]\nweb = [\"android:-rf\"]",
+                "invalid skill entry 'android:-rf' in group 'web'",
+            ),
+            (
+                "[skill_groups_extra]\nbase = [\"gh:-x/r|a\"]",
+                "in group 'base'",
+            ),
+        ] {
+            let err = Config::default().apply_str(toml, "x").unwrap_err();
+            assert!(err.contains(needle), "{toml}: {err}");
+        }
+        let mut c = Config::default();
+        c.apply_str(
+            "skill_targets = [\"claude-code\", \"agents\"]\nenabled_groups = [\"web\"]\nextra_skills = [\"gh:o/r|skills/a@v1\", \"android:b\"]\n[skill_groups]\nweb = [\"gh:o/r|skills/w\"]",
+            "x",
+        )
+        .unwrap();
+        assert_eq!(c.skill_targets, vec!["claude-code", "agents"]);
+        c.apply_str(
+            "skill_targets = [\"claude-code\", \"antigravity-cli\", \"antigravity2.0\", \"opencode\", \"common\"]",
+            "x",
+        )
+        .unwrap();
+        assert_eq!(c.skill_targets.len(), 5);
+        let d = Config::default();
+        assert!(
+            d.skill_targets
+                .iter()
+                .all(|t| skills::valid_skill_target(t))
+        );
+        assert!(
+            d.groups
+                .values()
+                .flatten()
+                .all(|e| skills::valid_skill_entry(e))
+        );
+    }
+
+    #[test]
     fn rejects_unsafe_agent_and_source_settings() {
         // GitHub issue #177.
         for toml in [
@@ -648,11 +728,17 @@ mod tests {
     fn parses_multiline_arrays_and_hashes_in_strings() {
         let mut c = Config::default();
         c.apply_str(
-            "enabled_groups = [\n \"one\", # comment\n \"two#literal\",\n]\n",
+            "enabled_groups = [\n \"one\", # comment\n \"two\",\n]\n",
             "x",
         )
         .unwrap();
-        assert_eq!(c.enabled_groups, vec!["one", "two#literal"]);
+        assert_eq!(c.enabled_groups, vec!["one", "two"]);
+        // A `#` inside a string is literal, not a comment: the whole value
+        // reaches (and is rejected by) group-name validation.
+        let err = c
+            .apply_str("enabled_groups = [\"two#literal\"]\n", "x")
+            .unwrap_err();
+        assert!(err.contains("'two#literal'"), "{err}");
     }
 
     #[test]

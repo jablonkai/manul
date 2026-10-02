@@ -20,7 +20,8 @@ cargo run -- --list
 - `src/app/`: CLI entry (`mod.rs`), argument parsing (`cli.rs`), bootstrap
   (`bootstrap.rs`) and staged/pinned installers (`installer.rs`).
 - `src/app/steps/`: ordered step registry (`mod.rs`) and one module per step
-  family; `src/app/commands/`: `config`, `brew`, `project` subcommands.
+  family; `src/app/commands/`: `config`, `brew`, `project`, `agents`, `skills`
+  and `self rollback` subcommands.
 - `src/config/`: compiled defaults plus strict user TOML layering, split into
   loading, per-section parsing, legacy recovery, validation and template.
 - `src/projects.rs`: project registry and the non-executing `.manul.conf`

@@ -7,11 +7,31 @@ cache cleanup remains opt-in.
 
 ## Install
 
-manul requires Rust 1.89 or newer (`rust-version` in `Cargo.toml`). Build and
-install from a checkout:
+Each GitHub Release publishes prebuilt binaries for macOS (Apple silicon) and
+Linux (x86_64) with a `.sha256` checksum file next to each. Install one to the
+default `manul_install_path`, `/usr/local/bin/manul`:
+
+```bash
+asset=manul-aarch64-apple-darwin   # or manul-x86_64-unknown-linux-gnu
+gh release download --repo jablonkai/manul --pattern "$asset*"
+shasum -a 256 -c "$asset.sha256"
+sudo install -m 755 "$asset" /usr/local/bin/manul
+```
+
+To build from source instead, manul requires Rust 1.89 or newer
+(`rust-version` in `Cargo.toml`):
 
 ```bash
 cargo install --path .
+```
+
+`cargo install` puts the binary in `~/.cargo/bin/manul`, not at the default
+`manul_install_path`. The `self` step only updates the binary that is running
+from `manul_install_path`, so otherwise it is always skipped (`running …, not
+installed …`). Point it at the Cargo location in your user config:
+
+```toml
+manul_install_path = "~/.cargo/bin/manul"
 ```
 
 Or build without installing:
@@ -30,6 +50,45 @@ manul --skip self,agents      # omit selected steps
 manul --dry-run cleanup       # preview an opt-in cleanup
 manul init                    # bootstrap tools, then run the normal update
 ```
+
+### Options and subcommands
+
+```text
+manul [options] [step-id ...]
+```
+
+| Option | Effect |
+|---|---|
+| `-h`, `--help` | Print usage and the ordered step list. |
+| `-V`, `--version` | Print the version. |
+| `-l`, `--list` | Print the ordered step ids; config-disabled steps are marked `(skipped by config)`. |
+| `-n`, `--dry-run` | Print commands instead of running them. |
+| `-o`, `--only IDS` | Run only these comma-separated step ids (also `--only=IDS`; repeatable). Bare step ids work the same. |
+| `-s`, `--skip IDS` | Omit these step ids (also `--skip=IDS`; repeatable). `--skip` wins over `--only`. |
+| `--` | Treat every following argument as a step id. |
+
+Unknown options and step ids are errors. Explicitly selected steps run even
+when the config disables them.
+
+| Subcommand | Effect |
+|---|---|
+| `init [--chezmoi-repo REPO]` | Bootstrap missing tools, then run the normal update. |
+| `config [--path]` | Create and edit the user config, or print its path. |
+| `brew install\|update\|uninstall [--]TYPE PACKAGE` | Manage a configured Homebrew/companion package. |
+| `project add\|remove\|list\|prune\|init\|refresh [PATH]` | Manage the project registry and project skills. |
+| `project hooks [-n] [--all \| PATH]` | Install pre-commit hooks in registered projects. |
+| `pins` | Print current SHA-256 checksums for `pin_sha256`. |
+| `agents prune [-n]` | Remove orphaned synced agents. |
+| `skills prune [-n]` | Remove orphaned global skills. |
+| `self rollback [-n]` | Restore the binary kept by the last self-update. |
+
+Environment variables:
+
+- `MANUL_CONFIG_DIR`: absolute directory that replaces `~/.config/manul`
+  (user config, project registry and sync records). A relative value is an
+  error; an empty value is ignored.
+- `NO_COLOR`: disables colored output (color is also off when stdout is not a
+  terminal).
 
 ## Configuration
 
@@ -184,6 +243,14 @@ when explicitly enabled:
 [cleanup]
 docker = false  # default; true adds `docker system prune -f`
 ```
+
+The `android` step (on by default) runs `android update` to refresh the
+Android CLI and then `android sdk update`, which updates every installed SDK
+package; it is skipped once when the `android` CLI is not on `PATH`.
+`android_sdk_packages` is only the list `manul init` installs (with
+`android init` and `android sdk install <packages>`); it does not scope the
+recurring update. The separate `android-skills` step installs and updates the
+global `android:` skill entries (from enabled groups and `extra_skills`).
 
 The `flutter` step runs `flutter upgrade`, which preserves local Flutter SDK
 framework or engine changes. To discard them and run `flutter upgrade --force`
@@ -794,9 +861,9 @@ The crate is split by responsibility:
 
 | Module | Responsibility |
 |---|---|
-| `app/` | CLI dispatch (`mod.rs`), argument parsing (`cli.rs`), `init` bootstrap and the pinned installer trust boundary |
+| `app/` | CLI dispatch (`mod.rs`), argument parsing (`cli.rs`), `init` bootstrap, the pinned installer trust boundary and `manul pins` (`pins.rs`) |
 | `app/steps/` | ordered step registry and selection (`mod.rs`), one file per step family (brew, flutter, xcode, cargo, npm, uv, chezmoi, self-update, …) |
-| `app/commands/` | `config`, `brew` and `project` subcommands |
+| `app/commands/` | `config`, `brew`, `project`, `agents prune`, `skills prune` and `self rollback` subcommands |
 | `config/` | embedded defaults, strict TOML layering (`load.rs`, `sections.rs`), legacy recovery, value validation, user template |
 | `projects.rs` | safe `.manul.conf` parser and project registry |
 | `runner.rs` | dry-run, command execution, failure collection, summary |
@@ -842,8 +909,9 @@ The Cargo package version is the single version source and releases use matching
    `cargo run -- --list`) on the tagged commit, builds release binaries for
    macOS and Linux, and publishes them with `sha256` checksum files as a
    non-draft, non-prerelease GitHub Release. Any failed check or a
-   tag/version mismatch stops the workflow before a release is created or an
-   existing one replaced.
+   tag/version mismatch stops the workflow before a release is created. An
+   existing release is never replaced: `gh release create` fails if the tag
+   already has one, so delete that release first to re-publish it.
 
 ## License
 

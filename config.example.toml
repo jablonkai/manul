@@ -7,8 +7,9 @@
 # The config is loaded after the built-in defaults; an assignment here
 # REPLACES the default value (except [skill_groups_extra], which appends).
 # The file is parsed as standard TOML. Supported manul values are strings,
-# string arrays, booleans, and the [brew], [cargo], [npm], [uv], [xcode], [chezmoi], [cleanup], [skill_groups] /
-# [skill_groups_extra] tables.
+# string arrays, booleans, the `steps` array of { id, enabled } inline tables,
+# and the [brew], [cargo], [npm], [uv], [sdkman], [xcode], [chezmoi],
+# [cleanup], [skill_groups] / [skill_groups_extra] tables.
 # Unknown keys or sections are hard errors, so typos don't pass silently.
 #
 # Standard TOML table scoping applies: keep top-level keys before table headers.
@@ -80,7 +81,8 @@ steps = [
 
 # Skill groups installed globally by the skills/android-skills steps.
 # Default: all built-in groups (base, kmp, android, flutter, firebase,
-# obsidian, genai, video) plus any group you define below.
+# obsidian, genai, video). A custom group defined in [skill_groups] below is
+# only installed once you add its name here.
 #enabled_groups = ["base", "kmp", "android", "flutter"]
 
 # One-off skills outside any group. Entry format decides the installer:
@@ -121,7 +123,9 @@ steps = [
 # ---------------------------------------------------------------------------
 
 # Where manul updates itself from (the `self` step) and the installed copy
-# it overwrites (an absolute path or one starting with ~/).
+# it overwrites (an absolute path or one starting with ~/). The step only runs
+# when manul is started from this path; after `cargo install --path .` set it
+# to "~/.cargo/bin/manul".
 #manul_repo = "jablonkai/manul"
 #manul_install_path = "/usr/local/bin/manul"
 
@@ -151,8 +155,9 @@ steps = [
 # '-'); anything else is an error.
 #flutter_version = "3.24.3"
 
-# Android SDK packages `manul init` installs via sdkmanager. Install-time only:
-# the recurring `android` step updates every installed package (unscoped).
+# Android SDK packages `manul init` installs via `android sdk install`.
+# Install-time only: the recurring `android` step updates every installed
+# package (unscoped).
 #android_sdk_packages = [
 #  "platform-tools",
 #  "emulator",

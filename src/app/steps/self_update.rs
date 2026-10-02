@@ -1,5 +1,6 @@
 use crate::app::App;
 use crate::app::download::fetch_text_with_status;
+use crate::app::paths::resolve_write_target;
 use crate::runner::{have, query};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -265,6 +266,21 @@ fn fetch_release_metadata(repo: &str) -> Result<String, LookupError> {
     }
 }
 
+/// The file an update of `install` replaces: a symlinked install path
+/// resolves to its target, so the link itself is preserved and the binary it
+/// points to is updated.
+fn install_target(install: &Path) -> Result<PathBuf, String> {
+    resolve_write_target(install)
+        .map_err(|e| format!("cannot resolve symlinked {}: {e}", install.display()))
+}
+
+/// Whether the running executable `current` is the installed `install`,
+/// comparing symlink-resolved paths (as written when resolution fails).
+fn runs_installed(current: &Path, install: &Path) -> bool {
+    let resolve = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    resolve(current) == resolve(install)
+}
+
 /// The single rollback copy kept next to an installed executable.
 fn backup_path(destination: &Path) -> PathBuf {
     let mut name = destination.as_os_str().to_owned();
@@ -340,12 +356,15 @@ fn verify_manul_binary(staged: &Path, expected_version: &str) -> Result<(), Stri
 /// staged next to `destination`, verified, the current executable is copied to
 /// the single `<destination>.bak` rollback path, and the replacement is
 /// activated with an atomic rename. Temporary files are removed on every path
-/// and `destination` is left untouched on any failure.
+/// and `destination` is left untouched on any failure. A symlinked
+/// `destination` is followed: its target is replaced (and backed up next to
+/// the target), the link is kept.
 fn install_executable(
     source: &Path,
     destination: &Path,
     verify: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
+    let destination = &install_target(destination)?;
     let parent = destination
         .parent()
         .ok_or_else(|| format!("{} has no parent directory", destination.display()))?;
@@ -441,7 +460,7 @@ pub(crate) fn hand_off_after_self_update(install: &Path, args: &[String], done: 
     match handoff_outcome(started, code) {
         HandoffOutcome::Propagate(code) => code,
         HandoffOutcome::Rollback => {
-            let backup = backup_path(install);
+            let backup = backup_path(&install_target(install).unwrap_or_else(|_| install.into()));
             eprintln!(
                 "error: updated manul failed to start ({detail}); restoring the previous version from {}",
                 backup.display()
@@ -470,7 +489,9 @@ pub(crate) fn hand_off_after_self_update(install: &Path, args: &[String], done: 
 }
 
 /// Atomically restores `<install>.bak` over `install`, keeping the backup.
+/// A symlinked `install` is followed, matching `install_executable`.
 fn restore_backup(install: &Path) -> Result<(), String> {
+    let install = &install_target(install)?;
     let parent = install
         .parent()
         .ok_or_else(|| format!("{} has no parent directory", install.display()))?;
@@ -498,7 +519,7 @@ fn cargo_install_args<'a>(url: &'a str, tag: &'a str, root: &'a Path) -> [&'a Os
 impl App {
     pub(crate) fn self_update(&mut self) {
         let current = env::current_exe().unwrap_or_default();
-        if current != self.config.manul_install_path {
+        if !runs_installed(&current, &self.config.manul_install_path) {
             self.runner.skip(
                 "manul self-update",
                 format!(
@@ -791,6 +812,87 @@ mod tests {
         assert_eq!(fs::read_to_string(&install).unwrap(), "old");
         assert_eq!(fs::read_to_string(backup_path(&install)).unwrap(), "old");
         assert_eq!(dir_entries(dir.path()), ["manul", "manul.bak"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_install_path_updates_its_target_and_keeps_the_link() {
+        use std::os::unix::fs::symlink;
+        let src = tempfile::tempdir().unwrap();
+        let real = tempfile::tempdir().unwrap();
+        let links = tempfile::tempdir().unwrap();
+        let target = real.path().join("manul");
+        let link = links.path().join("manul");
+        write_script(&target, "echo 'manul 1.0.0'");
+        symlink(&target, &link).unwrap();
+        let old = fs::read(&target).unwrap();
+        let source = src.path().join("manul");
+        write_script(&source, "echo 'manul 2.0.0'");
+
+        install_executable(&source, &link, |p| verify_manul_binary(p, "2.0.0")).unwrap();
+
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read_link(&link).unwrap(), target);
+        assert_eq!(fs::read(&target).unwrap(), fs::read(&source).unwrap());
+        assert_eq!(fs::read(backup_path(&target)).unwrap(), old);
+        assert_eq!(dir_entries(links.path()), ["manul"]);
+        assert_eq!(dir_entries(real.path()), ["manul", "manul.bak"]);
+
+        restore_backup(&link).unwrap();
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read(&target).unwrap(), old);
+        assert_eq!(dir_entries(links.path()), ["manul"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn running_executable_matches_a_symlinked_install_path() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("real");
+        let link = dir.path().join("link");
+        let other = dir.path().join("other");
+        fs::write(&target, "x").unwrap();
+        fs::write(&other, "y").unwrap();
+        symlink(&target, &link).unwrap();
+        assert!(runs_installed(&target, &link));
+        assert!(runs_installed(&link, &target));
+        assert!(runs_installed(&link, &link));
+        assert!(!runs_installed(&other, &link));
+        let missing = dir.path().join("missing");
+        assert!(runs_installed(&missing, &missing));
+        assert!(!runs_installed(&target, &missing));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_symlinked_install_path_fails_without_replacing_the_link() {
+        use std::os::unix::fs::symlink;
+        let src = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("manul");
+        symlink(dir.path().join("gone"), &link).unwrap();
+        let source = src.path().join("manul");
+        write_script(&source, "echo 'manul 2.0.0'");
+        let err = install_executable(&source, &link, |_| Ok(())).unwrap_err();
+        assert!(err.contains("symlinked"), "{err}");
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(dir_entries(dir.path()), ["manul"]);
     }
 
     #[cfg(unix)]

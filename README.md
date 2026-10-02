@@ -722,7 +722,10 @@ temporary file in the install directory and verified (non-empty, executable,
 and `--version` must report exactly the release version); the current binary
 is then copied to `<manul_install_path>.bak` (a single rollback copy, replaced
 on each successful update) and the staged binary is activated with an atomic
-rename. Temporary files are removed on every path. The release is looked up
+rename. A symlinked `manul_install_path` is followed: the file it points to
+is updated (and backed up as `<target>.bak` beside it) and the link is kept;
+the running binary counts as installed when both paths resolve to the same
+file. Temporary files are removed on every path. The release is looked up
 with `gh api` when `gh` is installed and authenticated, so a private
 `manul_repo` works; otherwise the GitHub API is queried with curl, sending
 `GH_TOKEN` or `GITHUB_TOKEN` (when set) as an `Authorization` header through

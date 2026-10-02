@@ -674,6 +674,7 @@ esac
             self_updated: false,
             xcode_done: false,
             chezmoi_done: false,
+            global_skill_issues_reported: false,
         };
         app.brew_install();
 
@@ -753,6 +754,7 @@ esac
             self_updated: false,
             xcode_done: false,
             chezmoi_done: false,
+            global_skill_issues_reported: false,
         };
         app.brew_install();
 
@@ -819,6 +821,7 @@ esac
             self_updated: false,
             xcode_done: false,
             chezmoi_done: false,
+            global_skill_issues_reported: false,
         };
         app.brew_install();
 
@@ -906,6 +909,7 @@ esac
             self_updated: false,
             xcode_done: false,
             chezmoi_done: false,
+            global_skill_issues_reported: false,
         };
         app.brew_install();
         app.brew_extra_update("mas");

@@ -606,7 +606,7 @@ fn refuses_to_run_without_a_trustworthy_home_directory() {
 
 #[cfg(unix)]
 #[test]
-fn cleanup_step_skips_cleanly_and_never_invokes_rm_when_home_is_unresolvable() {
+fn cleanup_step_fails_and_never_invokes_rm_when_home_is_unresolvable() {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("bin");
     let config = dir.path().join("config");
@@ -629,8 +629,10 @@ fn cleanup_step_skips_cleanly_and_never_invokes_rm_when_home_is_unresolvable() {
         .output()
         .unwrap();
 
-    assert!(
-        output.status.success(),
+    // GitHub issue #284: a missing HOME is a failure, not a skip.
+    assert_eq!(
+        output.status.code(),
+        Some(1),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -640,8 +642,29 @@ fn cleanup_step_skips_cleanly_and_never_invokes_rm_when_home_is_unresolvable() {
         "no destructive command should ever be printed: {stdout}"
     );
     assert!(
-        stdout.contains("developer cache cleanup"),
-        "expected a clean skip of the home-scoped cleanup portion: {stdout}"
+        stdout.contains("✗ developer cache cleanup"),
+        "expected the home-scoped cleanup to be recorded as failed: {stdout}"
     );
     assert!(!log.exists(), "rm must never be invoked: {stdout}");
+}
+
+#[test]
+fn init_fails_when_home_is_unresolvable() {
+    // GitHub issue #284: an explicitly requested `manul init` must not exit 0
+    // having done nothing because HOME could not be resolved.
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    fs::create_dir_all(&config).unwrap();
+
+    let output = manul()
+        .current_dir(dir.path())
+        .env_remove("HOME")
+        .env("MANUL_CONFIG_DIR", &config)
+        .args(["--dry-run", "init"])
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    assert!(stdout.contains("✗ init"), "{stdout}");
 }

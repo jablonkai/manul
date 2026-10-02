@@ -252,12 +252,12 @@ package; it is skipped once when the `android` CLI is not on `PATH`.
 recurring update. The separate `android-skills` step installs and updates the
 global `android:` skill entries (from enabled groups and `extra_skills`).
 
-The `flutter` step runs `flutter upgrade`, which preserves local Flutter SDK
-framework or engine changes. To discard them and run `flutter upgrade --force`
-instead, opt in explicitly:
+The `flutter` step runs `flutter upgrade --force`, which discards local Flutter
+SDK framework or engine changes. To preserve them and run plain
+`flutter upgrade` instead, opt out explicitly:
 
 ```toml
-flutter_upgrade_mode = "force"  # "safe" (default) or "force"
+flutter_upgrade_mode = "safe"  # "force" (default) or "safe"
 ```
 
 Any other value is rejected as a configuration error.

@@ -135,12 +135,12 @@ impl AutoRegister {
     }
 }
 
-/// How the `flutter` step upgrades the SDK. `Safe` (the default) keeps local
-/// framework/engine changes; `Force` discards them via `--force`.
+/// How the `flutter` step upgrades the SDK. `Force` (the default) discards
+/// local framework/engine changes via `--force`; `Safe` keeps them.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum FlutterUpgradeMode {
-    #[default]
     Safe,
+    #[default]
     Force,
 }
 

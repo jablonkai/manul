@@ -376,10 +376,13 @@ mod tests {
     }
 
     #[test]
-    fn flutter_upgrade_mode_defaults_to_safe() {
+    fn flutter_upgrade_mode_defaults_to_force() {
         let c = Config::default();
-        assert_eq!(c.flutter_upgrade_mode, FlutterUpgradeMode::Safe);
-        assert_eq!(c.flutter_upgrade_mode.upgrade_args(), ["upgrade"]);
+        assert_eq!(c.flutter_upgrade_mode, FlutterUpgradeMode::Force);
+        assert_eq!(
+            c.flutter_upgrade_mode.upgrade_args(),
+            ["upgrade", "--force"]
+        );
     }
 
     #[test]

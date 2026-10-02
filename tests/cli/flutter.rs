@@ -45,26 +45,26 @@ fn run_flutter_step_with(
 
 #[cfg(unix)]
 #[test]
-fn flutter_upgrade_is_safe_by_default() {
+fn flutter_upgrade_is_forced_by_default() {
     let (output, log) = run_flutter_step(None);
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(log, "flutter upgrade\n");
+    assert_eq!(log, "flutter upgrade --force\n");
 }
 
 #[cfg(unix)]
 #[test]
-fn flutter_upgrade_force_is_opt_in() {
-    let (output, log) = run_flutter_step(Some("flutter_upgrade_mode = \"force\"\n"));
+fn flutter_upgrade_safe_is_opt_in() {
+    let (output, log) = run_flutter_step(Some("flutter_upgrade_mode = \"safe\"\n"));
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(log, "flutter upgrade --force\n");
+    assert_eq!(log, "flutter upgrade\n");
 }
 
 #[cfg(unix)]
@@ -87,7 +87,7 @@ fn flutter_channel_is_left_unchanged_by_default() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(log, "flutter upgrade\n");
+    assert_eq!(log, "flutter upgrade --force\n");
 }
 
 #[cfg(unix)]

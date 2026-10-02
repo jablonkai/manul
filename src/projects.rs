@@ -53,10 +53,31 @@ fn nearest_root(mut dir: PathBuf, stop: Option<&Path>) -> Option<PathBuf> {
     }
 }
 
+/// Largest `.manul.conf` manul reads. The file is untrusted, and a real one
+/// is a few lines, so anything bigger is refused instead of buffered.
+pub const MAX_PROJECT_CONF_BYTES: u64 = 64 * 1024;
+
 pub fn load(root: &Path) -> Result<ProjectConfig, String> {
     let path = root.join(".manul.conf");
-    let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = read_capped(&path, MAX_PROJECT_CONF_BYTES)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Reads at most `max` bytes of UTF-8 text, failing (rather than truncating)
+/// when the file is larger, so the size limit never depends on a separate,
+/// racy metadata check.
+fn read_capped(path: &Path, max: u64) -> Result<String, String> {
+    use std::io::Read;
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(max + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > max {
+        return Err(format!("file is larger than {max} bytes"));
+    }
+    String::from_utf8(bytes).map_err(|_| "stream did not contain valid UTF-8".to_owned())
 }
 
 pub fn parse(text: &str) -> Result<ProjectConfig, String> {
@@ -774,5 +795,80 @@ mod tests {
     fn multi_line_arrays_are_rejected_clearly() {
         let err = parse("SKILL_GROUPS=(\n  base\n)").unwrap_err();
         assert!(err.contains("one line"), "{err}");
+    }
+
+    #[test]
+    fn shell_syntax_never_parses() {
+        for text in [
+            "EXTRA_SKILLS=($(touch /tmp/pwned))",
+            "EXTRA_SKILLS=(\"$(id)\")",
+            "EXTRA_SKILLS=(`id`)",
+            "EXTRA_SKILLS=('a\\'b')",
+            "EXTRA_SKILLS=(a;id)",
+            "EXTRA_SKILLS=(a|id)",
+            "EXTRA_SKILLS=(a&&id)",
+            "EXTRA_SKILLS=(a>out)",
+            "EXTRA_SKILLS=(${HOME})",
+            "EXTRA_SKILLS=(~/x)",
+            "EXTRA_SKILLS=(*)",
+            "EXTRA_SKILLS=(a'b')",
+            "EXTRA_SKILLS=('a\u{7}')",
+            "EXTRA_SKILLS=('')",
+            "EXTRA_SKILLS=('unterminated)",
+            "source ./evil.sh",
+            "PATH=(/tmp)",
+            "export EXTRA_SKILLS=(a)",
+            "EXTRA_SKILLS=(a)\nrm -rf ~",
+        ] {
+            assert!(parse(text).is_err(), "accepted: {text:?}");
+        }
+    }
+
+    /// Values the literal parser accepts are still untrusted: the skill and
+    /// target resolution after it must drop every option-shaped or
+    /// path-escaping entry instead of passing it on.
+    #[test]
+    fn adversarial_literals_are_rejected_at_resolution() {
+        let c = parse(
+            "SKILL_GROUPS=(--all ../x)\n\
+             EXTRA_SKILLS=('gh:-o/r|x' 'gh:o/-r|x' 'gh:o/r|../../etc' 'gh:o/r|a/./b' \
+             'gh:o/r|-x' 'gh:o/r|a@-v' 'gh:o/r|a@' android:--force android:.. \
+             'gh:o/r|a@v1' file:/etc/passwd gh:o/r)\n\
+             TARGETS=(../../x /abs --dir claude-code)\n",
+        )
+        .unwrap();
+        let groups = std::collections::BTreeMap::new();
+        let resolved = skills::resolve(&groups, &c.groups, &c.skills);
+        assert_eq!(resolved.unknown_groups, ["--all", "../x"]);
+        assert_eq!(resolved.android, Vec::<String>::new());
+        assert_eq!(resolved.github.len(), 1, "{:?}", resolved.github);
+        assert_eq!(resolved.github[0].path, "a");
+        assert_eq!(resolved.github[0].version.as_deref(), Some("v1"));
+        assert_eq!(resolved.warnings.len(), c.skills.len() - 1);
+
+        let root = Path::new("/project");
+        let (targets, warnings) = skills::skill_targets(&c.targets, root, true);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].dir, root.join(".claude/skills"));
+        assert_eq!(warnings.len(), 3);
+    }
+
+    #[test]
+    fn oversized_project_conf_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".manul.conf");
+        let line = "EXTRA_SKILLS+=('gh:o/r|a')\n";
+        let fits = line.repeat(MAX_PROJECT_CONF_BYTES as usize / line.len());
+        fs::write(&path, &fits).unwrap();
+        assert!(load(dir.path()).is_ok());
+
+        let mut huge = "#".repeat(MAX_PROJECT_CONF_BYTES as usize);
+        huge.push('\n');
+        fs::write(&path, huge).unwrap();
+        let err = load(dir.path()).unwrap_err();
+        assert!(err.contains("larger than 65536 bytes"), "{err}");
+
+        fs::write(&path, b"EXTRA_SKILLS=(\xff)").unwrap();
+        assert!(load(dir.path()).unwrap_err().contains("UTF-8"));
     }
 }

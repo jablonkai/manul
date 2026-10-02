@@ -14,12 +14,18 @@ use std::process::Command;
 /// empty value adds none. Tests use it to keep host tools out of reach.
 const INIT_SYSTEM_PATH_ENV: &str = "MANUL_INIT_SYSTEM_PATH";
 
-/// Where Homebrew (Apple silicon, then Intel) puts the tools `init` installs.
-const DEFAULT_SYSTEM_PATHS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
+/// Where Homebrew (Apple silicon, Intel, then Linux) puts the tools `init`
+/// installs.
+const DEFAULT_SYSTEM_PATHS: [&str; 3] = [
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/home/linuxbrew/.linuxbrew/bin",
+];
 
 /// The `PATH` `init` runs with: `~/.local/bin`, `~/.cargo/bin`, the system
-/// directories (`system` when set, else [`DEFAULT_SYSTEM_PATHS`]) and the
-/// Flutter SDK, ahead of the inherited `current` `PATH`.
+/// directories (`system` when set, else [`DEFAULT_SYSTEM_PATHS`] plus the
+/// per-user Linux Homebrew `~/.linuxbrew/bin`) and the Flutter SDK, ahead of
+/// the inherited `current` `PATH`.
 fn init_path(
     home: &Path,
     flutter_dir: &Path,
@@ -31,7 +37,10 @@ fn init_path(
         Some(system) => {
             paths.extend(env::split_paths(system).filter(|p| !p.as_os_str().is_empty()))
         }
-        None => paths.extend(DEFAULT_SYSTEM_PATHS.iter().map(PathBuf::from)),
+        None => {
+            paths.extend(DEFAULT_SYSTEM_PATHS.iter().map(PathBuf::from));
+            paths.push(home.join(".linuxbrew/bin"));
+        }
     }
     paths.push(flutter_dir.join("bin"));
     if let Some(current) = current {
@@ -124,33 +133,43 @@ impl App {
             args.extend(self.config.android_sdk_packages.clone());
             self.runner.command("android sdk install", "android", args);
         }
-        for entry in self.config.init_brew_formulas.clone() {
-            if let Some((cmd, package)) = entry.split_once('|')
-                && !have(cmd)
-            {
-                self.runner.command(
-                    format!("brew install {package}"),
-                    "brew",
-                    ["install", package],
-                );
+        let formulas = self.config.init_brew_formulas.clone();
+        let casks = self.config.init_brew_casks.clone();
+        let missing = |entries: &[String]| -> Vec<String> {
+            entries
+                .iter()
+                .filter_map(|entry| entry.split_once('|'))
+                .filter(|(cmd, _)| !have(cmd))
+                .map(|(_, package)| package.to_owned())
+                .collect()
+        };
+        let brew = have("brew");
+        for package in missing(&formulas) {
+            let label = format!("brew install {package}");
+            if brew {
+                self.runner.command(label, "brew", ["install", &package]);
+            } else {
+                self.runner.skip(label, "Homebrew not installed");
             }
         }
-        for entry in self.config.init_brew_casks.clone() {
-            if let Some((cmd, package)) = entry.split_once('|')
-                && !have(cmd)
-            {
-                self.runner.command(
-                    format!("brew install --cask {package}"),
-                    "brew",
-                    ["install", "--cask", package],
-                );
+        for package in missing(&casks) {
+            let label = format!("brew install --cask {package}");
+            if brew {
+                self.runner
+                    .command(label, "brew", ["install", "--cask", &package]);
+            } else {
+                self.runner.skip(label, "Homebrew not installed");
             }
         }
         // mise is only needed by the opt-in `mise-projects` step.
         if skipped("mise-projects") {
             self.skip_init_action("install mise", "mise-projects");
         } else if !configured_step_disabled(&self.config, "mise-projects") {
-            self.ensure("mise", "mise", "brew", &["install", "mise"]);
+            if !have("mise") && !have("brew") {
+                self.runner.skip("install mise", "Homebrew not installed");
+            } else {
+                self.ensure("mise", "mise", "brew", &["install", "mise"]);
+            }
         }
         if skipped("brew-install") {
             self.skip_init_action("install configured Homebrew packages", "brew-install");
@@ -262,6 +281,8 @@ mod tests {
             "/h/.cargo/bin",
             "/opt/homebrew/bin",
             "/usr/local/bin",
+            "/home/linuxbrew/.linuxbrew/bin",
+            "/h/.linuxbrew/bin",
             "/f/bin",
             "/usr/bin",
         ]
@@ -288,5 +309,6 @@ mod tests {
         );
         assert_eq!(paths[2..4], [PathBuf::from("/a"), PathBuf::from("/b")]);
         assert!(!paths.iter().any(|p| p.starts_with("/opt/homebrew")));
+        assert!(!paths.iter().any(|p| p.ends_with(".linuxbrew/bin")));
     }
 }

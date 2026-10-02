@@ -145,3 +145,53 @@ fn init_runs_each_pinned_installer_with_isolated_tools() {
     }
     assert!(!home.join(".zprofile").exists());
 }
+
+/// Without `brew` on `PATH`, `init`'s brew formula/cask installs and the
+/// brew-backed `install mise` are skipped instead of run (issue #281).
+#[cfg(unix)]
+#[test]
+fn init_skips_brew_actions_when_brew_is_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        "init_brew_formulas = [\"manul-no-such-cmd|some-formula\"]\n\
+         init_brew_casks = [\"manul-no-such-app|some-cask\"]\n\
+         steps = [{ id = \"mise-projects\", enabled = true }]\n",
+    )
+    .unwrap();
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_INIT_SYSTEM_PATH", "")
+        .env("HOME", &home)
+        .env("PATH", &bin)
+        .current_dir(dir.path())
+        .args([
+            "--dry-run",
+            "init",
+            "--skip",
+            "flutter,xcode",
+            "--only",
+            "xcode",
+        ])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    for label in [
+        "brew install some-formula",
+        "brew install --cask some-cask",
+        "install mise",
+    ] {
+        assert!(
+            stdout.contains(&format!("{label} — Homebrew not installed")),
+            "{stdout}"
+        );
+    }
+    assert!(!stdout.contains("[dry-run] brew install"), "{stdout}");
+}

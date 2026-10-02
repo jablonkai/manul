@@ -3,7 +3,7 @@ use crate::config::Config;
 use crate::projects;
 use crate::projects::{PROJECT_CONFIG_TEMPLATE, Registry};
 use crate::runner::{Runner, have};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::{env, fs};
 
 pub(crate) fn project_command(config: &Config, args: &[String]) -> Result<i32, String> {
@@ -73,15 +73,18 @@ pub(crate) fn project_command(config: &Config, args: &[String]) -> Result<i32, S
             let root = if supplied.exists() {
                 supplied.canonicalize().map_err(|e| e.to_string())?
             } else if supplied.is_absolute() {
-                supplied
+                normalize_lexically(&supplied)
             } else {
-                env::current_dir()
-                    .map_err(|e| e.to_string())?
-                    .join(supplied)
+                normalize_lexically(
+                    &env::current_dir()
+                        .map_err(|e| e.to_string())?
+                        .join(supplied),
+                )
             };
             if registry.remove(&root)? {
                 println!("removed: {}", root.display());
             } else {
+                eprintln!("not registered: {}", root.display());
                 return Ok(1);
             }
         }
@@ -115,6 +118,22 @@ pub(crate) fn project_command(config: &Config, args: &[String]) -> Result<i32, S
         _ => return Err(usage()),
     }
     Ok(0)
+}
+
+/// Resolves `.` and `..` components without touching the filesystem, so a
+/// deleted project can still be matched against its canonical registry entry.
+fn normalize_lexically(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 const PROJECT_HOOKS_USAGE: &str = "usage: manul project hooks [-n|--dry-run] [--all | PATH]";
@@ -223,6 +242,15 @@ fn install_project_hooks(runner: &mut Runner, targets: &[PathBuf]) {
 mod tests {
     use super::*;
     use crate::runner::ResultKind;
+
+    #[test]
+    fn normalizes_paths_lexically() {
+        assert_eq!(
+            normalize_lexically(Path::new("/a/other/./../old/")),
+            PathBuf::from("/a/old")
+        );
+        assert_eq!(normalize_lexically(Path::new("/../x")), PathBuf::from("/x"));
+    }
 
     #[test]
     fn parses_project_hooks_arguments() {

@@ -1,6 +1,7 @@
 use crate::app::paths::write_atomic;
 use crate::app::steps::brew::{
-    brew_item_installed, mas_app_installed, vscode_extension_installed, whalebrew_installed_command,
+    PackageAction, brew_item_installed, mas_app_installed, package_argv,
+    vscode_extension_installed, whalebrew_installed_command,
 };
 use crate::config::{
     Config, USER_CONFIG_TEMPLATE, is_root_key, normalize_legacy_brew_toml, valid_brew_package,
@@ -107,96 +108,24 @@ fn managed_item_installed(kind: &str, package: &str) -> bool {
 }
 
 fn managed_item_command(action: &str, kind: &str, package: &str) -> Result<bool, String> {
-    let mut command = match (action, kind) {
-        ("install", "auto") => {
-            let mut command = Command::new("brew");
-            command.args(["install", package]);
-            command
-        }
-        ("install", "brew") => {
-            let mut command = Command::new("brew");
-            command.args(["install", "--formula", package]);
-            command
-        }
-        ("install", "cask") => {
-            let mut command = Command::new("brew");
-            command.args(["install", "--cask", package]);
-            command
-        }
-        ("install", "mas") => {
-            let mut command = Command::new("mas");
-            command.args(["install", package]);
-            command
-        }
-        ("install", "vscode") => {
-            let mut command = Command::new("code");
-            command.args(["--install-extension", package]);
-            command
-        }
-        ("install", "whalebrew") => {
-            let mut command = Command::new("whalebrew");
-            command.args(["install", package]);
-            command
-        }
-        ("update", "auto" | "brew") => {
-            let mut command = Command::new("brew");
-            command.args(["upgrade", "--formula", package]);
-            command
-        }
-        ("update", "cask") => {
-            let mut command = Command::new("brew");
-            command.args(["upgrade", "--cask", "--yes", "--no-quit", package]);
-            command
-        }
-        ("update", "mas") => {
-            let mut command = Command::new("mas");
-            command.args(["update", package]);
-            command
-        }
-        ("update", "vscode") => {
-            let mut command = Command::new("code");
-            command.args(["--install-extension", package, "--force"]);
-            command
-        }
-        ("update", "whalebrew") => {
-            let mut command = Command::new("docker");
-            command.args(["pull", package]);
-            command
-        }
-        ("uninstall", "auto") => {
-            let mut command = Command::new("brew");
-            command.args(["uninstall", package]);
-            command
-        }
-        ("uninstall", "brew") => {
-            let mut command = Command::new("brew");
-            command.args(["uninstall", "--formula", package]);
-            command
-        }
-        ("uninstall", "cask") => {
-            let mut command = Command::new("brew");
-            command.args(["uninstall", "--cask", package]);
-            command
-        }
-        ("uninstall", "mas") => {
-            let mut command = Command::new("mas");
-            command.args(["uninstall", package]);
-            command
-        }
-        ("uninstall", "vscode") => {
-            let mut command = Command::new("code");
-            command.args(["--uninstall-extension", package]);
-            command
-        }
-        ("uninstall", "whalebrew") => {
-            let installed_command = whalebrew_installed_command(package)
-                .ok_or_else(|| format!("error: Whalebrew image is not installed: {package}"))?;
-            let mut command = Command::new("whalebrew");
-            command.args(["uninstall", &installed_command]);
-            command
-        }
+    let action = match action {
+        "install" => PackageAction::Install,
+        "update" => PackageAction::Update,
+        "uninstall" => PackageAction::Uninstall,
         _ => return Err("error: unsupported package operation".into()),
     };
+    let whalebrew_command;
+    let package = if action == PackageAction::Uninstall && kind == "whalebrew" {
+        whalebrew_command = whalebrew_installed_command(package)
+            .ok_or_else(|| format!("error: Whalebrew image is not installed: {package}"))?;
+        whalebrew_command.as_str()
+    } else {
+        package
+    };
+    let (program, args) = package_argv(action, kind, package)
+        .ok_or_else(|| "error: unsupported package operation".to_owned())?;
+    let mut command = Command::new(program);
+    command.args(args);
     command
         .status()
         .map(|status| status.success())

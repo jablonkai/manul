@@ -446,6 +446,55 @@ fn dedicated_steps_update_configured_mas_vscode_and_whalebrew_packages() {
     assert!(commands.contains("docker pull whalebrew/wget"));
 }
 
+#[cfg(unix)]
+#[test]
+fn brew_update_subcommand_uses_the_step_upgrade_flags() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let log = dir.path().join("commands.log");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(
+        &bin.join("brew"),
+        "#!/bin/sh\nif [ \"$1\" = list ]; then exit 0; fi\nprintf 'brew %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+    fs::write(
+        config.join("config.toml"),
+        "[brew]\ntaps=[]\nbrews=[]\ncasks=[]\nmas=[]\nvscode=[]\nwhalebrew=[]\n",
+    )
+    .unwrap();
+
+    for args in [
+        ["brew", "update", "formula", "wget"],
+        ["brew", "update", "cask", "app"],
+    ] {
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("MANUL_TEST_LOG", &log)
+            .env("PATH", &bin)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    let commands = fs::read_to_string(log).unwrap();
+    assert!(
+        commands.contains("brew upgrade --formula --yes wget"),
+        "{commands}"
+    );
+    assert!(
+        commands.contains("brew upgrade --cask --yes --no-quit app"),
+        "{commands}"
+    );
+}
+
 #[test]
 fn empty_companion_updates_are_omitted_from_the_final_summary() {
     let dir = tempfile::tempdir().unwrap();

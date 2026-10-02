@@ -210,6 +210,67 @@ pub(crate) fn whalebrew_installed_command(image: &str) -> Option<String> {
     whalebrew_command_for(&whalebrew_installed_images()?, image)
 }
 
+/// A per-package operation shared by the brew steps and `manul brew`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PackageAction {
+    Install,
+    Update,
+    Uninstall,
+}
+
+/// `brew upgrade` arguments (without a package list) shared by the bulk
+/// upgrade steps and per-package `manul brew update`.
+pub(crate) fn brew_upgrade_args(casks: bool) -> &'static [&'static str] {
+    if casks {
+        &["upgrade", "--cask", "--yes", "--no-quit"]
+    } else {
+        &["upgrade", "--formula", "--yes"]
+    }
+}
+
+/// The single program/argv table for managed package kinds. `kind` is one of
+/// `tap`, `brew` (formula), `cask`, `package`/`auto` (untyped Homebrew entry),
+/// `mas`, `vscode` or `whalebrew`. For a Whalebrew uninstall, `package` must
+/// be the installed command name, not the image. Returns `None` for an
+/// unsupported combination.
+pub(crate) fn package_argv<'a>(
+    action: PackageAction,
+    kind: &str,
+    package: &'a str,
+) -> Option<(&'static str, Vec<&'a str>)> {
+    use PackageAction::{Install, Uninstall, Update};
+    let (program, args): (&'static str, Vec<&'a str>) = match (action, kind) {
+        (Install, "tap") => ("brew", vec!["tap", package]),
+        (Install, "brew") => ("brew", vec!["install", "--formula", package]),
+        (Install, "cask") => ("brew", vec!["install", "--cask", package]),
+        (Install, "package" | "auto") => ("brew", vec!["install", package]),
+        (Install, "mas") => ("mas", vec!["install", package]),
+        (Install, "vscode") => ("code", vec!["--install-extension", package]),
+        (Install, "whalebrew") => ("whalebrew", vec!["install", package]),
+        (Update, "brew" | "package" | "auto") => {
+            let mut args = brew_upgrade_args(false).to_vec();
+            args.push(package);
+            ("brew", args)
+        }
+        (Update, "cask") => {
+            let mut args = brew_upgrade_args(true).to_vec();
+            args.push(package);
+            ("brew", args)
+        }
+        (Update, "mas") => ("mas", vec!["update", package]),
+        (Update, "vscode") => ("code", vec!["--install-extension", package, "--force"]),
+        (Update, "whalebrew") => ("docker", vec!["pull", package]),
+        (Uninstall, "brew") => ("brew", vec!["uninstall", "--formula", package]),
+        (Uninstall, "cask") => ("brew", vec!["uninstall", "--cask", package]),
+        (Uninstall, "package" | "auto") => ("brew", vec!["uninstall", package]),
+        (Uninstall, "mas") => ("mas", vec!["uninstall", package]),
+        (Uninstall, "vscode") => ("code", vec!["--uninstall-extension", package]),
+        (Uninstall, "whalebrew") => ("whalebrew", vec!["uninstall", package]),
+        _ => return None,
+    };
+    Some((program, args))
+}
+
 fn brew_summary_item(kind: &str, package: &str) -> String {
     let kind = match kind {
         "tap" => "tap",
@@ -302,14 +363,10 @@ impl App {
                     );
                     continue;
                 }
-                let args: Vec<&str> = match kind {
-                    "tap" => vec!["tap", &package],
-                    "brew" => vec!["install", "--formula", &package],
-                    "cask" => vec!["install", "--cask", &package],
-                    _ => vec!["install", &package],
-                };
+                let (program, args) = package_argv(PackageAction::Install, kind, &package)
+                    .expect("brew install kinds are in the package table");
                 self.runner
-                    .command(format!("brew {kind} {package}"), "brew", args);
+                    .command(format!("brew {kind} {package}"), program, args);
                 self.runner.group_last_brew_result(
                     BrewSummaryKind::Installed,
                     [brew_summary_item(kind, &package)],
@@ -330,13 +387,7 @@ impl App {
         }
         let inventory = ExtraInventory::load("mas");
         for app in self.config.brew_mas.clone() {
-            self.install_extra_item(
-                "mas",
-                &app,
-                inventory.installed(&app),
-                "mas",
-                ["install", app.as_str()],
-            );
+            self.install_extra_item("mas", &app, inventory.installed(&app));
         }
     }
     fn install_vscode_extensions(&mut self) {
@@ -350,13 +401,7 @@ impl App {
         }
         let inventory = ExtraInventory::load("vscode");
         for extension in self.config.brew_vscode.clone() {
-            self.install_extra_item(
-                "vscode",
-                &extension,
-                inventory.installed(&extension),
-                "code",
-                ["--install-extension", extension.as_str()],
-            );
+            self.install_extra_item("vscode", &extension, inventory.installed(&extension));
         }
     }
     fn install_whalebrew_images(&mut self) {
@@ -370,23 +415,10 @@ impl App {
         }
         let inventory = ExtraInventory::load("whalebrew");
         for image in self.config.brew_whalebrew.clone() {
-            self.install_extra_item(
-                "whalebrew",
-                &image,
-                inventory.installed(&image),
-                "whalebrew",
-                ["install", image.as_str()],
-            );
+            self.install_extra_item("whalebrew", &image, inventory.installed(&image));
         }
     }
-    fn install_extra_item<const N: usize>(
-        &mut self,
-        kind: &str,
-        package: &str,
-        installed: bool,
-        program: &str,
-        args: [&str; N],
-    ) {
+    fn install_extra_item(&mut self, kind: &str, package: &str, installed: bool) {
         if installed {
             self.runner
                 .skip(format!("{kind} {package}"), "already installed");
@@ -395,6 +427,8 @@ impl App {
                 [brew_summary_item(kind, package)],
             );
         } else {
+            let (program, args) = package_argv(PackageAction::Install, kind, package)
+                .expect("extra install kinds are in the package table");
             self.runner
                 .command(format!("{kind} {package}"), program, args);
             self.runner.group_last_brew_result(
@@ -411,11 +445,8 @@ impl App {
             );
             return;
         }
-        let args = if casks {
-            vec!["upgrade", "--cask", "--yes", "--no-quit", "--verbose"]
-        } else {
-            vec!["upgrade", "--formula", "--yes", "--verbose"]
-        };
+        let mut args = brew_upgrade_args(casks).to_vec();
+        args.push("--verbose");
         let outdated = if self.runner.dry_run {
             vec![if casks {
                 "configured casks".to_owned()
@@ -477,30 +508,10 @@ impl App {
                 );
                 continue;
             }
-            match kind {
-                "mas" => {
-                    self.runner.command(
-                        format!("mas update {package}"),
-                        "mas",
-                        ["update", package.as_str()],
-                    );
-                }
-                "vscode" => {
-                    self.runner.command(
-                        format!("vscode update {package}"),
-                        "code",
-                        ["--install-extension", package.as_str(), "--force"],
-                    );
-                }
-                "whalebrew" => {
-                    self.runner.command(
-                        format!("whalebrew update {package}"),
-                        "docker",
-                        ["pull", package.as_str()],
-                    );
-                }
-                _ => unreachable!(),
-            }
+            let (program, args) = package_argv(PackageAction::Update, kind, &package)
+                .expect("extra update kinds are in the package table");
+            self.runner
+                .command(format!("{kind} update {package}"), program, args);
             self.runner.group_last_brew_result(
                 BrewSummaryKind::Upgraded,
                 [brew_summary_item(kind, &package)],
@@ -519,6 +530,41 @@ mod tests {
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn package_argv_covers_every_kind_and_action() {
+        use PackageAction::{Install, Uninstall, Update};
+        let argv = |action, kind| package_argv(action, kind, "pkg").unwrap();
+        assert_eq!(argv(Install, "tap"), ("brew", vec!["tap", "pkg"]));
+        assert_eq!(argv(Install, "auto"), argv(Install, "package"));
+        assert_eq!(
+            argv(Update, "brew"),
+            ("brew", vec!["upgrade", "--formula", "--yes", "pkg"])
+        );
+        assert_eq!(
+            argv(Update, "cask"),
+            (
+                "brew",
+                vec!["upgrade", "--cask", "--yes", "--no-quit", "pkg"]
+            )
+        );
+        assert_eq!(
+            argv(Update, "vscode"),
+            ("code", vec!["--install-extension", "pkg", "--force"])
+        );
+        assert_eq!(
+            argv(Uninstall, "whalebrew"),
+            ("whalebrew", vec!["uninstall", "pkg"])
+        );
+        assert!(package_argv(Update, "tap", "pkg").is_none());
+        assert!(package_argv(Uninstall, "tap", "pkg").is_none());
+        for action in [Install, Update, Uninstall] {
+            for kind in ["brew", "cask", "auto", "mas", "vscode", "whalebrew"] {
+                let (_, args) = argv(action, kind);
+                assert!(args.contains(&"pkg"), "{action:?} {kind}");
+            }
+        }
+    }
 
     #[cfg(unix)]
     const FAKE_BREW_SCRIPT: &str = r#"#!/bin/sh

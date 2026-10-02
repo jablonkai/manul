@@ -280,6 +280,62 @@ fn project_subcommands_reject_extra_arguments() {
 
 #[cfg(unix)]
 #[test]
+fn project_remove_normalizes_relative_paths_to_deleted_projects() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let config = base.join("config");
+    let other = base.join("other");
+    let old = base.join("old");
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    fs::write(config.join("projects"), format!("{}\n", old.display())).unwrap();
+
+    let output = manul()
+        .current_dir(&other)
+        .env("MANUL_CONFIG_DIR", &config)
+        .args(["project", "remove", "./../old"])
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains(&format!("removed: {}", old.display())),
+        "{output:?}"
+    );
+    assert_eq!(fs::read_to_string(config.join("projects")).unwrap(), "");
+}
+
+#[cfg(unix)]
+#[test]
+fn project_remove_reports_an_unregistered_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let config = base.join("config");
+    let kept = base.join("kept");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("projects"), format!("{}\n", kept.display())).unwrap();
+
+    let output = manul()
+        .current_dir(&base)
+        .env("MANUL_CONFIG_DIR", &config)
+        .args(["project", "remove", "nope"])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains(&format!("not registered: {}", base.join("nope").display())),
+        "{output:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(config.join("projects")).unwrap(),
+        format!("{}\n", kept.display())
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn project_list_and_prune_work_from_a_deleted_working_directory() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config");

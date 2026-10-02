@@ -1016,3 +1016,44 @@ fn project_refresh_installs_a_registered_projects_skills() {
         "gh calls: {calls}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn project_android_entries_do_not_conflict_with_same_named_gh_skills() {
+    // GitHub issue #278: android entries are ignored in project scope, so
+    // they must not push out a same-named gh: skill.
+    let (_dir, bin, config, home, project, log) = refresh_fixture();
+    fs::write(
+        config.join("config.toml"),
+        "[skill_groups_extra]\ndroid = [\"android:x\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        project.join(".manul.conf"),
+        "SKILL_GROUPS=(droid)\nEXTRA_SKILLS=(\"gh:owner/repo|skills/x\")\nTARGETS=(claude-code)\n",
+    )
+    .unwrap();
+    fs::write(config.join("projects"), format!("{}\n", project.display())).unwrap();
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("HOME", &home)
+        .env("PATH", &bin)
+        .args(["--only", "projects"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", summary(&output));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("conflicting skill entries"), "{stdout}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("ignoring android skill entries"),
+        "{stderr}"
+    );
+    let calls = fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        calls.contains("skill install owner/repo skills/x"),
+        "gh calls: {calls}"
+    );
+    assert!(!calls.contains("android/skills"), "gh calls: {calls}");
+}

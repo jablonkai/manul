@@ -101,7 +101,11 @@ impl App {
                 &self.config.skill_targets,
             ),
         };
-        let resolved = skills::resolve(&self.config.groups, selected, extras);
+        let resolved = if project.is_some() {
+            skills::resolve_project(&self.config.groups, selected, extras)
+        } else {
+            skills::resolve(&self.config.groups, selected, extras)
+        };
         // An unknown group fails only itself: record it for the summary and
         // keep syncing every skill the known groups and extras resolved to.
         let step = match (project, android_only) {

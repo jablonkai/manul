@@ -130,8 +130,11 @@ impl App {
             self.runner
                 .fail(format!("{step}: skill entries"), conflict.clone());
         }
+        // Malformed entries (only reachable from an untrusted `.manul.conf`;
+        // config.toml rejects them at load) are skipped but fail the step.
         for warning in &resolved.warnings {
-            eprintln!("warning: {warning}");
+            self.runner
+                .fail(format!("{step}: skill entries"), warning.clone());
         }
         let base = match project {
             Some((root, _)) => root.to_path_buf(),
@@ -146,7 +149,8 @@ impl App {
         let cwd = project.map(|(root, _)| root);
         let (mut targets, warnings) = skills::skill_targets(targets, &base, project.is_some());
         for warning in &warnings {
-            eprintln!("warning: {warning}");
+            self.runner
+                .fail(format!("{step}: skill targets"), warning.clone());
         }
         // A project may commit its skills directory as a symlink leaving the
         // project (e.g. to the user's global skills); never install through it.

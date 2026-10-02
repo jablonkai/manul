@@ -12,7 +12,12 @@ fn reports_cargo_package_version() {
 
 #[test]
 fn lists_split_brew_steps() {
-    let output = manul().arg("--list").output().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", config.path())
+        .arg("--list")
+        .output()
+        .unwrap();
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     for id in [
@@ -209,7 +214,9 @@ fn rejects_a_config_toml_that_is_not_a_regular_file() {
 
 #[test]
 fn rejects_unknown_steps() {
+    let config = tempfile::tempdir().unwrap();
     let output = manul()
+        .env("MANUL_CONFIG_DIR", config.path())
         .arg("--only")
         .arg("does-not-exist")
         .output()

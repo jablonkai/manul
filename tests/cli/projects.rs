@@ -111,6 +111,90 @@ fn unknown_global_skill_group_fails_alone_and_known_groups_still_install() {
     );
 }
 
+#[test]
+fn invalid_global_skill_target_or_entry_is_a_config_error() {
+    // GitHub issue #263: these used to warn on stderr and exit 0.
+    for (toml, needle) in [
+        (
+            "skill_targets = [\"claude\"]\n",
+            "unsupported 'skill_targets' entry 'claude'",
+        ),
+        (
+            "extra_skills = [\"gh:o/r\"]\n",
+            "invalid 'extra_skills' entry",
+        ),
+        (
+            "[skill_groups]\nweb = [\"plain\"]\n",
+            "invalid skill entry 'plain' in group 'web'",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("config.toml"), toml).unwrap();
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", dir.path())
+            .args(["--only", "skills"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{toml}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(needle), "{toml}: {stderr}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn invalid_project_skill_target_or_entry_fails_the_projects_step() {
+    // GitHub issue #263: an unsupported TARGETS value or malformed skill
+    // entry in .manul.conf is recorded as a failure, not just a warning.
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let project = dir.path().join("project");
+    let log = dir.path().join("gh.log");
+    for d in [&bin, &config, &project] {
+        fs::create_dir_all(d).unwrap();
+    }
+    make_executable(
+        &bin.join("gh"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+    fs::write(
+        project.join(".manul.conf"),
+        "TARGETS=(claude claude-code)\nEXTRA_SKILLS=(bogus:entry 'gh:o/r|skills/ok')\n",
+    )
+    .unwrap();
+    fs::write(
+        config.join("projects"),
+        format!("{}\n", project.canonicalize().unwrap().display()),
+    )
+    .unwrap();
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("PATH", &bin)
+        .args(["--only", "projects"])
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{}", summary(&output));
+    assert!(
+        stdout.contains("skill targets — unsupported skill target: claude"),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("skill entries — skipping skill entry with unknown prefix: bogus:entry"),
+        "stdout: {stdout}"
+    );
+    // The valid entry still installs into the valid target.
+    let calls = fs::read_to_string(&log).unwrap();
+    assert!(
+        calls.contains("skill install o/r skills/ok --agent claude-code --scope project"),
+        "gh calls: {calls}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn project_skill_dir_symlinked_outside_the_project_is_refused() {

@@ -152,6 +152,40 @@ fn resolve_entries(
     out
 }
 
+/// Whether `entry` is a well-formed `gh:owner/repo|path[@pin]` or
+/// `android:name` skill entry, exactly as [`resolve`] accepts it.
+pub fn valid_skill_entry(entry: &str) -> bool {
+    if let Some(spec) = entry.strip_prefix("gh:") {
+        let Some((repo, rest)) = spec.split_once('|') else {
+            return false;
+        };
+        let (path, version) = match rest.rsplit_once('@') {
+            Some((path, version)) => (path, Some(version)),
+            None => (rest, None),
+        };
+        valid_repo(repo) && valid_skill_path(path) && version.is_none_or(valid_version)
+    } else if let Some(name) = entry.strip_prefix("android:") {
+        valid_android_name(name)
+    } else {
+        false
+    }
+}
+
+/// Skill target names [`skill_targets`] knows how to place.
+pub const SKILL_TARGETS: [&str; 7] = [
+    "claude-code",
+    "antigravity",
+    "antigravity-cli",
+    "antigravity2.0",
+    "opencode",
+    "common",
+    "agents",
+];
+
+pub fn valid_skill_target(target: &str) -> bool {
+    SKILL_TARGETS.contains(&target)
+}
+
 fn valid_version(s: &str) -> bool {
     !s.is_empty()
         && !s.starts_with('-')
@@ -229,8 +263,20 @@ pub fn skill_targets(
             // workspace `.agents/skills` and the global `~/.gemini/config/skills`;
             // gh's antigravity scope still targets the IDE-only legacy
             // `~/.gemini/antigravity/skills`, which the CLI ignores.
-            "antigravity" if project => Some(("antigravity", ".agents/skills", true)),
-            "antigravity" => Some(("antigravity", ".gemini/config/skills", true)),
+            // `antigravity-cli` and `antigravity2.0` (gh's names for the agy
+            // CLI and the 2.0 app) are aliases of `antigravity`: they share
+            // its directory, so a skill is installed there only once.
+            "antigravity" | "antigravity-cli" | "antigravity2.0" if project => {
+                Some(("antigravity", ".agents/skills", true))
+            }
+            "antigravity" | "antigravity-cli" | "antigravity2.0" => {
+                Some(("antigravity", ".gemini/config/skills", true))
+            }
+            // OpenCode reads `~/.config/opencode/skills` globally and the
+            // shared workspace `.agents/skills` in a project, the same places
+            // `gh skill install --agent opencode` uses.
+            "opencode" if project => Some(("opencode", ".agents/skills", true)),
+            "opencode" => Some(("opencode", ".config/opencode/skills", true)),
             _ => None,
         };
         match mapped {
@@ -245,7 +291,10 @@ pub fn skill_targets(
                     custom_dir,
                 })
             }
-            None => warnings.push(format!("unsupported skill target: {target}")),
+            None => warnings.push(format!(
+                "unsupported skill target: {}",
+                escape_control(target)
+            )),
         }
     }
     (out, warnings)
@@ -501,6 +550,31 @@ mod tests {
         assert!(r.conflicts.is_empty());
     }
     #[test]
+    fn validates_entries_and_targets_like_resolve() {
+        for good in ["gh:o/r|skills/a", "gh:o/r|skills/a@v1.2.0", "android:b"] {
+            assert!(valid_skill_entry(good), "{good}");
+        }
+        for bad in [
+            "gh:o/r",
+            "gh:-x/r|skills/a",
+            "gh:o/r|skills/a@-x",
+            "android:-rf",
+            "other:value",
+            "plain",
+        ] {
+            assert!(!valid_skill_entry(bad), "{bad}");
+            let r = resolve(&BTreeMap::new(), &[], &[bad.into()]);
+            assert_eq!(r.warnings.len(), 1, "{bad}");
+        }
+        for target in SKILL_TARGETS {
+            assert!(valid_skill_target(target));
+            let (mapped, warnings) = skill_targets(&[target.into()], Path::new("/h"), false);
+            assert_eq!(mapped.len(), 1);
+            assert!(warnings.is_empty());
+        }
+        assert!(!valid_skill_target("claude"));
+    }
+    #[test]
     fn extracts_skill_name_from_path() {
         assert_eq!(skill_name("skills/a"), "a");
         assert_eq!(skill_name("nested/deep/b"), "b");
@@ -543,6 +617,43 @@ mod tests {
             ]
         );
         assert_eq!(warnings, vec!["unsupported skill target: codex"]);
+    }
+    #[test]
+    fn maps_antigravity_aliases_and_opencode() {
+        let targets = [
+            "claude-code".into(),
+            "antigravity-cli".into(),
+            "antigravity2.0".into(),
+            "antigravity".into(),
+            "opencode".into(),
+            "common".into(),
+        ];
+        let (global, warnings) = skill_targets(&targets, Path::new("/home"), false);
+        assert!(warnings.is_empty());
+        assert_eq!(
+            global
+                .iter()
+                .map(|t| (t.name.as_str(), t.agent.as_str(), t.dir.to_str().unwrap()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("claude-code", "claude-code", "/home/.claude/skills"),
+                (
+                    "antigravity-cli",
+                    "antigravity",
+                    "/home/.gemini/config/skills"
+                ),
+                ("opencode", "opencode", "/home/.config/opencode/skills"),
+                ("common", "universal", "/home/.agents/skills"),
+            ]
+        );
+        assert!(global.iter().skip(1).all(|t| t.custom_dir));
+        // In a project all but claude-code share the workspace `.agents/skills`.
+        let (project, _) = skill_targets(&targets, Path::new("/p"), true);
+        assert_eq!(
+            project.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+            vec!["claude-code", "antigravity-cli"]
+        );
+        assert_eq!(project[1].dir, PathBuf::from("/p/.agents/skills"));
     }
     #[test]
     fn project_antigravity_shares_the_workspace_agents_dir() {

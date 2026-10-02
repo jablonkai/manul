@@ -415,11 +415,17 @@ extra skill still install. Skills install into a directory named after the
 last path segment, so entries are deduplicated by that name: repeating the
 same entry installs it once, while the same name with a different repository,
 path or pin is recorded as a failure naming both entries, and only the first
-is installed. The pin marker is always written as a fresh file, never through
-a symlink, and a failure to write it is recorded as a failure; a symlinked or
-oversized marker counts as no recorded pin. A project skill directory (or
-skill) that resolves outside the project root, for example through a symlink,
-is refused and recorded as a failure for that target. An unreadable
+is installed. In `config.toml`, an unsupported `skill_targets` value
+(supported: `claude-code`, `antigravity`, `antigravity-cli`,
+`antigravity2.0`, `opencode`, `common`, `agents`), a malformed
+`extra_skills` or skill-group entry, or an invalid `enabled_groups` name is a
+configuration error; in a project's `.manul.conf`, an unsupported `TARGETS`
+value or malformed skill entry is skipped and recorded as a failure while the
+valid ones still install. The pin marker is always written as a fresh file,
+never through a symlink, and a failure to write it is recorded as a failure; a
+symlinked or oversized marker counts as no recorded pin. A project skill
+directory (or skill) that resolves outside the project root, for example
+through a symlink, is refused and recorded as a failure for that target. An unreadable
 project registry fails the `projects` step, and an unresolvable `$HOME` fails
 the `skills`, `android-skills`, `agents` and `claude-md` steps.
 
@@ -427,7 +433,12 @@ The `antigravity` target installs global skills into `~/.gemini/config/skills`
 and project skills into the workspace `.agents/skills`. Both are read by the
 Antigravity 2.0 app, the IDE and the `agy` CLI. Older manul versions used the
 IDE-only `~/.gemini/antigravity/skills`; the IDE and the 2.0 app still read it,
-so remove skills left there to avoid duplicates.
+so remove skills left there to avoid duplicates. `antigravity-cli` and
+`antigravity2.0` (gh's agent names for the `agy` CLI and the 2.0 app) are
+aliases of `antigravity` and share its directory, so a skill is installed
+there once. The `opencode` target installs global skills into
+`~/.config/opencode/skills` and project skills into the workspace
+`.agents/skills`.
 
 ```bash
 SKILL_GROUPS=(flutter firebase)

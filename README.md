@@ -724,7 +724,10 @@ After a successful update the same invocation continues under the new binary:
 manul starts it as a child process with the original arguments unchanged and
 exits with the child's exit code. The child resumes after the `self` step — it
 skips `init` and every step ordered up to and including `self`, which the
-previous version already ran — so it never updates or restarts again. The new
+previous version already ran — so it never updates or restarts again. It also
+skips project auto-registration (the parent already asked) and does not repeat
+the Homebrew install, Xcode or chezmoi work the parent completed; the parent
+prints a summary of its own work before restarting. The new
 binary signals a successful startup (configuration loaded and arguments
 validated) through a private marker file that is removed on every path. If it
 exits before that marker exists, manul restores `<manul_install_path>.bak`

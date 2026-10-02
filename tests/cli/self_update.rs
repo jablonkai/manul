@@ -200,6 +200,9 @@ fn self_update_builds_newer_stable_release_tag() {
     // The run continues under the new binary with the private guard.
     let stdout = String::from_utf8_lossy(&step.output.stdout);
     assert!(stdout.contains("restarting the updated binary"), "{stdout}");
+    // The parent's own work is summarized before the restart (#262).
+    let summary = stdout.find("Summary").unwrap_or_else(|| panic!("{stdout}"));
+    assert!(summary < stdout.find("restarting").unwrap(), "{stdout}");
     assert!(step.log.contains("child guard=1\n"), "{}", step.log);
     assert_eq!(child_args(&step.log), ["--only", "self"]);
     assert_marker_cleaned(&step.log);
@@ -372,6 +375,68 @@ fn self_update_handoff_env_is_not_inherited_by_spawned_commands() {
     assert!(marker.exists());
     assert!(log.contains("cargo guard=<> marker=<>"), "{log}");
     assert!(!log.contains("guard=<1>"), "{log}");
+}
+
+/// GitHub issue #262: a resumed process neither repeats the parent's
+/// registration prompt nor the work the guard reports as done.
+#[cfg(unix)]
+#[test]
+fn self_update_resume_carries_run_state_and_skips_auto_register() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(dir.path()).unwrap();
+    let bin = root.join("bin");
+    let config = root.join("config");
+    let project = root.join("project");
+    let log = root.join("commands.log");
+    for d in [&bin, &config, &project] {
+        fs::create_dir_all(d).unwrap();
+    }
+    make_executable(
+        &bin.join("chezmoi"),
+        "#!/bin/sh\nprintf 'chezmoi %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+    fs::write(config.join("config.toml"), "auto_register = \"always\"\n").unwrap();
+    fs::write(project.join(".manul.conf"), "SKILL_GROUPS=(base)\n").unwrap();
+    for guard in ["1,chezmoi", "1,brew,xcode,chezmoi"] {
+        let output = manul()
+            .current_dir(&project)
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("MANUL_TEST_LOG", &log)
+            .env("HOME", &root)
+            .env("PATH", &bin)
+            .env("MANUL_SELF_UPDATE_GUARD", guard)
+            .env_remove("MANUL_SELF_UPDATE_MARKER")
+            .args(["--only", "chezmoi"])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{stdout}");
+        assert!(
+            stdout.contains("initialized and applied by init"),
+            "{stdout}"
+        );
+        assert!(!stdout.contains("regist"), "{stdout}");
+        assert!(!config.join("projects").exists());
+        assert!(fs::read_to_string(&log).unwrap_or_default().is_empty());
+    }
+    // Without the guard the same invocation registers the project.
+    let output = manul()
+        .current_dir(&project)
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("HOME", &root)
+        .env("PATH", &bin)
+        .env_remove("MANUL_SELF_UPDATE_GUARD")
+        .env_remove("MANUL_SELF_UPDATE_MARKER")
+        .args(["--only", "chezmoi"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("registered project"), "{stdout}");
+    assert!(
+        !stdout.contains("initialized and applied by init"),
+        "{stdout}"
+    );
 }
 
 #[cfg(unix)]

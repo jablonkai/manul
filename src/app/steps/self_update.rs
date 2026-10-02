@@ -14,10 +14,55 @@ pub(crate) const SELF_UPDATE_GUARD_ENV: &str = "MANUL_SELF_UPDATE_GUARD";
 
 pub(crate) const SELF_UPDATE_MARKER_ENV: &str = "MANUL_SELF_UPDATE_MARKER";
 
+/// Work the parent already did before handing off, carried in the guard
+/// value so the resumed process does not repeat it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DoneFlags {
+    pub(crate) brew_checked: bool,
+    pub(crate) xcode_done: bool,
+    pub(crate) chezmoi_done: bool,
+}
+
+impl DoneFlags {
+    /// The guard value: `1` (all an older manul checks for) followed by the
+    /// names of the completed work, comma-separated.
+    fn to_guard(self) -> String {
+        let mut value = String::from("1");
+        for (done, name) in [
+            (self.brew_checked, "brew"),
+            (self.xcode_done, "xcode"),
+            (self.chezmoi_done, "chezmoi"),
+        ] {
+            if done {
+                value.push(',');
+                value.push_str(name);
+            }
+        }
+        value
+    }
+
+    /// Parses a guard value; unknown names (and an older parent's plain `1`)
+    /// are ignored.
+    fn from_guard(value: &OsStr) -> Self {
+        let mut flags = Self::default();
+        for name in value.to_string_lossy().split(',') {
+            match name {
+                "brew" => flags.brew_checked = true,
+                "xcode" => flags.xcode_done = true,
+                "chezmoi" => flags.chezmoi_done = true,
+                _ => {}
+            }
+        }
+        flags
+    }
+}
+
 /// The self-update handoff state this process was started with.
 pub(crate) struct Handoff {
     /// Resume after the `self` step instead of running it again.
     pub(crate) resuming: bool,
+    /// Work the parent already completed (all false unless resuming).
+    pub(crate) done: DoneFlags,
     /// Where to signal successful startup to the parent, if anywhere.
     pub(crate) marker: Option<std::ffi::OsString>,
 }
@@ -27,7 +72,12 @@ pub(crate) struct Handoff {
 /// are never inherited by anything it spawns (hooks, scripts, a nested
 /// `manul`). Must be called at startup, before any thread is spawned.
 pub(crate) fn take_handoff_env() -> Handoff {
-    let resuming = env::var_os(SELF_UPDATE_GUARD_ENV).is_some();
+    let guard = env::var_os(SELF_UPDATE_GUARD_ENV);
+    let resuming = guard.is_some();
+    let done = guard
+        .as_deref()
+        .map(DoneFlags::from_guard)
+        .unwrap_or_default();
     let marker = env::var_os(SELF_UPDATE_MARKER_ENV);
     // SAFETY: called first thing in `app::run`, while the process is still
     // single-threaded, so no other thread can read the environment.
@@ -35,7 +85,11 @@ pub(crate) fn take_handoff_env() -> Handoff {
         env::remove_var(SELF_UPDATE_GUARD_ENV);
         env::remove_var(SELF_UPDATE_MARKER_ENV);
     }
-    Handoff { resuming, marker }
+    Handoff {
+        resuming,
+        done,
+        marker,
+    }
 }
 
 /// Creates the startup marker. It must not exist yet (the parent passes a
@@ -353,8 +407,10 @@ fn status_retrying_busy(command: &mut Command) -> std::io::Result<std::process::
 /// `self` step and never updates again) and a private startup-marker path. If
 /// it exits without creating the marker, `<install>.bak` is restored and the
 /// previous version is run once with the same guard. Returns the exit code to
-/// propagate; the marker directory is removed on every path.
-pub(crate) fn hand_off_after_self_update(install: &Path, args: &[String]) -> i32 {
+/// propagate; the marker directory is removed on every path. `done` tells the
+/// resumed process which work this one already completed.
+pub(crate) fn hand_off_after_self_update(install: &Path, args: &[String], done: DoneFlags) -> i32 {
+    let guard = done.to_guard();
     let marker_dir = match tempfile::tempdir() {
         Ok(dir) => dir,
         Err(e) => {
@@ -372,7 +428,7 @@ pub(crate) fn hand_off_after_self_update(install: &Path, args: &[String]) -> i32
     let status = status_retrying_busy(
         Command::new(install)
             .args(args)
-            .env(SELF_UPDATE_GUARD_ENV, "1")
+            .env(SELF_UPDATE_GUARD_ENV, &guard)
             .env(SELF_UPDATE_MARKER_ENV, &marker),
     );
     let started = marker.exists();
@@ -398,7 +454,7 @@ pub(crate) fn hand_off_after_self_update(install: &Path, args: &[String]) -> i32
             match status_retrying_busy(
                 Command::new(install)
                     .args(args)
-                    .env(SELF_UPDATE_GUARD_ENV, "1")
+                    .env(SELF_UPDATE_GUARD_ENV, &guard)
                     .env_remove(SELF_UPDATE_MARKER_ENV),
             ) {
                 // The self-update itself failed, so even a clean run of the
@@ -539,6 +595,28 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    #[test]
+    fn done_flags_round_trip_through_the_guard_value() {
+        let none = DoneFlags::default();
+        assert_eq!(none.to_guard(), "1");
+        assert_eq!(DoneFlags::from_guard(OsStr::new("1")), none);
+        let all = DoneFlags {
+            brew_checked: true,
+            xcode_done: true,
+            chezmoi_done: true,
+        };
+        assert_eq!(all.to_guard(), "1,brew,xcode,chezmoi");
+        assert_eq!(DoneFlags::from_guard(OsStr::new(&all.to_guard())), all);
+        let chezmoi = DoneFlags {
+            chezmoi_done: true,
+            ..none
+        };
+        assert_eq!(
+            DoneFlags::from_guard(OsStr::new("1,chezmoi,future")),
+            chezmoi
+        );
+    }
 
     #[test]
     fn rust_versions_parse_with_optional_patch_and_suffix() {

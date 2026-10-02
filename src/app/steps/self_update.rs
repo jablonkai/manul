@@ -897,6 +897,73 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn handoff_fails_without_rerunning_when_the_rollback_itself_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let install = dir.path().join("manul");
+        let log = dir.path().join("runs.log");
+        // Never creates the startup marker, and there is no `.bak` to restore.
+        write_script(&install, &format!("echo run >> '{}'", log.display()));
+        let new = fs::read(&install).unwrap();
+
+        assert_eq!(
+            hand_off_after_self_update(&install, &[], DoneFlags::default()),
+            1
+        );
+        assert_eq!(fs::read_to_string(&log).unwrap(), "run\n");
+        assert_eq!(fs::read(&install).unwrap(), new);
+        assert_eq!(dir_entries(dir.path()), ["manul", "runs.log"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn handoff_rolls_back_when_the_new_binary_cannot_be_spawned() {
+        let dir = tempfile::tempdir().unwrap();
+        let install = dir.path().join("manul");
+        let log = dir.path().join("runs.log");
+        // The "updated" binary is not executable, so spawning it fails.
+        fs::write(&install, "not a program").unwrap();
+        write_script(
+            &backup_path(&install),
+            &format!(
+                "echo \"previous $MANUL_SELF_UPDATE_GUARD\" >> '{}'",
+                log.display()
+            ),
+        );
+
+        // The restored version ran once under the guard; a clean exit still
+        // fails because the self-update did.
+        assert_eq!(
+            hand_off_after_self_update(&install, &[], DoneFlags::default()),
+            1
+        );
+        assert_eq!(fs::read_to_string(&log).unwrap(), "previous 1\n");
+        assert_eq!(
+            fs::read(&install).unwrap(),
+            fs::read(backup_path(&install)).unwrap()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn handoff_reports_a_restored_binary_that_cannot_be_spawned() {
+        let dir = tempfile::tempdir().unwrap();
+        let install = dir.path().join("manul");
+        write_script(&install, "exit 0");
+        // Restoring preserves the backup's permissions, so the restored file
+        // is not executable and the second spawn fails.
+        fs::write(backup_path(&install), "not a program").unwrap();
+        fs::set_permissions(backup_path(&install), fs::Permissions::from_mode(0o644)).unwrap();
+
+        assert_eq!(
+            hand_off_after_self_update(&install, &[], DoneFlags::default()),
+            1
+        );
+        assert_eq!(fs::read_to_string(&install).unwrap(), "not a program");
+        assert_eq!(dir_entries(dir.path()), ["manul", "manul.bak"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn executable_replacement_keeps_exactly_one_backup_of_the_previous_version() {
         let src = tempfile::tempdir().unwrap();
         let dir = tempfile::tempdir().unwrap();

@@ -523,7 +523,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::test_support::{EnvVarGuard, PATH_ENV_LOCK, prepend_to_path};
+    use crate::app::test_support::{EnvVarGuard, lock_path_env, prepend_to_path};
     use crate::config::Config;
     use crate::runner::{ResultKind, Runner};
     use std::fs;
@@ -639,7 +639,7 @@ esac
     #[cfg(unix)]
     #[test]
     fn brew_install_loads_inventory_once_regardless_of_package_count() {
-        let _lock = PATH_ENV_LOCK.lock().unwrap();
+        let _lock = lock_path_env();
         let dir = tempfile::tempdir().unwrap();
         let bin_dir = dir.path().join("bin");
         write_fake_brew(&bin_dir);
@@ -725,7 +725,7 @@ esac
     #[cfg(unix)]
     #[test]
     fn brew_install_falls_back_to_per_item_checks_when_inventory_load_fails() {
-        let _lock = PATH_ENV_LOCK.lock().unwrap();
+        let _lock = lock_path_env();
         let dir = tempfile::tempdir().unwrap();
         let bin_dir = dir.path().join("bin");
         write_fake_brew(&bin_dir);
@@ -795,7 +795,7 @@ esac
         // GitHub issue #244: `brew list` output omits formula aliases and
         // tap-qualified cask names, but `brew list --formula python3` and
         // `brew list --cask user/tap/foo` succeed.
-        let _lock = PATH_ENV_LOCK.lock().unwrap();
+        let _lock = lock_path_env();
         let dir = tempfile::tempdir().unwrap();
         let bin_dir = dir.path().join("bin");
         write_fake_brew(&bin_dir);
@@ -881,7 +881,7 @@ esac
     #[test]
     fn extra_items_are_listed_once_per_step() {
         // GitHub issue #266: one listing per step, however many items.
-        let _lock = PATH_ENV_LOCK.lock().unwrap();
+        let _lock = lock_path_env();
         let dir = tempfile::tempdir().unwrap();
         let bin_dir = dir.path().join("bin");
         write_fake_lister(&bin_dir, "mas", "111  One  (1.0)\\n222  Two  (2.0)\\n");

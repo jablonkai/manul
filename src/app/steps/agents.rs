@@ -1162,4 +1162,76 @@ mod tests {
         );
         assert_eq!(runner.results[0].detail, "no orphaned agents");
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn prune_leaves_symlinked_orphans_and_their_targets_in_place() {
+        let (dir, state) = fixture();
+        let agents = dir.path().join("agents");
+        let dotfiles = dir.path().join("dotfiles");
+        fs::create_dir_all(&agents).unwrap();
+        fs::create_dir_all(&dotfiles).unwrap();
+        // The record is keyed by the canonical target the symlink resolves to.
+        let target = fs::canonicalize(&dotfiles).unwrap().join("linked.md");
+        sync_file(&target, b"agent linked", &state).unwrap();
+        let link = agents.join("linked.md");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        std::os::unix::fs::symlink(dotfiles.join("missing.md"), agents.join("dangling.md"))
+            .unwrap();
+
+        let orphans = orphaned_agents(&agents, &[], &state).unwrap();
+        assert_eq!(orphans.len(), 1);
+        assert_eq!(orphans[0].name, "linked");
+        assert!(!orphans[0].edited);
+
+        let mut runner = Runner::new(false);
+        prune_agents(&mut runner, &agents, &[], &state);
+        assert!(!runner.failed);
+        assert_eq!(runner.results.len(), 1);
+        assert_eq!(runner.results[0].kind, ResultKind::Skipped);
+        assert!(runner.results[0].detail.contains("is a symlink"));
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(
+            fs::read(dotfiles.join("linked.md")).unwrap(),
+            b"agent linked"
+        );
+        assert!(
+            fs::symlink_metadata(agents.join("dangling.md"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prune_records_a_failure_when_an_orphan_cannot_be_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, state) = fixture();
+        let agents = dir.path().join("agents");
+        synced_agents(&agents, &state, &["a", "b"]);
+        fs::set_permissions(&agents, fs::Permissions::from_mode(0o555)).unwrap();
+        // Privileged users (e.g. root in a container) bypass directory
+        // permissions; the failure branch is unreachable there.
+        if fs::write(agents.join("probe"), b"").is_ok() {
+            fs::set_permissions(&agents, fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+
+        let mut runner = Runner::new(false);
+        prune_agents(&mut runner, &agents, &[], &state);
+        fs::set_permissions(&agents, fs::Permissions::from_mode(0o755)).unwrap();
+
+        // Each failure is recorded and later orphans are still attempted.
+        assert!(runner.failed);
+        assert_eq!(runner.results.len(), 2);
+        assert!(runner.results.iter().all(|r| r.kind == ResultKind::Failed));
+        assert!(agents.join("a.md").is_file() && agents.join("b.md").is_file());
+        assert!(sync_record(&agents.join("a.md"), &state).is_file());
+    }
 }

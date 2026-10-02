@@ -403,7 +403,8 @@ use `[a-z0-9_-]` and start with a letter or digit; duplicates and unknown
 ## Project skills
 
 Projects declare their skill requirements in a safe, literal-only
-`.manul.conf`:
+`.manul.conf`. manul never sources or executes it, and refuses a file larger
+than 64 KiB (or not valid UTF-8) with an error for that project:
 
 Skills install via `gh skill install` (missing skills) and `gh skill update`
 (installed skills); an optional `@VERSION` suffix pins a skill to a git tag or

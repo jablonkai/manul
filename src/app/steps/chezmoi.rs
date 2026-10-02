@@ -197,7 +197,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::test_support::{EnvVarGuard, PATH_ENV_LOCK};
+    use crate::app::test_support::{EnvVarGuard, lock_path_env};
     use crate::runner::{ResultKind, Runner};
 
     #[test]
@@ -320,7 +320,7 @@ mod tests {
 
         #[test]
         fn init_installs_initializes_applies_and_reloads_config() {
-            let _lock = PATH_ENV_LOCK.lock().unwrap();
+            let _lock = lock_path_env();
             let f = fixture(false);
             let _path = EnvVarGuard::set("PATH", f.bin.clone().into());
             let mut app = app(&f, false, Config::default());
@@ -344,7 +344,7 @@ mod tests {
 
         #[test]
         fn init_uses_configured_repo_and_runs_scripts_only_when_enabled() {
-            let _lock = PATH_ENV_LOCK.lock().unwrap();
+            let _lock = lock_path_env();
             let f = fixture(true);
             let _path = EnvVarGuard::set("PATH", f.bin.clone().into());
             let config = Config {
@@ -363,7 +363,7 @@ mod tests {
 
         #[test]
         fn init_without_apply_does_not_reload_config() {
-            let _lock = PATH_ENV_LOCK.lock().unwrap();
+            let _lock = lock_path_env();
             let f = fixture(true);
             let _path = EnvVarGuard::set("PATH", f.bin.clone().into());
             let config = Config {
@@ -380,7 +380,7 @@ mod tests {
 
         #[test]
         fn init_without_repo_does_nothing() {
-            let _lock = PATH_ENV_LOCK.lock().unwrap();
+            let _lock = lock_path_env();
             let f = fixture(false);
             let _path = EnvVarGuard::set("PATH", f.bin.clone().into());
             let mut app = app(&f, false, Config::default());
@@ -391,7 +391,7 @@ mod tests {
 
         #[test]
         fn init_never_replaces_existing_source_and_update_runs_after() {
-            let _lock = PATH_ENV_LOCK.lock().unwrap();
+            let _lock = lock_path_env();
             let f = fixture(true);
             let _path = EnvVarGuard::set("PATH", f.bin.clone().into());
             fs::create_dir_all(&f.source).unwrap();
@@ -415,7 +415,7 @@ mod tests {
 
         #[test]
         fn invalid_reloaded_config_is_a_failure_and_keeps_previous_config() {
-            let _lock = PATH_ENV_LOCK.lock().unwrap();
+            let _lock = lock_path_env();
             let f = fixture(true);
             let _path = EnvVarGuard::set("PATH", f.bin.clone().into());
             let mut app = app(&f, false, Config::default());
@@ -427,7 +427,7 @@ mod tests {
 
         #[test]
         fn dry_run_init_prints_commands_without_cloning() {
-            let _lock = PATH_ENV_LOCK.lock().unwrap();
+            let _lock = lock_path_env();
             let f = fixture(false);
             let _path = EnvVarGuard::set("PATH", f.bin.clone().into());
             let _xdg = EnvVarGuard::set("XDG_DATA_HOME", f.source.clone().into());

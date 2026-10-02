@@ -238,6 +238,7 @@ mod tests {
     #[cfg(unix)]
     mod installer_trust_boundary {
         use super::*;
+        use crate::app::test_support::{EnvVarGuard, prepend_to_path};
         // $PATH and the MANUL_TEST_* control variables the fakes below read
         // are process-wide, so tests here share `crate::app::test_support::PATH_ENV_LOCK` with
         // every other PATH-mutating test in `app` (not a private lock of
@@ -323,39 +324,15 @@ echo "${MANUL_TEST_ACTUAL_SHA:-0000000000000000000000000000000000000000000000000
         /// [`crate::app::test_support::PATH_ENV_LOCK`] so concurrent PATH-mutating tests
         /// anywhere in `app` never observe each other's environment.
         fn with_installer_env<R>(bin: &Path, envs: &[(&str, &str)], f: impl FnOnce() -> R) -> R {
-            let _guard = crate::app::test_support::PATH_ENV_LOCK
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let original_path = env::var_os("PATH");
-            let mut paths = vec![bin.to_path_buf()];
-            if let Some(p) = &original_path {
-                paths.extend(env::split_paths(p));
-            }
-            let new_path = env::join_paths(paths).unwrap();
-            let original_envs: Vec<(String, Option<OsString>)> = envs
+            let _lock = crate::app::test_support::lock_path_env();
+            // Guards restore every variable on drop, including while
+            // unwinding from a panicking assertion inside `f`.
+            let _path = EnvVarGuard::set("PATH", prepend_to_path(bin));
+            let _envs: Vec<EnvVarGuard> = envs
                 .iter()
-                .map(|(k, _)| ((*k).to_owned(), env::var_os(k)))
+                .map(|(k, v)| EnvVarGuard::set(k, (*v).into()))
                 .collect();
-            unsafe {
-                env::set_var("PATH", &new_path);
-                for (k, v) in envs {
-                    env::set_var(k, v);
-                }
-            }
-            let result = f();
-            unsafe {
-                match original_path {
-                    Some(p) => env::set_var("PATH", p),
-                    None => env::remove_var("PATH"),
-                }
-                for (k, v) in original_envs {
-                    match v {
-                        Some(v) => env::set_var(&k, v),
-                        None => env::remove_var(&k),
-                    }
-                }
-            }
-            result
+            f()
         }
 
         fn new_app(config: Config) -> App {
@@ -813,6 +790,45 @@ echo "${MANUL_TEST_ACTUAL_SHA:-0000000000000000000000000000000000000000000000000
             assert!(log.contains("_3.1.0.zip"), "{log}");
             assert!(!log.contains("_3.2.0.zip"), "{log}");
             assert!(flutter_root.join("flutter/bin/flutter").is_file());
+        }
+
+        /// Runs the macOS Flutter pipeline with the real `shasum` (the fake
+        /// one ignores its input) against the fixture archive the fake `curl`
+        /// writes, whose digest is computed here. Skipped where `shasum` is
+        /// unavailable.
+        #[test]
+        fn flutter_checksum_uses_the_real_digest_of_the_downloaded_archive() {
+            let has_shasum = env::var_os("PATH")
+                .is_some_and(|p| env::split_paths(&p).any(|d| d.join("shasum").is_file()));
+            if !has_shasum {
+                eprintln!("skipping: shasum not on PATH");
+                return;
+            }
+            let digest = format!("{:x}", Sha256::digest(b"archive-bytes"));
+            let wrong = format!("{:x}", Sha256::digest(b"other-bytes"));
+            for (manifest_sha, should_install) in [(&digest, true), (&wrong, false)] {
+                let dir = tempfile::tempdir().unwrap();
+                let bin = dir.path().join("bin");
+                fs::create_dir_all(&bin).unwrap();
+                make_fake_executable(&bin.join("curl"), FAKE_CURL);
+                make_fake_executable(&bin.join("unzip"), FAKE_UNZIP);
+                let (config, flutter_root) = flutter_config(dir.path());
+                let mut app = new_app(config);
+
+                with_installer_env(&bin, &[("MANUL_TEST_EXPECTED_SHA", manifest_sha)], || {
+                    app.install_flutter_for("macos")
+                });
+
+                assert_eq!(
+                    app.runner.failed, !should_install,
+                    "{:?}",
+                    app.runner.results
+                );
+                assert_eq!(
+                    flutter_root.join("flutter/bin/flutter").is_file(),
+                    should_install
+                );
+            }
         }
 
         fn install_flutter_at(dir: &Path, flutter_dir: PathBuf) -> (App, String) {

@@ -730,12 +730,19 @@ Homebrew uses its upstream-recommended installer. The `self` step first reads
 the latest stable GitHub Release of `manul_repo` (drafts and prereleases are
 excluded; only `vMAJOR.MINOR.PATCH` tags are accepted) and compares it
 numerically with the installed version. When the release is not newer it
-reports manul as up to date without building anything. A local `rustc` older
-than manul's minimum supported Rust fails the step with a `rustup update` hint
-before building; otherwise it builds that release tag with Cargo into a
-temporary root and replaces only an installed
+reports manul as up to date without building anything. When the release
+publishes a prebuilt binary for this platform (`manul-aarch64-apple-darwin` or
+`manul-x86_64-unknown-linux-gnu`) together with its `.sha256` file, the step
+downloads both — with `gh release download` when the metadata came from `gh`,
+otherwise from the asset API with curl and the same token handling as the
+lookup — and installs the binary only if its SHA-256 matches; no Rust
+toolchain is needed, and a mismatch fails the step. Without such an asset it
+falls back to building with Cargo (skipped when cargo is not installed): a
+local `rustc` older than manul's minimum supported Rust fails the step with a
+`rustup update` hint before building; otherwise it builds that release tag with
+Cargo into a temporary root. Either way it replaces only an installed
 `manul_install_path` (which must be absolute or start with `~/`; a relative
-value is a config error). Activation is transactional: the build is staged as a
+value is a config error). Activation is transactional: the new binary is staged as a
 temporary file in the install directory and verified (non-empty, executable,
 and `--version` must report exactly the release version); the current binary
 is then copied to `<manul_install_path>.bak` (a single rollback copy, replaced
@@ -750,11 +757,11 @@ with `gh api` when `gh` is installed and authenticated, so a private
 curl's stdin config, never on the command line. A 404 (private repository
 without access, or no published release) skips the step with a hint about
 `gh auth login` / the token. Malformed release metadata, other API errors,
-build or verification failures, and staging, backup, or activation errors fail
+download, checksum, build or verification failures, and staging, backup, or activation errors fail
 the step and leave the installed binary untouched. To
 roll back manually, move the `.bak` file over `manul_install_path`. Running
 from a checkout never overwrites the installed binary, and `--dry-run` does not
-query GitHub, build, back up, install, or restart anything.
+query GitHub, download, build, back up, install, or restart anything.
 
 After a successful update the same invocation continues under the new binary:
 manul starts it as a child process with the original arguments unchanged and

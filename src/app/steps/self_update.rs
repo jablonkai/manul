@@ -1,7 +1,7 @@
 use crate::app::App;
-use crate::app::download::fetch_text_with_status;
+use crate::app::download::{fetch_bytes_with_status, fetch_text_with_status, is_sha256_hex};
 use crate::app::paths::resolve_write_target;
-use crate::runner::{have, query};
+use crate::runner::{ResultKind, RunResult, have, query};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -217,8 +217,9 @@ fn release_token() -> Option<String> {
 /// (it also honors `GH_TOKEN`); when it is missing or fails for a reason
 /// other than 404, the API is queried with curl, sending `GH_TOKEN` /
 /// `GITHUB_TOKEN` as an `Authorization` header through curl's stdin config.
-/// A token never appears on a command line or in a message.
-fn fetch_release_metadata(repo: &str) -> Result<String, LookupError> {
+/// A token never appears on a command line or in a message. Also returns how
+/// the metadata was read, so release assets are downloaded the same way.
+fn fetch_release_metadata(repo: &str) -> Result<(String, ReleaseSource), LookupError> {
     let endpoint = format!("repos/{repo}/releases/latest");
     if have("gh") {
         let output = Command::new("gh")
@@ -227,9 +228,11 @@ fn fetch_release_metadata(repo: &str) -> Result<String, LookupError> {
             .output();
         match output {
             Ok(output) if output.status.success() => {
-                return String::from_utf8(output.stdout).map_err(|_| {
-                    LookupError::Failed("manul release metadata is not valid UTF-8".into())
-                });
+                return String::from_utf8(output.stdout)
+                    .map(|metadata| (metadata, ReleaseSource::Gh))
+                    .map_err(|_| {
+                        LookupError::Failed("manul release metadata is not valid UTF-8".into())
+                    });
             }
             Ok(output) if String::from_utf8_lossy(&output.stderr).contains("(HTTP 404)") => {
                 return Err(LookupError::NotAccessible(format!(
@@ -250,7 +253,7 @@ fn fetch_release_metadata(repo: &str) -> Result<String, LookupError> {
         &[GITHUB_JSON],
         auth.as_deref(),
     ) {
-        Ok(metadata) => Ok(metadata),
+        Ok(metadata) => Ok((metadata, ReleaseSource::Api)),
         Err(e) if e.status == Some(404) => Err(LookupError::NotAccessible(if token.is_some() {
             format!(
                 "release metadata for {repo} not accessible (HTTP 404); check that \
@@ -264,6 +267,186 @@ fn fetch_release_metadata(repo: &str) -> Result<String, LookupError> {
         })),
         Err(e) => Err(LookupError::Failed(e.message)),
     }
+}
+
+/// How the release metadata was read; its assets are downloaded the same way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReleaseSource {
+    /// An authenticated `gh` (`gh release download`).
+    Gh,
+    /// The GitHub API over curl, with the optional token on curl's stdin.
+    Api,
+}
+
+/// The release asset published for the platform this binary was built for
+/// (the `release.yml` build matrix), or `None` when there is none.
+fn platform_asset_name() -> Option<&'static str> {
+    if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        Some("manul-aarch64-apple-darwin")
+    } else if cfg!(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_env = "gnu"
+    )) {
+        Some("manul-x86_64-unknown-linux-gnu")
+    } else {
+        None
+    }
+}
+
+/// One release asset: its name and its API URL, which serves the content
+/// with `Accept: application/octet-stream` (also for a private repository).
+#[derive(Debug, PartialEq, Eq)]
+struct ReleaseAsset {
+    name: String,
+    api_url: String,
+}
+
+/// A prebuilt manul binary and its published `.sha256` checksum file.
+#[derive(Debug, PartialEq, Eq)]
+struct BinaryAsset {
+    binary: ReleaseAsset,
+    checksum: ReleaseAsset,
+}
+
+/// Finds the asset `name` and its `<name>.sha256` in release metadata.
+/// `None` when either is missing (manul then builds with cargo). An asset
+/// whose API URL is not `https://api.github.com/repos/<repo>/releases/assets/<id>`
+/// is rejected, so a token is never sent anywhere else.
+fn select_binary_asset(
+    metadata: &str,
+    repo: &str,
+    name: &str,
+) -> Result<Option<BinaryAsset>, String> {
+    let value: serde_json::Value = serde_json::from_str(metadata)
+        .map_err(|e| format!("invalid manul release metadata: {e}"))?;
+    let Some(assets) = value.get("assets").and_then(serde_json::Value::as_array) else {
+        return Ok(None);
+    };
+    let prefix =
+        format!("https://api.github.com/repos/{repo}/releases/assets/").to_ascii_lowercase();
+    let find = |wanted: &str| -> Result<Option<ReleaseAsset>, String> {
+        let text = |asset: &serde_json::Value, key: &str| {
+            asset
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        };
+        let Some(asset) = assets
+            .iter()
+            .find(|asset| text(asset, "name").as_deref() == Some(wanted))
+        else {
+            return Ok(None);
+        };
+        let api_url = text(asset, "url")
+            .filter(|url| {
+                url.to_ascii_lowercase()
+                    .strip_prefix(&prefix)
+                    .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+            })
+            .ok_or_else(|| format!("release asset {wanted} has no valid API URL"))?;
+        Ok(Some(ReleaseAsset {
+            name: wanted.to_owned(),
+            api_url,
+        }))
+    };
+    Ok(match (find(name)?, find(&format!("{name}.sha256"))?) {
+        (Some(binary), Some(checksum)) => Some(BinaryAsset { binary, checksum }),
+        _ => None,
+    })
+}
+
+/// Checks `bytes` against a published `.sha256` file for `name`
+/// (`<hex>  <name>` as written by `sha256sum`/`shasum -a 256`, or just the
+/// hash).
+fn verify_asset_checksum(bytes: &[u8], checksum_file: &str, name: &str) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    let mut fields = checksum_file.split_whitespace();
+    let expected = fields
+        .next()
+        .filter(|hash| is_sha256_hex(hash))
+        .ok_or_else(|| format!("{name}.sha256 does not contain a SHA-256 hash"))?;
+    match (fields.next(), fields.next()) {
+        (None, _) => {}
+        (Some(file), None) if file.strip_prefix('*').unwrap_or(file) == name => {}
+        _ => return Err(format!("{name}.sha256 is not a checksum of {name}")),
+    }
+    let actual = format!("{:x}", Sha256::digest(bytes));
+    if actual.eq_ignore_ascii_case(expected) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{name} checksum mismatch (expected {expected}, got {actual})"
+        ))
+    }
+}
+
+/// Downloads a release binary and its checksum file: with
+/// `gh release download` into `dir` when the metadata came from `gh`,
+/// otherwise from the asset API URLs with curl, sending `GH_TOKEN` /
+/// `GITHUB_TOKEN` through curl's stdin config. Returns the binary's bytes and
+/// the checksum file's text.
+fn download_binary_asset(
+    source: ReleaseSource,
+    repo: &str,
+    tag: &str,
+    asset: &BinaryAsset,
+    dir: &Path,
+) -> Result<(Vec<u8>, String), String> {
+    let (binary, checksum) = (&asset.binary, &asset.checksum);
+    match source {
+        ReleaseSource::Gh => {
+            let output = Command::new("gh")
+                .args(["release", "download", tag, "--repo", repo, "--dir"])
+                .arg(dir)
+                .args(["--pattern", &binary.name, "--pattern", &checksum.name])
+                .stdin(Stdio::null())
+                .output()
+                .map_err(|e| format!("could not run gh release download: {e}"))?;
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                return Err(format!(
+                    "gh release download failed ({}): {}",
+                    output.status,
+                    stderr.trim()
+                ));
+            }
+            let read = |name: &str| {
+                fs::read(dir.join(name)).map_err(|e| format!("could not read {name}: {e}"))
+            };
+            let text = String::from_utf8(read(&checksum.name)?)
+                .map_err(|_| format!("{} is not valid UTF-8", checksum.name))?;
+            Ok((read(&binary.name)?, text))
+        }
+        ReleaseSource::Api => {
+            let token = release_token();
+            let auth = token.as_ref().map(|t| format!("Authorization: Bearer {t}"));
+            let fetch = |asset: &ReleaseAsset| {
+                fetch_bytes_with_status(
+                    &asset.api_url,
+                    &asset.name,
+                    &["Accept: application/octet-stream"],
+                    auth.as_deref(),
+                )
+                .map_err(|e| e.message)
+            };
+            let text = String::from_utf8(fetch(checksum)?)
+                .map_err(|_| format!("{} is not valid UTF-8", checksum.name))?;
+            Ok((fetch(binary)?, text))
+        }
+    }
+}
+
+/// Writes a downloaded binary as an executable file `dir/manul`.
+fn write_downloaded_binary(bytes: &[u8], dir: &Path) -> Result<PathBuf, String> {
+    let path = dir.join("manul");
+    fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    }
+    Ok(path)
 }
 
 /// The file an update of `install` replaces: a symlinked install path
@@ -530,10 +713,6 @@ impl App {
             );
             return;
         }
-        if !have("cargo") {
-            self.runner.skip("manul self-update", "cargo not installed");
-            return;
-        }
         let temp = match tempfile::tempdir() {
             Ok(t) => t,
             Err(e) => {
@@ -541,14 +720,32 @@ impl App {
                 return;
             }
         };
-        // Compare with the latest stable GitHub Release before building
-        // anything. A dry run never touches the network, so it only shows the
-        // build command for the (unresolved) latest release tag.
-        let tag = if self.runner.dry_run {
-            "<latest-release-tag>".to_owned()
+        let asset_name = platform_asset_name();
+        // Compare with the latest stable GitHub Release before downloading or
+        // building anything. A dry run never touches the network, so it only
+        // describes the download, or shows the build command for the
+        // (unresolved) latest release tag on a platform without a prebuilt
+        // release asset.
+        let (tag, asset) = if self.runner.dry_run {
+            if let Some(name) = asset_name {
+                let label = "install manul";
+                let detail = format!(
+                    "would download {name} from the latest {} release, verify its SHA-256 and \
+                     install it (built with cargo when the release has no such asset)",
+                    self.config.manul_repo
+                );
+                println!("[dry-run] {label} — {detail}");
+                self.runner.results.push(RunResult {
+                    kind: ResultKind::DryRun,
+                    label: label.into(),
+                    detail,
+                });
+                return;
+            }
+            ("<latest-release-tag>".to_owned(), None)
         } else {
             let installed = env!("CARGO_PKG_VERSION");
-            let metadata = match fetch_release_metadata(&self.config.manul_repo) {
+            let (metadata, source) = match fetch_release_metadata(&self.config.manul_repo) {
                 Ok(metadata) => metadata,
                 Err(LookupError::NotAccessible(hint)) => {
                     self.runner.skip("manul self-update", hint);
@@ -563,7 +760,7 @@ impl App {
                 let tag = latest.tag.clone();
                 newer_manul_release(installed, latest).map(|newer| (tag, newer))
             });
-            match newer {
+            let tag = match newer {
                 Ok((_, Some(release))) => {
                     println!("manul {installed} → {}", release.tag);
                     release.tag
@@ -579,8 +776,33 @@ impl App {
                     self.runner.fail("manul self-update", e);
                     return;
                 }
+            };
+            let asset = asset_name
+                .map(|name| select_binary_asset(&metadata, &self.config.manul_repo, name))
+                .transpose();
+            match asset {
+                Ok(asset) => (tag, asset.flatten().map(|asset| (source, asset))),
+                Err(e) => {
+                    self.runner.fail("manul self-update", e);
+                    return;
+                }
             }
         };
+        let expected = tag.strip_prefix('v').unwrap_or(&tag).to_owned();
+        if let Some((source, asset)) = asset {
+            self.install_release_asset(source, &tag, &asset, temp.path(), &expected);
+            return;
+        }
+        if !have("cargo") {
+            let reason = match asset_name {
+                Some(name) => format!("cargo not installed and release {tag} has no {name} asset"),
+                None => {
+                    "cargo not installed and no prebuilt release asset for this platform".into()
+                }
+            };
+            self.runner.skip("manul self-update", reason);
+            return;
+        }
         // cargo would reject an old toolchain too, but only after fetching the
         // repository and with a less direct message.
         if !self.runner.dry_run
@@ -598,7 +820,6 @@ impl App {
         ) && !self.runner.dry_run
         {
             let built = temp.path().join("bin/manul");
-            let expected = tag.strip_prefix('v').unwrap_or(&tag).to_owned();
             match install_executable(&built, &self.config.manul_install_path, |staged| {
                 verify_manul_binary(staged, &expected)
             }) {
@@ -607,6 +828,46 @@ impl App {
                     .runner
                     .fail("manul self-update", format!("install failed: {e}")),
             }
+        }
+    }
+
+    /// Downloads the prebuilt release binary, verifies it against the
+    /// published SHA-256, and installs it through the same staged, verified
+    /// and backed-up replacement as a cargo build.
+    fn install_release_asset(
+        &mut self,
+        source: ReleaseSource,
+        tag: &str,
+        asset: &BinaryAsset,
+        dir: &Path,
+        expected: &str,
+    ) {
+        let name = &asset.binary.name;
+        println!("downloading release asset {name} ({tag})");
+        let result = download_binary_asset(source, &self.config.manul_repo, tag, asset, dir)
+            .and_then(|(bytes, checksum)| {
+                verify_asset_checksum(&bytes, &checksum, name)?;
+                write_downloaded_binary(&bytes, dir)
+            })
+            .and_then(|downloaded| {
+                install_executable(&downloaded, &self.config.manul_install_path, |staged| {
+                    verify_manul_binary(staged, expected)
+                })
+                .map_err(|e| format!("install failed: {e}"))
+            });
+        match result {
+            Ok(()) => {
+                self.self_updated = true;
+                let label = format!("install manul {tag}");
+                let detail = format!("release asset {name}, SHA-256 verified");
+                println!("✓ {label} — {detail}");
+                self.runner.results.push(RunResult {
+                    kind: ResultKind::Ok,
+                    label,
+                    detail,
+                });
+            }
+            Err(e) => self.runner.fail("manul self-update", e),
         }
     }
 }
@@ -746,6 +1007,102 @@ mod tests {
             r#"{"tag_name":1,"draft":false,"prerelease":false}"#,
         ] {
             assert!(select_manul_release(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn platform_asset_matches_the_release_build_matrix() {
+        if let Some(name) = platform_asset_name() {
+            assert!(
+                [
+                    "manul-aarch64-apple-darwin",
+                    "manul-x86_64-unknown-linux-gnu"
+                ]
+                .contains(&name)
+            );
+        }
+    }
+
+    #[test]
+    fn binary_asset_needs_the_binary_and_its_checksum_with_api_urls() {
+        let api = "https://api.github.com/repos/o/r/releases/assets";
+        let meta = |assets: &str| format!(r#"{{"tag_name":"v1.2.3","assets":[{assets}]}}"#);
+        let asset = |name: &str, url: &str| format!(r#"{{"name":"{name}","url":"{url}"}}"#);
+        let both = meta(&format!(
+            "{},{},{}",
+            asset("manul-x", &format!("{api}/1")),
+            asset("other", "https://example.com/evil"),
+            asset("manul-x.sha256", &format!("{api}/22"))
+        ));
+        assert_eq!(
+            select_binary_asset(&both, "O/R", "manul-x").unwrap(),
+            Some(BinaryAsset {
+                binary: ReleaseAsset {
+                    name: "manul-x".into(),
+                    api_url: format!("{api}/1"),
+                },
+                checksum: ReleaseAsset {
+                    name: "manul-x.sha256".into(),
+                    api_url: format!("{api}/22"),
+                },
+            })
+        );
+        let only_binary = meta(&asset("manul-x", &format!("{api}/1")));
+        assert_eq!(
+            select_binary_asset(&only_binary, "o/r", "manul-x").unwrap(),
+            None
+        );
+        assert_eq!(
+            select_binary_asset(&meta(""), "o/r", "manul-x").unwrap(),
+            None
+        );
+        assert_eq!(select_binary_asset("{}", "o/r", "manul-x").unwrap(), None);
+        for url in [
+            "https://example.com/repos/o/r/releases/assets/1",
+            "https://api.github.com/repos/o/other/releases/assets/1",
+            "http://api.github.com/repos/o/r/releases/assets/1",
+            "https://api.github.com/repos/o/r/releases/assets/1?x=y",
+            "https://api.github.com/repos/o/r/releases/assets/",
+        ] {
+            let bad = meta(&format!(
+                "{},{}",
+                asset("manul-x", url),
+                asset("manul-x.sha256", &format!("{api}/2"))
+            ));
+            assert!(
+                select_binary_asset(&bad, "o/r", "manul-x").is_err(),
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn asset_checksum_must_match_the_published_file() {
+        use sha2::{Digest, Sha256};
+        let hash = format!("{:x}", Sha256::digest(b"binary"));
+        for file in [
+            format!("{hash}  manul-x\n"),
+            format!("{hash} *manul-x"),
+            hash.to_ascii_uppercase(),
+        ] {
+            assert!(
+                verify_asset_checksum(b"binary", &file, "manul-x").is_ok(),
+                "{file}"
+            );
+        }
+        let err =
+            verify_asset_checksum(b"tampered", &format!("{hash}  manul-x"), "manul-x").unwrap_err();
+        assert!(err.contains("checksum mismatch"), "{err}");
+        for file in [
+            String::new(),
+            "abc  manul-x".into(),
+            format!("{hash}  manul-y"),
+            format!("{hash}  manul-x extra"),
+        ] {
+            assert!(
+                verify_asset_checksum(b"binary", &file, "manul-x").is_err(),
+                "{file}"
+            );
         }
     }
 

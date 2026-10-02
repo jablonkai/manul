@@ -77,15 +77,17 @@ impl App {
             self.runner
                 .command_at("pip3 cache purge", &home, "pip3", ["cache", "purge"]);
         }
+        // Only re-downloadable caches belong here. `~/.m2/repository` (holds
+        // `mvn install`-ed local artifacts) and `~/.cocoapods/repos` (holds
+        // private spec repos added with `pod repo add`) are deliberately
+        // excluded because their contents cannot always be restored.
         let dirs = [
             "Library/Caches/deno",
             ".bun/install/cache",
             "Library/Caches/ms-playwright",
-            ".m2/repository",
             ".gradle/caches",
             ".cargo/registry/cache",
             "Library/Caches/go-build",
-            ".cocoapods/repos",
             "Library/Developer/Xcode/DerivedData",
             "Library/Caches/org.swift.swiftpm",
             "Library/Caches/JetBrains",

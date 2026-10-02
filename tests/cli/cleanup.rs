@@ -14,6 +14,8 @@ fn dry_run_cleanup(config_toml: Option<&str>) -> String {
         "Library/Caches/Google/Chrome",
         ".gradle/caches",
         ".bazel/bin",
+        ".m2/repository",
+        ".cocoapods/repos",
     ] {
         fs::create_dir_all(home.join(rel)).unwrap();
     }
@@ -50,7 +52,14 @@ fn cleanup_targets_only_curated_cache_paths() {
     ] {
         assert!(stdout.contains(expected), "missing {expected}: {stdout}");
     }
-    for unexpected in ["com.apple.Safari", "SomeApp", "Chrome", ".bazel"] {
+    for unexpected in [
+        "com.apple.Safari",
+        "SomeApp",
+        "Chrome",
+        ".bazel",
+        ".m2",
+        ".cocoapods",
+    ] {
         assert!(
             !stdout.contains(unexpected),
             "non-curated cache {unexpected} must not be removed: {stdout}"

@@ -172,7 +172,9 @@ config in the directory manul was started from cannot redirect them, and removes
 developer cache directories beneath `$HOME` (for example
 `~/Library/Caches/deno`, `~/Library/Caches/ms-playwright`,
 `~/Library/Caches/go-build`, `~/.gradle/caches`, Xcode `DerivedData` and
-Android Studio caches). It never wipes all of `~/Library/Caches`, and every
+Android Studio caches). It never wipes all of `~/Library/Caches`, nor
+`~/.m2/repository` or `~/.cocoapods/repos`, which can hold locally installed
+Maven artifacts and private CocoaPods spec repos, and every
 target is re-verified to lie strictly inside `$HOME`. Preview it with
 `manul --dry-run cleanup`. `docker system prune -f` removes stopped
 containers, unused networks, dangling images and build cache, so it runs only

@@ -199,8 +199,8 @@ impl App {
     }
 }
 
-/// Shows `root` with the skill groups and extra skills its `.manul.conf`
-/// names, then asks on `output` for a yes/no answer read from `input`.
+/// Shows `root` with the skill groups, extra skills and agent targets its
+/// `.manul.conf` names, then asks on `output` for a yes/no answer read from `input`.
 /// Anything but `y`/`yes` (including end of input) declines.
 fn confirm_registration(
     root: &Path,
@@ -226,6 +226,7 @@ fn confirm_registration(
     )?;
     writeln!(output, "  skill groups: {}", list(&project.groups))?;
     writeln!(output, "  extra skills: {}", list(&project.skills))?;
+    writeln!(output, "  targets: {}", list(&project.targets))?;
     writeln!(
         output,
         "Registering it installs these skills on every run and includes it in project steps."
@@ -248,7 +249,7 @@ mod tests {
         let project = ProjectConfig {
             groups: vec!["flutter".into(), "firebase".into()],
             skills: vec!["gh:owner/repo|skills/x".into()],
-            ..ProjectConfig::default()
+            targets: vec!["agents".into()],
         };
         let mut out = Vec::new();
         let confirmed = confirm_registration(
@@ -262,11 +263,12 @@ mod tests {
     }
 
     #[test]
-    fn confirm_registration_shows_root_groups_and_skills() {
+    fn confirm_registration_shows_root_groups_skills_and_targets() {
         let (_, out) = ask("n\n");
         assert!(out.contains("found unregistered project: /home/me/project"));
         assert!(out.contains("skill groups: flutter, firebase"));
         assert!(out.contains("extra skills: gh:owner/repo|skills/x"));
+        assert!(out.contains("targets: agents\n"));
         assert!(out.ends_with("Register this project? [y/N] "));
     }
 
@@ -274,6 +276,7 @@ mod tests {
     fn confirm_registration_escapes_control_characters() {
         let project = ProjectConfig {
             skills: vec!["\u{1b}[2K\r  extra skills: (none)".into()],
+            targets: vec!["\u{1b}[8magents".into()],
             ..ProjectConfig::default()
         };
         let mut out = Vec::new();
@@ -291,6 +294,7 @@ mod tests {
             out.contains("extra skills: \\u{1b}[2K\\r  extra skills: (none)"),
             "{out}"
         );
+        assert!(out.contains("targets: \\u{1b}[8magents"), "{out}");
     }
 
     #[test]

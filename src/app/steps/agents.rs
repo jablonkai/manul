@@ -94,6 +94,18 @@ fn escapes_project(root: &Path, path: &Path) -> Option<String> {
     }
 }
 
+/// The skill argument for `gh skill install`. A path is passed with a
+/// `/SKILL.md` suffix: gh then installs exactly that directory instead of
+/// discovering skills by name, which only finds the `skills/*/SKILL.md`
+/// layout (android/skills, for one, nests skills under category paths).
+fn install_arg(skill_arg: &str) -> String {
+    if skill_arg.contains('/') {
+        format!("{skill_arg}/SKILL.md")
+    } else {
+        skill_arg.to_owned()
+    }
+}
+
 impl App {
     pub(crate) fn install_skills(
         &mut self,
@@ -268,8 +280,8 @@ impl App {
                 "install".into(),
                 repo.into(),
                 match version {
-                    Some(v) => format!("{skill_arg}@{v}"),
-                    None => skill_arg.into(),
+                    Some(v) => format!("{}@{v}", install_arg(skill_arg)),
+                    None => install_arg(skill_arg),
                 },
                 "--agent".into(),
                 target.agent.clone(),
@@ -809,6 +821,16 @@ pub(crate) fn prune_agents(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skill_paths_are_installed_by_their_skill_md() {
+        assert_eq!(
+            install_arg("jetpack-compose/adaptive"),
+            "jetpack-compose/adaptive/SKILL.md"
+        );
+        assert_eq!(install_arg("skills/a"), "skills/a/SKILL.md");
+        assert_eq!(install_arg("adaptive"), "adaptive");
+    }
 
     fn fixture() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();

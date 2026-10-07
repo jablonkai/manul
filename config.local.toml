@@ -83,17 +83,16 @@ kmp = [
 ]
 
 android = [
-  "android:adaptive",
-  "android:android-cli",
-  "android:appfunctions",
-  "android:edge-to-edge",
-  "android:navigation-3",
-  "android:perfetto-sql",
-  "android:perfetto-trace-analysis",
-  "android:r8-analyzer",
-  "android:styles",
-  "android:testing-setup",
-  "android:verified-email",
+  "android:jetpack-compose/adaptive",
+  "android:devtools/android-cli",
+  "android:device-ai/appfunctions",
+  "android:system/edge-to-edge",
+  "android:navigation/navigation-3",
+  "android:profilers/android-profiler",
+  "android:performance/r8-analyzer",
+  "android:jetpack-compose/theming/styles",
+  "android:testing/testing-setup",
+  "android:identity/verified-email",
 ]
 
 flutter = [

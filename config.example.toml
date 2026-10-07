@@ -81,10 +81,10 @@ steps = [
 # One-off skills outside any group. Entry format decides the installer:
 #   "OWNER/REPO|PATH"         a skill from any GitHub repo (PATH contains SKILL.md)
 #   "OWNER/REPO|PATH@VERSION" pinned to a git tag or commit SHA (never updated)
-#   "android:NAME"            a skill from the android/skills repo, selected by name
+#   "android:PATH"            a skill from the android/skills repo, e.g. "android:jetpack-compose/adaptive"
 # All install via `gh skill install` (installed skills update via `gh skill update`).
 # A malformed entry here or in a skill group is a configuration error.
-#extra_skills = ["owner/repo|skills/my-skill", "owner/repo|skills/pinned@v1.2.0", "android:some-skill"]
+#extra_skills = ["owner/repo|skills/my-skill", "owner/repo|skills/pinned@v1.2.0", "android:system/edge-to-edge"]
 
 # What a normal run does when the current directory is inside a project with
 # .manul.conf that is not yet registered. Registering a project lets it

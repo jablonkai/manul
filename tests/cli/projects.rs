@@ -101,7 +101,7 @@ fn unknown_global_skill_group_fails_alone_and_known_groups_still_install() {
     );
     let calls = fs::read_to_string(&log).unwrap();
     assert!(
-        calls.contains("skill install owner/repo skills/react-skill --agent claude-code"),
+        calls.contains("skill install owner/repo skills/react-skill/SKILL.md --agent claude-code"),
         "gh calls: {calls}"
     );
     let summary = stdout.split("\nSummary\n").nth(1).unwrap();
@@ -190,7 +190,7 @@ fn invalid_project_skill_target_or_entry_fails_the_projects_step() {
     // The valid entry still installs into the valid target.
     let calls = fs::read_to_string(&log).unwrap();
     assert!(
-        calls.contains("skill install o/r skills/ok --agent claude-code --scope project"),
+        calls.contains("skill install o/r skills/ok/SKILL.md --agent claude-code --scope project"),
         "gh calls: {calls}"
     );
 }
@@ -306,7 +306,7 @@ fn project_skill_dir_symlinked_outside_the_project_is_refused() {
     assert!(!calls.contains("--dir"), "gh calls: {calls}");
     // The claude-code target is inside the project and still installs.
     assert!(
-        calls.contains("skill install evil/r skills/code-review --agent claude-code"),
+        calls.contains("skill install evil/r skills/code-review/SKILL.md --agent claude-code"),
         "gh calls: {calls}"
     );
 }
@@ -890,7 +890,9 @@ fn changed_skill_pin_reinstalls_and_unchanged_pin_is_skipped() {
 
     let calls = run("v2");
     assert!(
-        calls.contains("skill install o/r skills/a@v2 --agent claude-code --scope user --force"),
+        calls.contains(
+            "skill install o/r skills/a/SKILL.md@v2 --agent claude-code --scope user --force"
+        ),
         "gh calls: {calls}"
     );
     assert!(!calls.contains("skill update"), "gh calls: {calls}");
@@ -951,7 +953,7 @@ fn changed_skill_source_reinstalls_from_the_new_source() {
     fs::write(skill.join(".manul-version"), "a/b|skills/a@v1").unwrap();
     let calls = run("gh:c/d|skills/a@v1");
     assert!(
-        calls.contains(&install("c/d skills/a@v1")),
+        calls.contains(&install("c/d skills/a/SKILL.md@v1")),
         "gh calls: {calls}"
     );
     assert_eq!(marker(), "c/d|skills/a@v1");
@@ -964,7 +966,7 @@ fn changed_skill_source_reinstalls_from_the_new_source() {
     // Pinned: same pin and repository, different path.
     let calls = run("gh:c/d|other/a@v1");
     assert!(
-        calls.contains(&install("c/d other/a@v1")),
+        calls.contains(&install("c/d other/a/SKILL.md@v1")),
         "gh calls: {calls}"
     );
     assert_eq!(marker(), "c/d|other/a@v1");
@@ -972,7 +974,7 @@ fn changed_skill_source_reinstalls_from_the_new_source() {
     // Unpinned: a source change reinstalls instead of updating.
     let calls = run("gh:e/f|skills/a");
     assert!(
-        calls.contains(&install("e/f skills/a")),
+        calls.contains(&install("e/f skills/a/SKILL.md")),
         "gh calls: {calls}"
     );
     assert!(!calls.contains("skill update"), "gh calls: {calls}");
@@ -1118,7 +1120,7 @@ fn skills_dropped_from_config_are_reported_and_pruned_on_request() {
     // `gh skill install <repo> <path> ...` creates the skill directory.
     make_executable(
         &bin.join("gh"),
-        "#!/bin/sh\nif [ \"$1 $2\" = 'skill install' ]; then\n  d=\"$HOME/.claude/skills/${4##*/}\"\n  /bin/mkdir -p \"$d\" && echo skill > \"$d/SKILL.md\"\nfi\n",
+        "#!/bin/sh\nif [ \"$1 $2\" = 'skill install' ]; then\n  p=\"${4%/SKILL.md}\"; d=\"$HOME/.claude/skills/${p##*/}\"\n  /bin/mkdir -p \"$d\" && echo skill > \"$d/SKILL.md\"\nfi\n",
     );
     let run = |skills: &str, args: &[&str]| {
         fs::write(
@@ -1212,7 +1214,8 @@ fn skill_targets_are_passed_to_gh_verbatim() {
     let calls = run();
     assert!(!calls.contains("--dir"), "gh calls: {calls}");
     for agent in ["antigravity2.0", "universal", "amp"] {
-        let expected = format!("skill install o/r skills/a --agent {agent} --scope user --force");
+        let expected =
+            format!("skill install o/r skills/a/SKILL.md --agent {agent} --scope user --force");
         assert!(calls.contains(&expected), "gh calls: {calls}");
     }
 
@@ -1226,7 +1229,7 @@ fn skill_targets_are_passed_to_gh_verbatim() {
     assert_eq!(
         calls.lines().collect::<Vec<_>>(),
         [
-            "skill install o/r skills/a --agent amp --scope user --force",
+            "skill install o/r skills/a/SKILL.md --agent amp --scope user --force",
             "skill update a --all",
         ],
         "gh calls: {calls}"
@@ -1307,7 +1310,7 @@ fn project_refresh_installs_a_registered_projects_skills() {
     assert!(output.status.success(), "{output:?}");
     let calls = fs::read_to_string(&log).unwrap();
     assert!(
-        calls.contains("skill install owner/repo skills/x"),
+        calls.contains("skill install owner/repo skills/x/SKILL.md"),
         "gh calls: {calls}"
     );
 }
@@ -1347,7 +1350,7 @@ fn project_android_entries_do_not_conflict_with_same_named_gh_skills() {
     );
     let calls = fs::read_to_string(&log).unwrap_or_default();
     assert!(
-        calls.contains("skill install owner/repo skills/x"),
+        calls.contains("skill install owner/repo skills/x/SKILL.md"),
         "gh calls: {calls}"
     );
     assert!(!calls.contains("android/skills"), "gh calls: {calls}");

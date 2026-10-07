@@ -114,7 +114,12 @@ fn resolve_entries(
                     escape_control(&entry)
                 ));
             } else if !claim_android
-                || claim(&mut out, name, format!("{ANDROID_REPO}|{name}"), &entry)
+                || claim(
+                    &mut out,
+                    skill_name(name),
+                    format!("{ANDROID_REPO}|{name}"),
+                    &entry,
+                )
             {
                 out.android.push(name.into());
             }
@@ -151,7 +156,7 @@ fn parse_github(entry: &str) -> Option<(&str, &str, &str, Option<&str>)> {
 }
 
 /// Whether `entry` is a well-formed `owner/repo|path[@pin]` (optionally
-/// `gh:`-prefixed) or `android:name` skill entry, exactly as [`resolve`]
+/// `gh:`-prefixed) or `android:path` skill entry, exactly as [`resolve`]
 /// accepts it.
 pub fn valid_skill_entry(entry: &str) -> bool {
     match entry.strip_prefix("android:") {
@@ -194,11 +199,10 @@ fn valid_skill_path(path: &str) -> bool {
     path.split('/').all(valid_segment)
 }
 
-/// An `android:` entry is a bare skill name (never a path) that is used
-/// directly as a positional argument to `gh skill install`/`gh skill
-/// update`.
+/// An `android:` entry is a skill name or its path within android/skills
+/// (e.g. `jetpack-compose/adaptive`), validated like a GitHub skill path.
 fn valid_android_name(name: &str) -> bool {
-    valid_segment(name)
+    valid_skill_path(name)
 }
 
 /// `owner/repo`, where neither part may be flag-shaped or dot-only.
@@ -465,7 +469,7 @@ mod tests {
         }
     }
     #[test]
-    fn rejects_android_names_shaped_as_options_or_paths() {
+    fn rejects_android_entries_shaped_as_options_or_dot_paths() {
         let r = resolve(
             &BTreeMap::new(),
             &[],
@@ -473,11 +477,27 @@ mod tests {
                 "android:--help".into(),
                 "android:-x".into(),
                 "android:foo/--bad".into(),
+                "android:a/../b".into(),
                 "android:good-name".into(),
+                "android:jetpack-compose/adaptive".into(),
             ],
         );
-        assert_eq!(r.android, vec!["good-name"]);
-        assert_eq!(r.warnings.len(), 3);
+        assert_eq!(r.android, vec!["good-name", "jetpack-compose/adaptive"]);
+        assert_eq!(r.warnings.len(), 4);
+    }
+    #[test]
+    fn android_paths_claim_their_basename() {
+        let r = resolve(
+            &BTreeMap::new(),
+            &[],
+            &[
+                "android:system/edge-to-edge".into(),
+                "o/r|skills/edge-to-edge".into(),
+            ],
+        );
+        assert_eq!(r.android, vec!["system/edge-to-edge"]);
+        assert!(r.github.is_empty());
+        assert_eq!(r.conflicts.len(), 1);
     }
     #[test]
     fn deduplicates_by_target_directory_and_reports_conflicts() {

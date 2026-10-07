@@ -149,7 +149,7 @@ fn apply_groups(
         let entries = strings(value.clone(), source, name)?;
         if let Some(bad) = entries.iter().find(|e| !skills::valid_skill_entry(e)) {
             return Err(format!(
-                "manul: {source}: invalid skill entry '{}' in group '{name}' (expected 'owner/repo|path[@pin]' or 'android:name')",
+                "manul: {source}: invalid skill entry '{}' in group '{name}' (expected 'owner/repo|path[@pin]' or 'android:path')",
                 skills::escape_control(bad)
             ));
         }

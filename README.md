@@ -517,7 +517,10 @@ place and reported, and symlinks are never touched. With an unknown skill
 group or conflicting entries in the config it removes nothing.
 
 Skill entries are `owner/repo|path[@pin]` (a leading `gh:` is accepted but not
-needed) or `android:name`. Skill targets (`skill_targets`, `TARGETS`) are
+needed) or `android:path` (the skill's directory in the android/skills
+repository, e.g. `android:jetpack-compose/adaptive`). A path is passed to gh as
+`<path>/SKILL.md`, so it installs exactly that directory even from repositories
+that do not use the `skills/*/SKILL.md` layout. Skill targets (`skill_targets`, `TARGETS`) are
 passed verbatim to `gh skill install --agent <target> --scope user` (or
 `--scope project`), so any agent gh supports works; there are no aliases. The
 defaults are `claude-code`, `antigravity2.0` (`~/.gemini/config/skills`, read

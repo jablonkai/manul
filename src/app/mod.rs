@@ -104,6 +104,7 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
         xcode_done: handoff.done.xcode_done,
         chezmoi_done: handoff.done.chezmoi_done,
         global_skill_issues_reported: false,
+        brew_outdated: None,
     };
     // Like a failed step, a registry error is recorded for the summary but
     // must not stop the selected steps from running. A resumed process skips
@@ -126,6 +127,7 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
             &options.only,
             &options.skip,
             configured_step_disabled(&app.config, step.id),
+            options.only_from_alias.contains(step.id),
         ) {
             app.runner.step(step.title);
             app.run_step(step.id);
@@ -167,6 +169,10 @@ struct App {
     /// malformed entries were reported, so `skills` and `android-skills`
     /// (which resolve the same config) report each problem only once.
     global_skill_issues_reported: bool,
+    /// `brew outdated` snapshot, queried at most once per run and shared by
+    /// `brew-update`, `brew-upgrade` and `brew-casks`; `Some(None)` records
+    /// a failed query.
+    brew_outdated: Option<Option<steps::brew::BrewOutdated>>,
 }
 
 impl App {

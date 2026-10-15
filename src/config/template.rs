@@ -34,7 +34,7 @@ pub const USER_CONFIG_TEMPLATE: &str = r#"# manul user config (TOML)
 #taps = ["tw93/tap"]
 #brews = ["jq", "ffmpeg"]
 #casks = ["visual-studio-code"]
-#mas = ["497799835"]
+#mas = ["497799835"] # numeric App Store ids from `mas list`
 #vscode = ["editorconfig.editorconfig"]
 #whalebrew = ["whalebrew/wget"]
 

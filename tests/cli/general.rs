@@ -529,7 +529,7 @@ fn config_rejects_unknown_arguments_without_opening_the_editor() {
 }
 
 #[test]
-fn legacy_brew_alias_selects_four_steps_but_not_doctor() {
+fn brew_alias_selects_enabled_brew_steps_without_warning() {
     let dir = tempfile::tempdir().unwrap();
     let output = manul()
         .env("MANUL_CONFIG_DIR", dir.path())
@@ -540,15 +540,57 @@ fn legacy_brew_alias_selects_four_steps_but_not_doctor() {
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     for title in [
+        "Packages: install all configured Homebrew",
         "Homebrew: refresh metadata",
         "Homebrew: upgrade formulae",
-        "Homebrew: upgrade casks",
-        "Homebrew: remove all cached downloads",
+        "Mac App Store: update configured apps",
+        "Visual Studio Code: update configured extensions",
+        "Whalebrew: update configured images",
     ] {
         assert!(stdout.contains(title), "missing {title}");
     }
+    // Default-disabled steps stay off when selected only through the alias.
+    for title in [
+        "Homebrew: upgrade casks",
+        "Homebrew: remove all cached downloads",
+        "diagnostic checks",
+    ] {
+        assert!(!stdout.contains(title), "unexpected {title}");
+    }
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("deprecated"));
+
+    // Naming a disabled step individually still runs it.
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", dir.path())
+        .env("PATH", "")
+        .args(["--dry-run", "--only", "brew,brew-cleanup"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Homebrew: remove all cached downloads"));
     assert!(!stdout.contains("diagnostic checks"));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("deprecated"));
+}
+
+#[test]
+fn brew_alias_skip_skips_every_brew_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", dir.path())
+        .env("PATH", "")
+        .args([
+            "--dry-run",
+            "--only",
+            "brew-install,brew-mas,rust",
+            "--skip",
+            "brew",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("Packages: install all configured Homebrew"));
+    assert!(!stdout.contains("Mac App Store"));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("deprecated"));
 }
 
 #[test]

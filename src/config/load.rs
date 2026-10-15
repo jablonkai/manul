@@ -370,6 +370,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn brew_mas_entries_must_be_numeric_ids() {
+        let err = Config::default()
+            .apply_str("[brew]\nmas = [\"Xcode\"]", "x")
+            .unwrap_err();
+        assert!(err.contains("invalid [brew] mas entry 'Xcode'"), "{err}");
+        let mut c = Config::default();
+        c.apply_str("[brew]\nmas = [\"497799835\"]", "x").unwrap();
+        assert_eq!(c.brew_mas, ["497799835"]);
+    }
+
+    #[test]
     fn rejects_unknown_key() {
         assert!(Config::default().apply_str("wat = []", "x").is_err());
         assert!(Config::default().apply_str("skip_steps = []", "x").is_err());

@@ -2,7 +2,7 @@ use crate::config::Config;
 use crate::config::load::{string, strings};
 use crate::config::validate::{
     XCODE_RUNTIME_PLATFORMS, cargo_tool_spec, normalize_python_name, npm_package_name,
-    uv_tool_name, valid_brew_package, valid_sdkman_candidate, validate_chezmoi_repo,
+    uv_tool_name, valid_brew_package, valid_mas_id, valid_sdkman_candidate, validate_chezmoi_repo,
     validate_xcode_version, xcode_runtime_key,
 };
 
@@ -33,6 +33,13 @@ impl Config {
                 let bad = values.iter().find(|v| !valid_brew_package(v)).unwrap();
                 return Err(format!(
                     "manul: {source}: invalid Homebrew package name '{bad}'"
+                ));
+            }
+            if key == "mas"
+                && let Some(bad) = values.iter().find(|v| !valid_mas_id(v))
+            {
+                return Err(format!(
+                    "manul: {source}: invalid [brew] mas entry '{bad}'; use the numeric App Store id"
                 ));
             }
             match key.as_str() {

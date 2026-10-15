@@ -192,7 +192,7 @@ steps = [
 #taps = ["tw93/tap"]
 #brews = ["jq", "ffmpeg", "tw93/tap/mole"]
 #casks = ["visual-studio-code", "docker"]
-#mas = ["497799835"]
+#mas = ["497799835"] # numeric App Store ids from `mas list`
 #vscode = ["editorconfig.editorconfig"]
 #whalebrew = ["whalebrew/wget"]
 

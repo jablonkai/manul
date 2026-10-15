@@ -344,6 +344,7 @@ echo "${MANUL_TEST_ACTUAL_SHA:-0000000000000000000000000000000000000000000000000
                 xcode_done: false,
                 chezmoi_done: false,
                 global_skill_issues_reported: false,
+                brew_outdated: None,
             }
         }
 

@@ -1,0 +1,109 @@
+# Spec Delta
+
+## Purpose
+
+Defines how manul installs, updates and removes the Homebrew-managed packages
+listed in `[brew]` (taps, formulae, casks, Mac App Store apps, VS Code
+extensions, Whalebrew images) and how it reports them.
+
+## ADDED Requirements
+
+### Requirement: Mac App Store entries are numeric ids
+Every `[brew] mas` config entry and every `manul brew ... mas PACKAGE`
+argument SHALL be a non-empty string of ASCII digits; anything else SHALL be
+rejected before any command runs.
+
+#### Scenario: App name instead of id in config
+- **WHEN** the user config sets `[brew] mas = ["Xcode"]`
+- **THEN** loading the config fails with an error naming the invalid `mas` entry
+
+#### Scenario: Valid id
+- **WHEN** the user config sets `[brew] mas = ["497799835"]`
+- **THEN** the config loads and `brew-install` checks that id against `mas list`
+
+### Requirement: Tap installed-check is case-insensitive
+`brew-install` SHALL treat a configured tap as installed when `brew tap`
+lists it under any letter case.
+
+#### Scenario: Mixed-case tap
+- **WHEN** the config lists `User/Tap` and `brew tap` prints `user/tap`
+- **THEN** `brew-install` reports the tap as already installed and does not run `brew tap`
+
+### Requirement: Taps are managed by manul brew
+`manul brew install tap USER/REPO` SHALL run `brew tap USER/REPO` and, on
+success, add it to `[brew] taps`. `manul brew uninstall tap USER/REPO` SHALL
+run `brew untap USER/REPO` when tapped and, on success, remove it from
+`[brew] taps`. Tap names SHALL have exactly one `/`. `update` SHALL reject
+the `tap` type.
+
+#### Scenario: Add a tap
+- **WHEN** the user runs `manul brew install --tap tw93/tap`
+- **THEN** `brew tap tw93/tap` runs and `tw93/tap` is saved in `[brew] taps`
+
+#### Scenario: Untap fails
+- **WHEN** `brew untap` exits non-zero
+- **THEN** the config is not changed and manul exits non-zero
+
+#### Scenario: Malformed tap
+- **WHEN** the user runs `manul brew install tap tw93/tap/mole`
+- **THEN** manul rejects the tap name without running `brew`
+
+### Requirement: Outdated packages are queried once per run
+A run SHALL query `brew outdated` at most once. `brew-update` SHALL print the
+outdated formulae and casks (pinned ones marked), and `brew-upgrade` and
+`brew-casks` SHALL reuse that result for their summaries. Dry-run SHALL NOT
+query.
+
+#### Scenario: Full run
+- **WHEN** `brew-update`, `brew-upgrade` and `brew-casks` all run
+- **THEN** `brew outdated` is invoked exactly once
+
+#### Scenario: Upgrade without update
+- **WHEN** only `brew-upgrade` runs
+- **THEN** it queries `brew outdated` itself, once
+
+### Requirement: Pinned formulae are reported as pinned
+Outdated pinned formulae SHALL appear in the final summary as pinned and not
+upgraded, and SHALL NOT be listed as upgraded.
+
+#### Scenario: One pinned, one outdated
+- **WHEN** `jq` is outdated and pinned and `ffmpeg` is outdated
+- **THEN** the summary lists `ffmpeg` as upgraded and `jq` as pinned
+
+### Requirement: Cask upgrade dry-run describes its real scope
+In dry-run, `brew-casks` SHALL describe the work as upgrading all installed
+casks, not configured casks.
+
+#### Scenario: Dry-run label
+- **WHEN** the user runs `manul -n --only brew-casks`
+- **THEN** the summary item reads "installed casks"
+
+### Requirement: VS Code extensions update in one invocation
+`brew-vscode` SHALL update all installed configured extensions with a single
+`code` invocation, passing `--install-extension ID` per extension and
+`--force` once.
+
+#### Scenario: Two extensions
+- **WHEN** two configured extensions are installed
+- **THEN** exactly one `code` process runs, with both ids, and the summary lists both
+
+#### Scenario: Nothing installed
+- **WHEN** no configured extension is installed
+- **THEN** no `code` process runs and each is skipped as not installed
+
+### Requirement: Whalebrew updates require a running Docker daemon
+`brew-whalebrew` SHALL check once that the Docker daemon is reachable
+(`docker info`) and, if not, record a single skip with that reason instead
+of pulling images.
+
+#### Scenario: Docker not running
+- **WHEN** `docker info` exits non-zero
+- **THEN** `brew-whalebrew` records one skip "Docker daemon not running" and runs no `docker pull`
+
+### Requirement: Mac App Store updates use the supported mas verb
+`brew-mas` and `manul brew update mas ID` SHALL invoke the per-app update
+subcommand supported by current `mas` releases.
+
+#### Scenario: Update one app
+- **WHEN** `brew-mas` runs with an installed configured id
+- **THEN** manul runs `mas` with the supported update subcommand and that id

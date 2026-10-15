@@ -5,6 +5,7 @@ use crate::app::steps::brew::{
 };
 use crate::config::{
     Config, USER_CONFIG_TEMPLATE, is_root_key, normalize_legacy_brew_toml, valid_brew_package,
+    valid_mas_id,
 };
 use crate::runner::have;
 use std::fs;
@@ -14,7 +15,7 @@ use toml_edit::{Array, DocumentMut, Item, Table, Value};
 
 pub(crate) fn brew_command(config: &mut Config, args: &[String]) -> Result<i32, String> {
     let usage = "usage: manul brew install|update|uninstall [--]TYPE PACKAGE\n\
-                 TYPE: brew|formula|cask|mas|vscode|whalebrew\n\
+                 TYPE: brew|formula|cask|tap|mas|vscode|whalebrew (tap: install|uninstall USER/REPO)\n\
                  the TYPE argument may omit --; formulae and casks also support the legacy PACKAGE-only form";
     let (action, kind, package) = match args {
         [action, package] => (action.as_str(), "auto", package),
@@ -22,7 +23,7 @@ pub(crate) fn brew_command(config: &mut Config, args: &[String]) -> Result<i32, 
             let kind = kind.strip_prefix("--").unwrap_or(kind);
             if !matches!(
                 kind,
-                "brew" | "formula" | "cask" | "mas" | "vscode" | "whalebrew"
+                "brew" | "formula" | "cask" | "tap" | "mas" | "vscode" | "whalebrew"
             ) {
                 return Err(usage.into());
             }
@@ -30,18 +31,30 @@ pub(crate) fn brew_command(config: &mut Config, args: &[String]) -> Result<i32, 
         }
         _ => return Err(usage.into()),
     };
-    if !matches!(action, "install" | "update" | "uninstall") {
+    if !matches!(action, "install" | "update" | "uninstall")
+        || (kind == "tap" && action == "update")
+    {
         return Err(usage.into());
     }
     if !valid_brew_package(package) {
         return Err(format!("error: invalid package name: {package}"));
+    }
+    if kind == "tap" && package.matches('/').count() != 1 {
+        return Err(format!(
+            "error: invalid tap name: {package} (use USER/REPO)"
+        ));
+    }
+    if kind == "mas" && !valid_mas_id(package) {
+        return Err(format!(
+            "error: invalid Mac App Store id: {package} (use the numeric id from `mas list`)"
+        ));
     }
     let kind = if kind == "formula" { "brew" } else { kind };
     if kind == "whalebrew" && !have("whalebrew") {
         return Err("error: whalebrew is not installed".into());
     }
     let required = match (kind, action) {
-        ("auto" | "brew" | "cask", _) => "brew",
+        ("auto" | "brew" | "cask" | "tap", _) => "brew",
         ("vscode", _) => "code",
         ("whalebrew", "update") => "docker",
         (other, _) => other,
@@ -99,7 +112,7 @@ pub(crate) fn brew_command(config: &mut Config, args: &[String]) -> Result<i32, 
 fn managed_item_installed(kind: &str, package: &str) -> bool {
     match kind {
         "auto" => brew_item_installed("package", package),
-        "brew" | "cask" => brew_item_installed(kind, package),
+        "tap" | "brew" | "cask" => brew_item_installed(kind, package),
         "mas" => mas_app_installed(package),
         "vscode" => vscode_extension_installed(package),
         "whalebrew" => whalebrew_installed_command(package).is_some(),
@@ -135,8 +148,9 @@ fn managed_item_command(action: &str, kind: &str, package: &str) -> Result<bool,
 /// Whether config entry `item` names the same `kind` package as `package`.
 /// Homebrew names are case-insensitive, and a tap-qualified entry
 /// (`user/tap/name`) matches its bare name (`name`) and vice versa; two
-/// different fully qualified names never match. VS Code extension ids are
-/// case-insensitive (as in the installed check); other kinds compare exactly.
+/// different fully qualified names never match. Taps and VS Code extension ids
+/// are case-insensitive (as in the installed checks); other kinds compare
+/// exactly.
 fn same_package(kind: &str, item: &str, package: &str) -> bool {
     match kind {
         "brew" | "cask" | "auto" => {
@@ -146,7 +160,7 @@ fn same_package(kind: &str, item: &str, package: &str) -> bool {
             let short = |name: &str| name.rsplit('/').next().unwrap_or(name).to_owned();
             short(item).eq_ignore_ascii_case(&short(package))
         }
-        "vscode" => item.eq_ignore_ascii_case(package),
+        "tap" | "vscode" => item.eq_ignore_ascii_case(package),
         _ => item == package,
     }
 }
@@ -154,6 +168,7 @@ fn same_package(kind: &str, item: &str, package: &str) -> bool {
 fn config_contains(config: &Config, kind: &str, package: &str) -> bool {
     let has = |items: &[String]| items.iter().any(|item| same_package(kind, item, package));
     match kind {
+        "tap" => has(&config.brew_taps),
         "brew" => has(&config.brew_brews) || has(&config.legacy_brew_packages),
         "cask" => has(&config.brew_casks) || has(&config.legacy_brew_packages),
         "mas" => has(&config.brew_mas),
@@ -165,6 +180,7 @@ fn config_contains(config: &Config, kind: &str, package: &str) -> bool {
 
 fn config_add(config: &mut Config, kind: &str, package: String) {
     match kind {
+        "tap" => config.brew_taps.push(package),
         "brew" => config.brew_brews.push(package),
         "cask" => config.brew_casks.push(package),
         "mas" => config.brew_mas.push(package),
@@ -175,7 +191,8 @@ fn config_add(config: &mut Config, kind: &str, package: String) {
 }
 
 fn config_remove(config: &mut Config, kind: &str, package: &str) -> bool {
-    let before = config.brew_brews.len()
+    let before = config.brew_taps.len()
+        + config.brew_brews.len()
         + config.brew_casks.len()
         + config.brew_mas.len()
         + config.brew_vscode.len()
@@ -193,6 +210,7 @@ fn config_remove(config: &mut Config, kind: &str, package: &str) -> bool {
             drop(&mut config.brew_casks);
             drop(&mut config.legacy_brew_packages);
         }
+        "tap" => drop(&mut config.brew_taps),
         "mas" => drop(&mut config.brew_mas),
         "vscode" => drop(&mut config.brew_vscode),
         "whalebrew" => drop(&mut config.brew_whalebrew),
@@ -204,7 +222,8 @@ fn config_remove(config: &mut Config, kind: &str, package: &str) -> bool {
         _ => {}
     }
     before
-        != config.brew_brews.len()
+        != config.brew_taps.len()
+            + config.brew_brews.len()
             + config.brew_casks.len()
             + config.brew_mas.len()
             + config.brew_vscode.len()

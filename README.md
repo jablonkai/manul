@@ -126,8 +126,8 @@ base = ["owner/repo|skills/another-skill"]
 
 `steps` controls execution order and enablement. Listed steps run first in the
 given order; unlisted steps retain their built-in relative order afterward.
-Explicit step selection with `manul <step>` or `--only` still overrides config
-disablement. Without a `steps` setting, the recommended order and enablement
+A step named individually with `manul <step>` or `--only` still overrides
+config disablement; steps selected through the `brew` alias do not. Without a `steps` setting, the recommended order and enablement
 from `config.example.toml` are used.
 
 See `config.example.toml` for every supported key. The legacy
@@ -149,6 +149,8 @@ manul brew install cask visual-studio-code
 manul brew install --cask visual-studio-code
 manul brew update vscode editorconfig.editorconfig
 manul brew uninstall whalebrew whalebrew/wget
+manul brew install tap tw93/tap
+manul brew uninstall --tap tw93/tap
 ```
 
 Configuration changes are written only after the package-manager operation
@@ -156,12 +158,15 @@ succeeds. The `[brew]` table is edited in place: comments and other settings
 are kept, and only the changed list is written. Each list replaces its
 built-in default, so the first change to a list that has defaults (`taps`,
 `brews`) records the defaults plus your change. Config entries are matched by name: a short formula or cask name
-matches its tap-qualified entry (`mole` matches `tw93/tap/mole`), and VS Code
-extension ids match case-insensitively.
+matches its tap-qualified entry (`mole` matches `tw93/tap/mole`), and taps and
+VS Code extension ids match case-insensitively.
 Every explicit package type accepts both `TYPE` and `--TYPE` (for example,
-`cask`/`--cask`, `mas`/`--mas`, `vscode`/`--vscode`, and
+`cask`/`--cask`, `tap`/`--tap`, `mas`/`--mas`, `vscode`/`--vscode`, and
 `whalebrew`/`--whalebrew`). The type is optional for formulae and casks, and
-required for Mac App Store apps, VS Code extensions, and Whalebrew images.
+required for taps, Mac App Store apps, VS Code extensions, and Whalebrew
+images. Taps support only `install` (`brew tap`) and `uninstall`
+(`brew untap`) and must be `USER/REPO`. Mac App Store entries must be the
+numeric App Store id shown by `mas list`; app names are rejected.
 
 ## Steps
 
@@ -171,17 +176,20 @@ split into independent steps:
 | Step | Default | Behavior |
 |---|---|---|
 | `brew-install` | yes | Installs all missing configured package types. |
-| `brew-update` | yes | Runs `brew update --verbose` and `brew outdated --verbose`. |
-| `brew-upgrade` | yes | Upgrades formulae and suppresses implicit cleanup. |
+| `brew-update` | yes | Runs `brew update --verbose` and lists outdated packages (pinned ones marked) from one `brew outdated --json=v2` query that the upgrade steps reuse. |
+| `brew-upgrade` | yes | Upgrades formulae and suppresses implicit cleanup; the summary lists pinned formulae separately. |
 | `brew-casks` | opt-in | Safely upgrades non-greedy casks without quitting apps. |
 | `brew-mas` | yes | Updates configured Mac App Store apps with `mas`. |
-| `brew-vscode` | yes | Updates configured VS Code extensions. |
-| `brew-whalebrew` | yes | Pulls newer images for configured Whalebrew packages. |
+| `brew-vscode` | yes | Updates installed configured VS Code extensions in one `code` invocation. |
+| `brew-whalebrew` | yes | Pulls newer images for configured Whalebrew packages; skipped when the Docker daemon is not running. |
 | `brew-cleanup` | opt-in | Runs `brew cleanup --prune=all`. |
 | `brew-doctor` | opt-in | Runs diagnostics separately. |
 
-The deprecated `brew` step alias expands to update, formula upgrade, cask
-upgrade, and cleanup; it intentionally excludes `brew-doctor`.
+The `brew` step alias expands to every `brew-*` step. `--skip brew` skips all
+of them. `--only brew` selects all of them but still honors `enabled = false`
+in the config, so opt-in steps such as `brew-casks`, `brew-cleanup` and
+`brew-doctor` stay off unless enabled or named individually
+(`--only brew,brew-cleanup`).
 
 [Mole](https://mole.fit) (`mo`, installed from `tw93/tap/mole`) is split into
 independent steps, mirroring the CleanMyMac CLI and Homebrew splits. Each step

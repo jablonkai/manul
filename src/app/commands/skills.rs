@@ -20,7 +20,10 @@ pub(crate) fn skills_command(config: &Config, args: &[String]) -> Result<i32, St
     }
     let home = home_dir()?;
     let mut runner = Runner::new(dry_run);
-    runner.step("Agent skills: prune skills removed from config");
+    runner.step(
+        "Agent skills: prune skills removed from config",
+        crate::app::steps::CLAUDE,
+    );
     match configured_skill_dirs(config, &home) {
         Ok(configured) => prune_skills(
             &mut runner,

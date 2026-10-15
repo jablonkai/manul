@@ -20,7 +20,10 @@ pub(crate) fn agents_command(config: &Config, args: &[String]) -> Result<i32, St
     }
     let home = home_dir()?;
     let mut runner = Runner::new(dry_run);
-    runner.step("Custom agents: prune agents removed from config");
+    runner.step(
+        "Custom agents: prune agents removed from config",
+        crate::app::steps::CLAUDE,
+    );
     prune_agents(
         &mut runner,
         &home.join(AGENTS_DIR),

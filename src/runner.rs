@@ -43,8 +43,13 @@ pub struct Runner {
     brew_summary: Vec<BrewSummaryEntry>,
     hidden_summary_indexes: Vec<usize>,
     color: bool,
+    truecolor: bool,
     step: usize,
 }
+
+/// A 24-bit color, used for brand-colored step headers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Rgb(pub u8, pub u8, pub u8);
 
 impl Runner {
     pub fn new(dry_run: bool) -> Self {
@@ -56,17 +61,23 @@ impl Runner {
             brew_summary: Vec::new(),
             hidden_summary_indexes: Vec::new(),
             color: io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none(),
+            truecolor: is_truecolor(std::env::var_os("COLORTERM").as_deref()),
             step: 0,
         }
     }
-    pub fn step(&mut self, title: &str) {
+    /// Prints the numbered header for the next step, bold in `color` (the
+    /// step's brand color) or in the default cyan when it has none.
+    pub fn step(&mut self, title: &str, color: Option<Rgb>) {
         self.step += 1;
         println!("\n────────────────────────────────────────────────────────────────────────");
-        println!(
-            "{}",
-            self.style("1;36", &format!("▶ [{}] {title}", self.step))
-        );
+        println!("{}", self.header_line(title, color));
         println!("────────────────────────────────────────────────────────────────────────");
+    }
+    fn header_line(&self, title: &str, color: Option<Rgb>) -> String {
+        self.style(
+            &header_code(color, self.truecolor),
+            &format!("▶ [{}] {title}", self.step),
+        )
     }
     pub fn skip(&mut self, label: impl Into<String>, reason: impl Into<String>) {
         let (label, reason) = (label.into(), reason.into());
@@ -361,6 +372,61 @@ impl Runner {
     }
 }
 
+/// `COLORTERM=truecolor` (or `24bit`) advertises 24-bit color support.
+fn is_truecolor(colorterm: Option<&OsStr>) -> bool {
+    colorterm
+        .and_then(OsStr::to_str)
+        .is_some_and(|v| v.eq_ignore_ascii_case("truecolor") || v.eq_ignore_ascii_case("24bit"))
+}
+
+/// The SGR parameters for a step header: exact RGB on truecolor terminals,
+/// otherwise the nearest 256-color palette entry; bold cyan without a color.
+fn header_code(color: Option<Rgb>, truecolor: bool) -> String {
+    match color {
+        None => "1;36".to_owned(),
+        Some(Rgb(r, g, b)) if truecolor => format!("1;38;2;{r};{g};{b}"),
+        Some(rgb) => format!("1;38;5;{}", ansi256(rgb)),
+    }
+}
+
+/// The xterm 256-color palette entry closest to `rgb`: the nearest point of
+/// the 6×6×6 color cube or of the 24-step grayscale ramp, whichever is
+/// closer by squared RGB distance.
+fn ansi256(Rgb(r, g, b): Rgb) -> u8 {
+    const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+    let cube = |v: u8| -> u8 {
+        match v {
+            0..48 => 0,
+            48..115 => 1,
+            _ => (v - 35) / 40,
+        }
+    };
+    let dist = |(x, y, z): (u8, u8, u8)| -> u32 {
+        [(r, x), (g, y), (b, z)]
+            .iter()
+            .map(|&(a, c)| (i32::from(a) - i32::from(c)).pow(2) as u32)
+            .sum()
+    };
+    let (cr, cg, cb) = (cube(r), cube(g), cube(b));
+    let cube_rgb = (
+        LEVELS[usize::from(cr)],
+        LEVELS[usize::from(cg)],
+        LEVELS[usize::from(cb)],
+    );
+    let avg = (u32::from(r) + u32::from(g) + u32::from(b)) / 3;
+    let gray = if avg > 238 {
+        23
+    } else {
+        avg.saturating_sub(3) / 10
+    } as u8;
+    let gray_value = 8 + 10 * gray;
+    if dist((gray_value, gray_value, gray_value)) < dist(cube_rgb) {
+        232 + gray
+    } else {
+        16 + 36 * cr + 6 * cg + cb
+    }
+}
+
 fn result_style(kind: ResultKind) -> (&'static str, &'static str) {
     match kind {
         ResultKind::Ok => ("✓", "32"),
@@ -395,6 +461,49 @@ pub fn have(program: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ansi256_picks_the_nearest_cube_or_gray_entry() {
+        assert_eq!(ansi256(Rgb(0xFF, 0x00, 0x00)), 196);
+        assert_eq!(ansi256(Rgb(0x80, 0x80, 0x80)), 244);
+        assert_eq!(ansi256(Rgb(0xCB, 0x38, 0x37)), 167);
+        assert_eq!(ansi256(Rgb(0x00, 0x00, 0x00)), 16);
+        assert_eq!(ansi256(Rgb(0xFF, 0xFF, 0xFF)), 231);
+    }
+
+    #[test]
+    fn truecolor_is_detected_from_colorterm() {
+        assert!(is_truecolor(Some(OsStr::new("truecolor"))));
+        assert!(is_truecolor(Some(OsStr::new("24bit"))));
+        assert!(is_truecolor(Some(OsStr::new("TrueColor"))));
+        assert!(!is_truecolor(Some(OsStr::new("yes"))));
+        assert!(!is_truecolor(Some(OsStr::new(""))));
+        assert!(!is_truecolor(None));
+    }
+
+    #[test]
+    fn step_header_uses_brand_color_fallback_or_plain_text() {
+        let mut runner = Runner::new(true);
+        runner.step = 3;
+        let npm = Some(Rgb(0xCB, 0x38, 0x37));
+        runner.color = false;
+        runner.truecolor = true;
+        assert_eq!(runner.header_line("npm tools", npm), "▶ [3] npm tools");
+        runner.color = true;
+        assert_eq!(
+            runner.header_line("npm tools", npm),
+            "\x1b[1;38;2;203;56;55m▶ [3] npm tools\x1b[0m"
+        );
+        runner.truecolor = false;
+        assert_eq!(
+            runner.header_line("npm tools", npm),
+            "\x1b[1;38;5;167m▶ [3] npm tools\x1b[0m"
+        );
+        assert_eq!(
+            runner.header_line("mo: clean", None),
+            "\x1b[1;36m▶ [3] mo: clean\x1b[0m"
+        );
+    }
 
     #[test]
     fn fail_sets_the_flag_and_records_exactly_one_failed_result() {

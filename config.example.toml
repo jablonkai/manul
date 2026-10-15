@@ -52,6 +52,7 @@ steps = [
   { id = "cleanmymac-clean", enabled = true }, # Scan and review system and developer junk with CleanMyMac CLI.
   { id = "cleanmymac-optimize", enabled = true }, # Run all CleanMyMac CLI maintenance tasks.
   { id = "macos", enabled = true }, # Check (never install) pending macOS system updates.
+  { id = "brew-autoremove", enabled = false }, # Remove orphaned Homebrew dependencies (`brew autoremove`).
   { id = "brew-cleanup", enabled = false }, # Remove all cached Homebrew downloads.
   { id = "brew-doctor", enabled = false }, # Run Homebrew diagnostic checks.
   { id = "cleanup", enabled = false }, # Clean package-manager and developer caches.
@@ -195,6 +196,11 @@ steps = [
 #mas = ["497799835"] # numeric App Store ids from `mas list`
 #vscode = ["editorconfig.editorconfig"]
 #whalebrew = ["whalebrew/wget"]
+# Which casks the opt-in `brew-casks` step upgrades: "all" installed casks
+# (default) or only the "configured" ones listed in `casks`.
+#cask_upgrade = "all"
+# Also upgrade casks that update themselves (`brew upgrade --cask --greedy`).
+#cask_greedy = false
 
 # ---------------------------------------------------------------------------
 # Cargo-installed binaries — used by the opt-in `cargo-tools` step

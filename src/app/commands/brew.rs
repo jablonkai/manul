@@ -1,3 +1,4 @@
+use crate::app::commands::drift::drift_command;
 use crate::app::paths::write_atomic;
 use crate::app::steps::brew::{
     PackageAction, brew_item_installed, mas_app_installed, package_argv,
@@ -15,8 +16,16 @@ use toml_edit::{Array, DocumentMut, Item, Table, Value};
 
 pub(crate) fn brew_command(config: &mut Config, args: &[String]) -> Result<i32, String> {
     let usage = "usage: manul brew install|update|uninstall [--]TYPE PACKAGE\n\
+                 \x20      manul brew drift\n\
                  TYPE: brew|formula|cask|tap|mas|vscode|whalebrew (tap: install|uninstall USER/REPO)\n\
-                 the TYPE argument may omit --; formulae and casks also support the legacy PACKAGE-only form";
+                 the TYPE argument may omit --; formulae and casks also support the legacy PACKAGE-only form\n\
+                 drift lists installed packages that are not in the [brew] config";
+    if args.first().map(String::as_str) == Some("drift") {
+        if args.len() != 1 {
+            return Err(usage.into());
+        }
+        return drift_command(config);
+    }
     let (action, kind, package) = match args {
         [action, package] => (action.as_str(), "auto", package),
         [action, kind, package] => {
@@ -64,7 +73,7 @@ pub(crate) fn brew_command(config: &mut Config, args: &[String]) -> Result<i32, 
     }
     let installed = managed_item_installed(kind, package);
     if action == "install" {
-        if !installed && !managed_item_command("install", kind, package)? {
+        if !installed && !managed_item_command("install", kind, package, config.brew_cask_greedy)? {
             return Ok(1);
         }
         let saved_kind = if kind == "auto" {
@@ -92,11 +101,12 @@ pub(crate) fn brew_command(config: &mut Config, args: &[String]) -> Result<i32, 
         } else {
             kind
         };
-        if !managed_item_command("update", update_kind, package)? {
+        if !managed_item_command("update", update_kind, package, config.brew_cask_greedy)? {
             return Ok(1);
         }
     } else if action == "uninstall" {
-        if installed && !managed_item_command("uninstall", kind, package)? {
+        if installed && !managed_item_command("uninstall", kind, package, config.brew_cask_greedy)?
+        {
             return Ok(1);
         }
         if config_remove(config, kind, package) {
@@ -120,7 +130,12 @@ fn managed_item_installed(kind: &str, package: &str) -> bool {
     }
 }
 
-fn managed_item_command(action: &str, kind: &str, package: &str) -> Result<bool, String> {
+fn managed_item_command(
+    action: &str,
+    kind: &str,
+    package: &str,
+    cask_greedy: bool,
+) -> Result<bool, String> {
     let action = match action {
         "install" => PackageAction::Install,
         "update" => PackageAction::Update,
@@ -135,7 +150,7 @@ fn managed_item_command(action: &str, kind: &str, package: &str) -> Result<bool,
     } else {
         package
     };
-    let (program, args) = package_argv(action, kind, package)
+    let (program, args) = package_argv(action, kind, package, cask_greedy)
         .ok_or_else(|| "error: unsupported package operation".to_owned())?;
     let mut command = Command::new(program);
     command.args(args);

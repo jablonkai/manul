@@ -917,3 +917,249 @@ fn dry_run_does_not_query_outdated_and_labels_all_installed_casks() {
     );
     assert!(!summary.contains("configured casks"));
 }
+
+#[cfg(unix)]
+fn run_brew_casks(config_toml: &str, outdated_json: &str, extra: &[&str]) -> (String, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let log = dir.path().join("brew.log");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(
+        &bin.join("brew"),
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> \"$MANUL_TEST_LOG\"\nif [ \"$1\" = outdated ]; then printf '%s' '{outdated_json}'; fi\nexit 0\n"
+        ),
+    );
+    fs::write(config.join("config.toml"), config_toml).unwrap();
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("PATH", &bin)
+        .args(extra)
+        .args(["--only", "brew-casks"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let summary = stdout.split("\nSummary\n").nth(1).unwrap().to_owned();
+    (fs::read_to_string(&log).unwrap_or_default(), summary)
+}
+
+#[cfg(unix)]
+#[test]
+fn configured_cask_scope_upgrades_only_configured_outdated_casks() {
+    let (log, summary) = run_brew_casks(
+        "[brew]\ncasks = [\"docker\"]\ncask_upgrade = \"configured\"\n",
+        r#"{"formulae":[],"casks":[{"name":"docker","installed_versions":"4.0","current_version":"4.1"},{"name":"iterm2","installed_versions":"3.4","current_version":"3.5"}]}"#,
+        &[],
+    );
+    let upgrades: Vec<&str> = log.lines().filter(|l| l.starts_with("upgrade")).collect();
+    assert_eq!(
+        upgrades,
+        ["upgrade --cask --yes --no-quit --verbose docker"],
+        "{log}"
+    );
+    assert!(summary.contains("Brew upgraded: docker"), "{summary}");
+    assert!(!summary.contains("iterm2"), "{summary}");
+}
+
+#[cfg(unix)]
+#[test]
+fn configured_cask_scope_runs_nothing_when_no_configured_cask_is_outdated() {
+    let (log, summary) = run_brew_casks(
+        "[brew]\ncasks = [\"docker\"]\ncask_upgrade = \"configured\"\n",
+        r#"{"formulae":[],"casks":[{"name":"iterm2","installed_versions":"3.4","current_version":"3.5"}]}"#,
+        &[],
+    );
+    assert!(!log.lines().any(|l| l.starts_with("upgrade")), "{log}");
+    assert!(
+        summary.contains("Brew upgraded: no outdated casks"),
+        "{summary}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn greedy_cask_upgrades_pass_greedy() {
+    let (log, _) = run_brew_casks(
+        "[brew]\ncask_greedy = true\n",
+        r#"{"formulae":[],"casks":[]}"#,
+        &[],
+    );
+    assert!(
+        log.lines()
+            .any(|l| l == "upgrade --cask --yes --no-quit --greedy --verbose"),
+        "{log}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn cask_dry_run_labels_follow_scope_and_greedy() {
+    let (_, summary) = run_brew_casks(
+        "[brew]\ncask_upgrade = \"configured\"\n",
+        "{}",
+        &["--dry-run"],
+    );
+    assert!(
+        summary.contains("Brew would upgrade: configured casks"),
+        "{summary}"
+    );
+    let (_, summary) = run_brew_casks("[brew]\ncask_greedy = true\n", "{}", &["--dry-run"]);
+    assert!(
+        summary.contains("Brew would upgrade: installed casks (greedy)"),
+        "{summary}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn brew_autoremove_is_opt_in_and_runs_when_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let log = dir.path().join("brew.log");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(
+        &bin.join("brew"),
+        "#!/bin/sh\necho \"$*\" >> \"$MANUL_TEST_LOG\"\nif [ \"$1\" = outdated ]; then printf '%s' '{\"formulae\":[],\"casks\":[]}'; fi\nexit 0\n",
+    );
+    let run = |only: &str| {
+        let _ = fs::remove_file(&log);
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("MANUL_TEST_LOG", &log)
+            .env("PATH", &bin)
+            .args(["--only", only])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        fs::read_to_string(&log).unwrap_or_default()
+    };
+    assert!(!run("brew").lines().any(|l| l == "autoremove"));
+    assert!(run("brew-autoremove").lines().any(|l| l == "autoremove"));
+}
+
+#[cfg(unix)]
+fn run_drift(
+    brew_script: &str,
+    config_toml: &str,
+    extra_bins: &[(&str, &str)],
+) -> (i32, String, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(&bin.join("brew"), brew_script);
+    for (name, script) in extra_bins {
+        make_executable(&bin.join(name), script);
+    }
+    let path = config.join("config.toml");
+    fs::write(&path, config_toml).unwrap();
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("PATH", &bin)
+        .args(["brew", "drift"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        config_toml,
+        "config changed"
+    );
+    (
+        output.status.code().unwrap(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn brew_drift_reports_unconfigured_packages_without_changing_config() {
+    let brew = r#"#!/bin/sh
+case "$*" in
+  "leaves --installed-on-request") printf 'htop\nmole\npython@3.13\n' ;;
+  "list --cask") printf 'iterm2\nvisual-studio-code\n' ;;
+  "info --json=v2 --formula htop python@3.13") printf '%s' '{"formulae":[{"name":"htop","aliases":[]},{"name":"python@3.13","aliases":["python3"]}],"casks":[]}' ;;
+  "info --json=v2 --cask iterm2") printf '%s' '{"formulae":[],"casks":[{"token":"iterm2","old_tokens":[]}]}' ;;
+  *) exit 1 ;;
+esac
+"#;
+    let (code, stdout, stderr) = run_drift(
+        brew,
+        "[brew]\nbrews = [\"tw93/tap/mole\", \"python3\"]\ncasks = [\"visual-studio-code\"]\nmas = [\"497799835\"]\n",
+        &[(
+            "mas",
+            "#!/bin/sh\nprintf '497799835  Xcode  (15.0)\\n409183694  Keynote  (14.0)\\n'\n",
+        )],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("manul brew install brew htop"), "{stdout}");
+    assert!(
+        stdout.contains("manul brew install cask iterm2"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("Keynote  manul brew install mas 409183694"),
+        "{stdout}"
+    );
+    for configured in ["mole", "python@3.13", "visual-studio-code", "Xcode"] {
+        assert!(!stdout.contains(configured), "{configured}: {stdout}");
+    }
+    assert!(
+        stdout.contains("VS Code extensions: skipped — code not installed"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("3 installed packages are not in the [brew] config."),
+        "{stdout}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn brew_drift_reports_no_drift() {
+    let brew = "#!/bin/sh\ncase \"$*\" in\n  \"leaves --installed-on-request\") echo jq ;;\n  \"list --cask\") ;;\n  *) exit 1 ;;\nesac\n";
+    let (code, stdout, _) = run_drift(
+        brew,
+        "[brew]\nbrews = [\"jq\"]\n",
+        &[("mas", "#!/bin/sh\n"), ("code", "#!/bin/sh\n")],
+    );
+    assert_eq!(code, 0);
+    assert!(stdout.contains("No drift found"), "{stdout}");
+}
+
+#[cfg(unix)]
+#[test]
+fn brew_drift_rejects_extra_arguments_and_requires_brew() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", dir.path())
+        .env("PATH", dir.path())
+        .args(["brew", "drift", "cask"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("usage: manul brew"));
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", dir.path())
+        .env("PATH", dir.path())
+        .args(["brew", "drift"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("brew is not installed"));
+}

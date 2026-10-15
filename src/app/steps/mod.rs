@@ -65,6 +65,10 @@ pub(crate) const STEPS: &[Step] = &[
         title: "Whalebrew: update configured images",
     },
     Step {
+        id: "brew-autoremove",
+        title: "Homebrew: remove orphaned dependencies",
+    },
+    Step {
         id: "brew-cleanup",
         title: "Homebrew: remove all cached downloads",
     },
@@ -183,6 +187,7 @@ pub(crate) const BREW_ALIAS: &[&str] = &[
     "brew-mas",
     "brew-vscode",
     "brew-whalebrew",
+    "brew-autoremove",
     "brew-cleanup",
     "brew-doctor",
 ];
@@ -275,6 +280,14 @@ impl App {
             "brew-mas" => self.brew_extra_update("mas"),
             "brew-vscode" => self.brew_extra_update("vscode"),
             "brew-whalebrew" => self.brew_extra_update("whalebrew"),
+            "brew-autoremove" => self.simple_if(
+                "brew",
+                "brew autoremove",
+                "brew",
+                &["autoremove"],
+                "Homebrew not installed",
+                true,
+            ),
             "brew-cleanup" => self.simple_if(
                 "brew",
                 "brew cleanup --prune",
@@ -507,8 +520,12 @@ mod tests {
         let only = args(BREW_ALIAS);
         assert!(!should_run("brew-cleanup", &only, &[], true, true));
         assert!(should_run("brew-upgrade", &only, &[], false, true));
+        assert!(!should_run("brew-autoremove", &only, &[], true, true));
         // An individually named step still overrides its disable.
         assert!(should_run("brew-cleanup", &only, &[], true, false));
+        assert!(should_run("brew-autoremove", &only, &[], true, false));
+        // --skip brew covers the new step too.
+        assert!(!should_run("brew-autoremove", &only, &only, false, false));
         // --skip still wins over an individually named step.
         assert!(!should_run(
             "brew-doctor",
@@ -517,6 +534,16 @@ mod tests {
             true,
             false
         ));
+    }
+
+    #[test]
+    fn brew_autoremove_is_disabled_by_default_and_precedes_cleanup() {
+        let config = Config::default();
+        assert!(configured_step_disabled(&config, "brew-autoremove"));
+        assert!(BREW_ALIAS.contains(&"brew-autoremove"));
+        let ids: Vec<&str> = ordered_steps(&config).iter().map(|s| s.id).collect();
+        let pos = |id| ids.iter().position(|x| *x == id).unwrap();
+        assert_eq!(pos("brew-autoremove") + 1, pos("brew-cleanup"));
     }
 
     fn args(items: &[&str]) -> Vec<String> {

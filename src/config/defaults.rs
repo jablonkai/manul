@@ -1,5 +1,6 @@
 use crate::config::{
-    AutoRegister, Config, FlutterUpgradeMode, StepConfig, config_dir_override, home_dir,
+    AutoRegister, CaskUpgradeScope, Config, FlutterUpgradeMode, StepConfig, config_dir_override,
+    home_dir,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -36,6 +37,7 @@ fn default_steps() -> Vec<StepConfig> {
         ("cleanmymac-clean", true),
         ("cleanmymac-optimize", true),
         ("macos", true),
+        ("brew-autoremove", false),
         ("brew-cleanup", false),
         ("brew-doctor", false),
         ("cleanup", false),
@@ -133,6 +135,8 @@ impl Default for Config {
             brew_vscode: Vec::new(),
             brew_whalebrew: Vec::new(),
             legacy_brew_packages: Vec::new(),
+            brew_cask_upgrade: CaskUpgradeScope::All,
+            brew_cask_greedy: false,
             cargo_tools: Vec::new(),
             cargo_update_all: false,
             npm_tools: Vec::new(),

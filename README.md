@@ -137,6 +137,13 @@ a brew subcommand next saves the file. Entries Homebrew can't resolve are
 kept under `[brew].unresolved_packages` instead of being guessed into the
 wrong list.
 
+Two `[brew]` settings shape the opt-in `brew-casks` step:
+`cask_upgrade = "configured"` upgrades only outdated casks listed in
+`[brew].casks` instead of every installed cask (`"all"`, the default), and
+`cask_greedy = true` passes `--greedy` so casks that update themselves are
+upgraded too (also for `manul brew update cask PACKAGE`). These keys need
+manul 0.3.87 or newer.
+
 Homebrew packages can be managed directly:
 
 ```bash
@@ -168,6 +175,21 @@ images. Taps support only `install` (`brew tap`) and `uninstall`
 (`brew untap`) and must be `USER/REPO`. Mac App Store entries must be the
 numeric App Store id shown by `mas list`; app names are rejected.
 
+`manul brew drift` reports what is installed but missing from `[brew]`, so
+the config can catch up with packages installed by hand. It lists formulae
+installed on request that nothing else depends on (`brew leaves
+--installed-on-request`, so dependencies are not reported), casks, Mac App
+Store apps and VS Code extensions, each with the `manul brew install …`
+command that adopts it. Short and tap-qualified names, letter case and
+Homebrew aliases (`python3` for `python@3.13`) all count as configured, as do
+the packages `manul init` installs (`init_brew_formulas`, `init_brew_casks`). It
+never changes anything; a kind whose tool (`mas`, `code`) is missing is
+skipped. Taps and Whalebrew images are not checked.
+
+```bash
+manul brew drift
+```
+
 ## Steps
 
 Use `manul --list` for the authoritative ordered list. Homebrew maintenance is
@@ -178,17 +200,18 @@ split into independent steps:
 | `brew-install` | yes | Installs all missing configured package types. |
 | `brew-update` | yes | Runs `brew update --verbose` and lists outdated packages (pinned ones marked) from one `brew outdated --json=v2` query that the upgrade steps reuse. |
 | `brew-upgrade` | yes | Upgrades formulae and suppresses implicit cleanup; the summary lists pinned formulae separately. |
-| `brew-casks` | opt-in | Safely upgrades non-greedy casks without quitting apps. |
+| `brew-casks` | opt-in | Upgrades casks without quitting apps: every installed cask, or only configured ones with `[brew].cask_upgrade = "configured"`; self-updating casks only with `[brew].cask_greedy = true`. |
 | `brew-mas` | yes | Updates configured Mac App Store apps with `mas`. |
 | `brew-vscode` | yes | Updates installed configured VS Code extensions in one `code` invocation. |
 | `brew-whalebrew` | yes | Pulls newer images for configured Whalebrew packages; skipped when the Docker daemon is not running. |
+| `brew-autoremove` | opt-in | Runs `brew autoremove` to remove dependencies no installed formula needs; runs before `brew-cleanup`. |
 | `brew-cleanup` | opt-in | Runs `brew cleanup --prune=all`. |
 | `brew-doctor` | opt-in | Runs diagnostics separately. |
 
 The `brew` step alias expands to every `brew-*` step. `--skip brew` skips all
 of them. `--only brew` selects all of them but still honors `enabled = false`
-in the config, so opt-in steps such as `brew-casks`, `brew-cleanup` and
-`brew-doctor` stay off unless enabled or named individually
+in the config, so opt-in steps such as `brew-casks`, `brew-autoremove`,
+`brew-cleanup` and `brew-doctor` stay off unless enabled or named individually
 (`--only brew,brew-cleanup`).
 
 [Mole](https://mole.fit) (`mo`, installed from `tw93/tap/mole`) is split into

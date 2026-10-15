@@ -80,7 +80,7 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
             "brew"
                 if matches!(
                     args.get(1).map(String::as_str),
-                    Some("install" | "update" | "uninstall")
+                    Some("install" | "update" | "uninstall" | "drift")
                 ) =>
             {
                 return brew_command(&mut config, &args[1..]);

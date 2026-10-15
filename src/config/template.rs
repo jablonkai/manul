@@ -5,6 +5,7 @@ pub const USER_CONFIG_TEMPLATE: &str = r#"# manul user config (TOML)
 #steps = [
 #  { id = "self", enabled = true },
 #  { id = "brew-install", enabled = true },
+#  { id = "brew-autoremove", enabled = false },
 #  { id = "brew-cleanup", enabled = false },
 #]
 #enabled_groups = ["base", "kmp", "android", "flutter"]
@@ -37,6 +38,8 @@ pub const USER_CONFIG_TEMPLATE: &str = r#"# manul user config (TOML)
 #mas = ["497799835"] # numeric App Store ids from `mas list`
 #vscode = ["editorconfig.editorconfig"]
 #whalebrew = ["whalebrew/wget"]
+#cask_upgrade = "all" # or "configured": brew-casks upgrades only [brew] casks
+#cask_greedy = false # true also upgrades self-updating casks (--greedy)
 
 # Cargo-installed binaries managed by the opt-in `cargo-tools` step (enable it
 # in `steps`). The `rust` step only runs `rustup update`; rustup components

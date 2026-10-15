@@ -1,4 +1,5 @@
 use crate::app::App;
+use crate::config::CaskUpgradeScope;
 use crate::runner::{BrewSummaryKind, have};
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -101,7 +102,7 @@ pub(crate) fn brew_item_installed(kind: &str, package: &str) -> bool {
 
 /// Runs `program args` and returns its stdout, or `None` if it could not be
 /// spawned or exited unsuccessfully.
-fn list_stdout(program: &str, args: &[&str]) -> Option<String> {
+pub(crate) fn list_stdout(program: &str, args: &[&str]) -> Option<String> {
     let output = Command::new(program).args(args).output().ok()?;
     output
         .status
@@ -127,7 +128,7 @@ fn mas_installed_ids() -> Option<HashSet<String>> {
 }
 
 /// Lower-cased extension ids from `code --list-extensions`.
-fn parse_vscode_extensions(stdout: &str) -> HashSet<String> {
+pub(crate) fn parse_vscode_extensions(stdout: &str) -> HashSet<String> {
     stdout
         .lines()
         .map(str::trim)
@@ -223,24 +224,30 @@ pub(crate) enum PackageAction {
 }
 
 /// `brew upgrade` arguments (without a package list) shared by the bulk
-/// upgrade steps and per-package `manul brew update`.
-pub(crate) fn brew_upgrade_args(casks: bool) -> &'static [&'static str] {
+/// upgrade steps and per-package `manul brew update`. `cask_greedy`
+/// (`[brew].cask_greedy`) adds `--greedy` to cask upgrades only.
+pub(crate) fn brew_upgrade_args(casks: bool, cask_greedy: bool) -> Vec<&'static str> {
     if casks {
-        &["upgrade", "--cask", "--yes", "--no-quit"]
+        let mut args = vec!["upgrade", "--cask", "--yes", "--no-quit"];
+        if cask_greedy {
+            args.push("--greedy");
+        }
+        args
     } else {
-        &["upgrade", "--formula", "--yes"]
+        vec!["upgrade", "--formula", "--yes"]
     }
 }
 
 /// The single program/argv table for managed package kinds. `kind` is one of
 /// `tap`, `brew` (formula), `cask`, `package`/`auto` (untyped Homebrew entry),
 /// `mas`, `vscode` or `whalebrew`. For a Whalebrew uninstall, `package` must
-/// be the installed command name, not the image. Returns `None` for an
-/// unsupported combination.
+/// be the installed command name, not the image. `cask_greedy` only affects
+/// cask updates. Returns `None` for an unsupported combination.
 pub(crate) fn package_argv<'a>(
     action: PackageAction,
     kind: &str,
     package: &'a str,
+    cask_greedy: bool,
 ) -> Option<(&'static str, Vec<&'a str>)> {
     use PackageAction::{Install, Uninstall, Update};
     let (program, args): (&'static str, Vec<&'a str>) = match (action, kind) {
@@ -253,12 +260,12 @@ pub(crate) fn package_argv<'a>(
         (Install, "vscode") => ("code", vec!["--install-extension", package]),
         (Install, "whalebrew") => ("whalebrew", vec!["install", package]),
         (Update, "brew" | "package" | "auto") => {
-            let mut args = brew_upgrade_args(false).to_vec();
+            let mut args = brew_upgrade_args(false, false);
             args.push(package);
             ("brew", args)
         }
         (Update, "cask") => {
-            let mut args = brew_upgrade_args(true).to_vec();
+            let mut args = brew_upgrade_args(true, cask_greedy);
             args.push(package);
             ("brew", args)
         }
@@ -402,6 +409,25 @@ impl BrewOutdated {
         let names = |ps: Vec<&OutdatedPackage>| ps.into_iter().map(|p| p.name.clone()).collect();
         (names(upgraded), names(pinned))
     }
+    /// `upgrade_items(true)` restricted to `configured` casks
+    /// (`cask_upgrade = "configured"`), matched by short, case-insensitive
+    /// name so tap-qualified config entries count.
+    fn configured_cask_items(&self, configured: &[String]) -> (Vec<String>, Vec<String>) {
+        let wanted: HashSet<String> = configured.iter().map(|c| short_lower(c)).collect();
+        let (pinned, upgraded): (Vec<_>, Vec<_>) = self
+            .casks
+            .iter()
+            .filter(|p| wanted.contains(&short_lower(&p.name)))
+            .partition(|p| p.pinned);
+        let names = |ps: Vec<&OutdatedPackage>| ps.into_iter().map(|p| p.name.clone()).collect();
+        (names(upgraded), names(pinned))
+    }
+}
+
+/// Lower-cased last `/` segment: how Homebrew names are compared across
+/// tap-qualified and short spellings.
+pub(crate) fn short_lower(name: &str) -> String {
+    name.rsplit('/').next().unwrap_or(name).to_ascii_lowercase()
 }
 
 fn brew_list_succeeds<const N: usize>(args: [&str; N]) -> bool {
@@ -458,7 +484,7 @@ impl App {
                     );
                     continue;
                 }
-                let (program, args) = package_argv(PackageAction::Install, kind, &package)
+                let (program, args) = package_argv(PackageAction::Install, kind, &package, false)
                     .expect("brew install kinds are in the package table");
                 self.runner
                     .command(format!("brew {kind} {package}"), program, args);
@@ -522,7 +548,7 @@ impl App {
                 [brew_summary_item(kind, package)],
             );
         } else {
-            let (program, args) = package_argv(PackageAction::Install, kind, package)
+            let (program, args) = package_argv(PackageAction::Install, kind, package, false)
                 .expect("extra install kinds are in the package table");
             self.runner
                 .command(format!("{kind} {package}"), program, args);
@@ -540,17 +566,41 @@ impl App {
             );
             return;
         }
-        let mut args = brew_upgrade_args(casks).to_vec();
+        let configured_only =
+            casks && self.config.brew_cask_upgrade == CaskUpgradeScope::Configured;
+        let greedy = casks && self.config.brew_cask_greedy;
+        let mut args = brew_upgrade_args(casks, greedy);
         args.push("--verbose");
         let (mut outdated, pinned) = if self.runner.dry_run {
-            (
-                vec![if casks {
-                    "installed casks".to_owned()
-                } else {
-                    "installed formulae".to_owned()
-                }],
-                Vec::new(),
-            )
+            let scope = match (casks, configured_only) {
+                (false, _) => "installed formulae",
+                (true, false) => "installed casks",
+                (true, true) => "configured casks",
+            };
+            let label = if greedy {
+                format!("{scope} (greedy)")
+            } else {
+                scope.to_owned()
+            };
+            (vec![label], Vec::new())
+        } else if configured_only {
+            let configured = self.config.brew_casks.clone();
+            match self.brew_outdated() {
+                Some(snapshot) => snapshot.configured_cask_items(&configured),
+                // No snapshot: name every installed configured cask so the
+                // scope still holds; Homebrew skips the current ones.
+                None => {
+                    let inventory = BrewInventory::load();
+                    let installed = configured
+                        .into_iter()
+                        .filter(|cask| match &inventory {
+                            Some(inventory) => inventory.installed("cask", cask),
+                            None => brew_item_installed("cask", cask),
+                        })
+                        .collect();
+                    (installed, Vec::new())
+                }
+            }
         } else {
             match self.brew_outdated() {
                 Some(snapshot) => snapshot.upgrade_items(casks),
@@ -564,6 +614,26 @@ impl App {
                 ),
             }
         };
+        if configured_only && !self.runner.dry_run {
+            if outdated.is_empty() {
+                // Nothing in scope: no `brew upgrade --cask` without names,
+                // which would upgrade every installed cask.
+                self.runner.ok("brew casks", "no outdated configured casks");
+                self.runner.group_last_brew_result(
+                    BrewSummaryKind::Upgraded,
+                    ["no outdated casks".to_owned()],
+                );
+            } else {
+                args.extend(outdated.iter().map(String::as_str));
+                let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+                self.run_brew_upgrade(casks, args, outdated);
+            }
+            if !pinned.is_empty() {
+                self.runner
+                    .group_last_brew_result(BrewSummaryKind::Pinned, pinned);
+            }
+            return;
+        }
         if outdated.is_empty() {
             outdated.push(if casks {
                 "no outdated casks".to_owned()
@@ -571,6 +641,17 @@ impl App {
                 "no outdated formulae".to_owned()
             });
         }
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        self.run_brew_upgrade(casks, args, outdated);
+        if !pinned.is_empty() {
+            self.runner
+                .group_last_brew_result(BrewSummaryKind::Pinned, pinned);
+        }
+    }
+
+    /// Runs one bulk `brew upgrade` (implicit cleanup suppressed) and groups
+    /// `items` under it in the summary.
+    fn run_brew_upgrade(&mut self, casks: bool, args: Vec<String>, items: Vec<String>) {
         self.runner.command_env(
             if casks { "brew casks" } else { "brew upgrade" },
             "brew",
@@ -581,11 +662,7 @@ impl App {
             )],
         );
         self.runner
-            .group_last_brew_result(BrewSummaryKind::Upgraded, outdated);
-        if !pinned.is_empty() {
-            self.runner
-                .group_last_brew_result(BrewSummaryKind::Pinned, pinned);
-        }
+            .group_last_brew_result(BrewSummaryKind::Upgraded, items);
     }
 
     /// The run's `brew outdated` snapshot, queried on first use only.
@@ -685,7 +762,7 @@ impl App {
             return;
         }
         for package in installed {
-            let (program, args) = package_argv(PackageAction::Update, kind, &package)
+            let (program, args) = package_argv(PackageAction::Update, kind, &package, false)
                 .expect("extra update kinds are in the package table");
             self.runner
                 .command(format!("{kind} update {package}"), program, args);
@@ -711,7 +788,7 @@ mod tests {
     #[test]
     fn package_argv_covers_every_kind_and_action() {
         use PackageAction::{Install, Uninstall, Update};
-        let argv = |action, kind| package_argv(action, kind, "pkg").unwrap();
+        let argv = |action, kind| package_argv(action, kind, "pkg", false).unwrap();
         assert_eq!(argv(Install, "tap"), ("brew", vec!["tap", "pkg"]));
         assert_eq!(argv(Install, "auto"), argv(Install, "package"));
         assert_eq!(
@@ -734,7 +811,19 @@ mod tests {
             ("whalebrew", vec!["uninstall", "pkg"])
         );
         assert_eq!(argv(Uninstall, "tap"), ("brew", vec!["untap", "pkg"]));
-        assert!(package_argv(Update, "tap", "pkg").is_none());
+        assert_eq!(
+            package_argv(Update, "cask", "pkg", true).unwrap(),
+            (
+                "brew",
+                vec!["upgrade", "--cask", "--yes", "--no-quit", "--greedy", "pkg"]
+            )
+        );
+        assert_eq!(
+            package_argv(Update, "brew", "pkg", true).unwrap(),
+            argv(Update, "brew"),
+            "greedy only applies to casks"
+        );
+        assert!(package_argv(Update, "tap", "pkg", false).is_none());
         for action in [Install, Update, Uninstall] {
             for kind in ["brew", "cask", "auto", "mas", "vscode", "whalebrew"] {
                 let (_, args) = argv(action, kind);
@@ -784,6 +873,43 @@ mod tests {
         assert_eq!(
             snapshot.upgrade_items(true),
             (vec!["docker".to_owned()], Vec::new())
+        );
+    }
+
+    #[test]
+    fn configured_cask_scope_filters_outdated_casks() {
+        let snapshot = parse_brew_outdated(
+            r#"{"formulae":[],"casks":[
+                {"name":"docker","installed_versions":"4.0","current_version":"4.1"},
+                {"name":"iterm2","installed_versions":"3.4","current_version":"3.5"},
+                {"name":"held","installed_versions":"1","current_version":"2","pinned":true}
+              ]}"#,
+        )
+        .unwrap();
+        let configured = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            snapshot.configured_cask_items(&configured(&["Docker", "user/tap/held"])),
+            (vec!["docker".to_owned()], vec!["held".to_owned()])
+        );
+        assert_eq!(
+            snapshot.configured_cask_items(&configured(&["firefox"])),
+            (Vec::new(), Vec::new())
+        );
+    }
+
+    #[test]
+    fn brew_upgrade_args_add_greedy_to_casks_only() {
+        assert_eq!(
+            brew_upgrade_args(true, true),
+            ["upgrade", "--cask", "--yes", "--no-quit", "--greedy"]
+        );
+        assert_eq!(
+            brew_upgrade_args(true, false),
+            ["upgrade", "--cask", "--yes", "--no-quit"]
+        );
+        assert_eq!(
+            brew_upgrade_args(false, true),
+            ["upgrade", "--formula", "--yes"]
         );
     }
 

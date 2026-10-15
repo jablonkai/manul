@@ -1,10 +1,10 @@
-use crate::config::Config;
 use crate::config::load::{string, strings};
 use crate::config::validate::{
     XCODE_RUNTIME_PLATFORMS, cargo_tool_spec, normalize_python_name, npm_package_name,
     uv_tool_name, valid_brew_package, valid_mas_id, valid_sdkman_candidate, validate_chezmoi_repo,
     validate_xcode_version, xcode_runtime_key,
 };
+use crate::config::{CaskUpgradeScope, Config};
 
 impl Config {
     pub(crate) fn apply_brew(&mut self, value: toml::Value, source: &str) -> Result<(), String> {
@@ -28,6 +28,22 @@ impl Config {
             }
         }
         for (key, value) in table {
+            // Scalar settings, not package lists: they never clear lists.
+            match key.as_str() {
+                "cask_upgrade" => {
+                    self.brew_cask_upgrade =
+                        CaskUpgradeScope::parse(&string(value.clone(), source, key)?)
+                            .map_err(|e| format!("manul: {source}: {e}"))?;
+                    continue;
+                }
+                "cask_greedy" => {
+                    self.brew_cask_greedy = value.as_bool().ok_or_else(|| {
+                        format!("manul: {source}: 'cask_greedy' in [brew] expects a bool")
+                    })?;
+                    continue;
+                }
+                _ => {}
+            }
             let values = strings(value.clone(), source, key)?;
             if values.iter().any(|v| !valid_brew_package(v)) {
                 let bad = values.iter().find(|v| !valid_brew_package(v)).unwrap();
@@ -319,6 +335,43 @@ mod tests {
             .unwrap();
         assert_eq!(c.brew_taps, vec!["a/b"]);
         assert_eq!(c.legacy_brew_packages, vec!["gh"]);
+    }
+
+    #[test]
+    fn cask_settings_default_parse_and_layer() {
+        let mut c = Config::default();
+        assert_eq!(c.brew_cask_upgrade, CaskUpgradeScope::All);
+        assert!(!c.brew_cask_greedy);
+        c.apply_str("[brew]\ncasks = [\"docker\"]", "x").unwrap();
+        c.apply_str(
+            "[brew]\ncask_upgrade = \"configured\"\ncask_greedy = true",
+            "x",
+        )
+        .unwrap();
+        assert_eq!(c.brew_cask_upgrade, CaskUpgradeScope::Configured);
+        assert!(c.brew_cask_greedy);
+        assert_eq!(c.brew_casks, vec!["docker"], "settings keep package lists");
+        c.apply_str("[brew]\nbrews = [\"jq\"]", "x").unwrap();
+        assert_eq!(c.brew_cask_upgrade, CaskUpgradeScope::Configured);
+        assert!(c.brew_cask_greedy, "unset keys keep the prior layer");
+        c.apply_str("[brew]\ncask_upgrade = \"all\"", "x").unwrap();
+        assert_eq!(c.brew_cask_upgrade, CaskUpgradeScope::All);
+    }
+
+    #[test]
+    fn rejects_invalid_cask_settings() {
+        for (toml, key) in [
+            ("[brew]\ncask_upgrade = \"some\"", "cask_upgrade"),
+            ("[brew]\ncask_upgrade = true", "cask_upgrade"),
+            ("[brew]\ncask_greedy = \"yes\"", "cask_greedy"),
+        ] {
+            let err = Config::default().apply_str(toml, "x").unwrap_err();
+            assert!(err.contains(key), "{toml}: {err}");
+        }
+        let err = Config::default()
+            .apply_str("[brew]\ncask_upgrade = \"some\"", "x")
+            .unwrap_err();
+        assert!(err.contains("\"configured\""), "{err}");
     }
 
     #[test]

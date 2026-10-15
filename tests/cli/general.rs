@@ -28,6 +28,7 @@ fn lists_split_brew_steps() {
         "brew-mas",
         "brew-vscode",
         "brew-whalebrew",
+        "brew-autoremove",
         "brew-cleanup",
         "brew-doctor",
     ] {

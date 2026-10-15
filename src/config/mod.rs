@@ -60,6 +60,11 @@ pub struct Config {
     pub brew_vscode: Vec<String>,
     pub brew_whalebrew: Vec<String>,
     pub legacy_brew_packages: Vec<String>,
+    /// `[brew].cask_upgrade`: which casks `brew-casks` upgrades.
+    pub brew_cask_upgrade: CaskUpgradeScope,
+    /// `[brew].cask_greedy`: pass `--greedy` to cask upgrades so
+    /// self-updating (`auto_updates`) casks are upgraded too.
+    pub brew_cask_greedy: bool,
     /// Cargo-installed binaries (`[cargo].tools`) the opt-in `cargo-tools`
     /// step installs and updates. Rustup components are out of scope.
     pub cargo_tools: Vec<String>,
@@ -161,6 +166,29 @@ impl FlutterUpgradeMode {
         match self {
             Self::Safe => &["upgrade"],
             Self::Force => &["upgrade", "--force"],
+        }
+    }
+}
+
+/// Which casks the `brew-casks` step upgrades. `All` (the default) upgrades
+/// every installed cask; `Configured` only outdated casks in `[brew] casks`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum CaskUpgradeScope {
+    #[default]
+    All,
+    Configured,
+}
+
+impl CaskUpgradeScope {
+    /// Parses a `cask_upgrade` value strictly: only `"all"` and
+    /// `"configured"` are accepted.
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "all" => Ok(Self::All),
+            "configured" => Ok(Self::Configured),
+            other => Err(format!(
+                "invalid [brew] cask_upgrade '{other}' (expected \"all\" or \"configured\")"
+            )),
         }
     }
 }

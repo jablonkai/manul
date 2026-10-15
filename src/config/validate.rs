@@ -428,6 +428,12 @@ pub fn valid_brew_package(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "@+._/:-".contains(c))
 }
 
+/// A Mac App Store id as `mas` lists it: ASCII digits only. App names would
+/// never match `mas list` and fail on every run.
+pub fn valid_mas_id(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// An `agents` entry becomes the file name `~/.claude/agents/<name>.md`, so
 /// it must be a single safe path segment: `[A-Za-z0-9._-]`, not starting with
 /// `.` or `-`.
@@ -765,5 +771,13 @@ mod tests {
     fn validates_brew_names() {
         assert!(valid_brew_package("a/b@1"));
         assert!(!valid_brew_package("--oops"));
+    }
+
+    #[test]
+    fn validates_mas_ids() {
+        assert!(valid_mas_id("497799835"));
+        for bad in ["", "Xcode", "4977-99835", "-1", "497799835 "] {
+            assert!(!valid_mas_id(bad), "{bad}");
+        }
     }
 }

@@ -312,6 +312,7 @@ mod tests {
                 xcode_done: false,
                 chezmoi_done: false,
                 global_skill_issues_reported: false,
+                brew_outdated: None,
             }
         }
         fn log(f: &Fixture) -> String {

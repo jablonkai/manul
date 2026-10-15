@@ -23,6 +23,8 @@ pub enum BrewSummaryKind {
     Installed,
     AlreadyInstalled,
     Upgraded,
+    /// Outdated but pinned, so `brew upgrade` leaves it alone.
+    Pinned,
     Update,
 }
 
@@ -86,6 +88,16 @@ impl Runner {
         self.failed = true;
         self.results.push(RunResult {
             kind: ResultKind::Failed,
+            label,
+            detail,
+        });
+    }
+    /// Records work done in-process (no command to run) as succeeded.
+    pub fn ok(&mut self, label: impl Into<String>, detail: impl Into<String>) {
+        let (label, detail) = (label.into(), detail.into());
+        println!("{} {label} — {detail}", self.style("32", "✓"));
+        self.results.push(RunResult {
+            kind: ResultKind::Ok,
             label,
             detail,
         });
@@ -280,6 +292,7 @@ impl Runner {
         for category in [
             BrewSummaryKind::Installed,
             BrewSummaryKind::Upgraded,
+            BrewSummaryKind::Pinned,
             BrewSummaryKind::Update,
         ] {
             for result_kind in [
@@ -309,6 +322,7 @@ impl Runner {
                     (BrewSummaryKind::Upgraded, ResultKind::Failed) => "Brew upgrade failed",
                     (BrewSummaryKind::Upgraded, ResultKind::DryRun) => "Brew would upgrade",
                     (BrewSummaryKind::Upgraded, _) => "Brew upgraded",
+                    (BrewSummaryKind::Pinned, _) => "Brew pinned (not upgraded)",
                     (BrewSummaryKind::Update, ResultKind::Failed) => "Brew update failed",
                     (BrewSummaryKind::Update, ResultKind::DryRun) => "Brew would update",
                     (BrewSummaryKind::Update, _) => "Brew update",

@@ -19,7 +19,7 @@ mod xcode;
 
 use crate::app::App;
 use crate::config::Config;
-use crate::runner::{BrewSummaryKind, Runner, have};
+use crate::runner::{Runner, have};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Step {
@@ -174,13 +174,32 @@ pub(crate) const STEPS: &[Step] = &[
     },
 ];
 
-pub(crate) const BREW_ALIAS: &[&str] =
-    &["brew-update", "brew-upgrade", "brew-casks", "brew-cleanup"];
+/// Every Homebrew step; `brew` in `--only`/`--skip` expands to these.
+pub(crate) const BREW_ALIAS: &[&str] = &[
+    "brew-install",
+    "brew-update",
+    "brew-upgrade",
+    "brew-casks",
+    "brew-mas",
+    "brew-vscode",
+    "brew-whalebrew",
+    "brew-cleanup",
+    "brew-doctor",
+];
 
-pub fn should_run(id: &str, only: &[String], skip: &[String], configured_disabled: bool) -> bool {
+/// `--skip` always wins. Without a selection, configured disables apply. A
+/// step named individually overrides its configured disable; one selected
+/// only through an alias (`alias_only`) still honors it.
+pub fn should_run(
+    id: &str,
+    only: &[String],
+    skip: &[String],
+    configured_disabled: bool,
+    alias_only: bool,
+) -> bool {
     (only.is_empty() || only.iter().any(|x| x == id))
         && !skip.iter().any(|x| x == id)
-        && (!only.is_empty() || !configured_disabled)
+        && (!configured_disabled || (!only.is_empty() && !alias_only))
 }
 
 pub(crate) fn configured_step_disabled(config: &Config, id: &str) -> bool {
@@ -250,29 +269,7 @@ impl App {
             "self" => self.self_update(),
             "chezmoi" => self.chezmoi_update(),
             "brew-install" => self.brew_install(),
-            "brew-update" => {
-                let before = self.runner.results.len();
-                self.simple_if(
-                    "brew",
-                    "brew update",
-                    "brew",
-                    &["update", "--verbose"],
-                    "Homebrew not installed",
-                    true,
-                );
-                if self.runner.results.len() > before {
-                    self.runner
-                        .group_last_brew_result(BrewSummaryKind::Update, ["metadata"]);
-                }
-                if have("brew") {
-                    self.runner
-                        .command("brew outdated", "brew", ["outdated", "--verbose"]);
-                    self.runner.group_last_brew_result(
-                        BrewSummaryKind::Update,
-                        ["outdated packages checked"],
-                    );
-                }
-            }
+            "brew-update" => self.brew_update(),
             "brew-upgrade" => self.brew_upgrade(false),
             "brew-casks" => self.brew_upgrade(true),
             "brew-mas" => self.brew_extra_update("mas"),
@@ -433,12 +430,13 @@ mod tests {
         let rust = ids.iter().position(|id| *id == "rust").unwrap();
         assert_eq!(ids[rust + 1], "cargo-tools");
         assert!(configured_step_disabled(&config, "cargo-tools"));
-        assert!(!should_run("cargo-tools", &[], &[], true));
+        assert!(!should_run("cargo-tools", &[], &[], true, false));
         assert!(should_run(
             "cargo-tools",
             &args(&["cargo-tools"]),
             &[],
-            true
+            true,
+            false
         ));
     }
 
@@ -449,11 +447,12 @@ mod tests {
         let cargo = ids.iter().position(|id| *id == "cargo-tools").unwrap();
         assert_eq!(ids[cargo + 1], "npm-tools");
         assert!(!configured_step_disabled(&config, "npm-tools"));
-        assert!(should_run("npm-tools", &[], &[], false));
+        assert!(should_run("npm-tools", &[], &[], false, false));
         assert!(!should_run(
             "npm-tools",
             &args(&["npm-tools"]),
             &args(&["npm-tools"]),
+            false,
             false
         ));
     }
@@ -470,6 +469,7 @@ mod tests {
             "uv-tools",
             &args(&["uv-tools"]),
             &args(&["uv-tools"]),
+            false,
             false
         ));
     }
@@ -481,24 +481,40 @@ mod tests {
         let pipx = ids.iter().position(|id| *id == "pipx").unwrap();
         assert_eq!(ids[pipx + 1], "mise-projects");
         assert!(configured_step_disabled(&config, "mise-projects"));
-        assert!(!should_run("mise-projects", &[], &[], true));
+        assert!(!should_run("mise-projects", &[], &[], true, false));
         assert!(should_run(
             "mise-projects",
             &args(&["mise-projects"]),
             &[],
-            true
+            true,
+            false
         ));
     }
 
     #[test]
     fn selection_rules() {
-        assert!(should_run("rust", &[], &[], false));
-        assert!(!should_run("rust", &[], &[], true));
-        assert!(should_run("rust", &["rust".into()], &[], true));
+        assert!(should_run("rust", &[], &[], false, false));
+        assert!(!should_run("rust", &[], &[], true, false));
+        assert!(should_run("rust", &["rust".into()], &[], true, false));
         assert!(!should_run(
             "rust",
             &["rust".into()],
             &["rust".into()],
+            false,
+            false
+        ));
+        // Alias-selected steps honor configured disables; enabled ones run.
+        let only = args(BREW_ALIAS);
+        assert!(!should_run("brew-cleanup", &only, &[], true, true));
+        assert!(should_run("brew-upgrade", &only, &[], false, true));
+        // An individually named step still overrides its disable.
+        assert!(should_run("brew-cleanup", &only, &[], true, false));
+        // --skip still wins over an individually named step.
+        assert!(!should_run(
+            "brew-doctor",
+            &args(&["brew-doctor"]),
+            &only,
+            true,
             false
         ));
     }

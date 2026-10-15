@@ -36,7 +36,8 @@ not depend on repository files.
 ## Invariants
 
 - A failed step records failure but does not prevent later steps from running.
-- `--skip` wins over `--only`; explicit selection wins over configured skips.
+- `--skip` wins over `--only`; an individually named step wins over its
+  configured disable, while alias-selected steps (`brew`) honor it.
 - `.manul.conf` is untrusted data and must never be sourced or executed.
 - Package/repository/skill values must not become option injection.
 - Remote installer scripts are staged, optionally SHA-256 pinned,

@@ -19,7 +19,11 @@ impl BrewInventory {
     /// of them fails, so callers can fall back to the old per-item checks.
     fn load() -> Option<Self> {
         Some(Self {
-            taps: brew_list_lines(["tap"])?,
+            // `brew tap` prints lowercase names; configured taps may not be.
+            taps: brew_list_lines(["tap"])?
+                .into_iter()
+                .map(|tap| tap.to_ascii_lowercase())
+                .collect(),
             formulae: with_short_formula_names(brew_list_lines([
                 "list",
                 "--formula",
@@ -34,7 +38,7 @@ impl BrewInventory {
     /// misses with `installed` (GitHub issue #244).
     fn contains(&self, kind: &str, package: &str) -> bool {
         match kind {
-            "tap" => self.taps.contains(package),
+            "tap" => self.taps.contains(&package.to_ascii_lowercase()),
             "cask" => self.casks.contains(package),
             "brew" => self.formulae.contains(package),
             _ => self.formulae.contains(package) || self.casks.contains(package),
@@ -84,7 +88,7 @@ pub(crate) fn brew_item_installed(kind: &str, package: &str) -> bool {
             .is_some_and(|o| {
                 String::from_utf8_lossy(&o.stdout)
                     .lines()
-                    .any(|x| x == package)
+                    .any(|x| x.trim().eq_ignore_ascii_case(package))
             }),
         "cask" => brew_list_succeeds(["list", "--cask", package]),
         "brew" => brew_list_succeeds(["list", "--formula", package]),
@@ -241,6 +245,7 @@ pub(crate) fn package_argv<'a>(
     use PackageAction::{Install, Uninstall, Update};
     let (program, args): (&'static str, Vec<&'a str>) = match (action, kind) {
         (Install, "tap") => ("brew", vec!["tap", package]),
+        (Uninstall, "tap") => ("brew", vec!["untap", package]),
         (Install, "brew") => ("brew", vec!["install", "--formula", package]),
         (Install, "cask") => ("brew", vec!["install", "--cask", package]),
         (Install, "package" | "auto") => ("brew", vec!["install", package]),
@@ -271,6 +276,25 @@ pub(crate) fn package_argv<'a>(
     Some((program, args))
 }
 
+/// `code` arguments updating several extensions in one invocation.
+fn vscode_update_args(extensions: &[String]) -> Vec<&str> {
+    extensions
+        .iter()
+        .flat_map(|ext| ["--install-extension", ext.as_str()])
+        .chain(["--force"])
+        .collect()
+}
+
+/// Whether `docker info` reaches a daemon; `docker pull` fails otherwise.
+fn docker_daemon_running() -> bool {
+    Command::new("docker")
+        .arg("info")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 fn brew_summary_item(kind: &str, package: &str) -> String {
     let kind = match kind {
         "tap" => "tap",
@@ -283,30 +307,101 @@ fn brew_summary_item(kind: &str, package: &str) -> String {
     format!("{package} ({kind})")
 }
 
-fn brew_outdated(casks: bool) -> Option<Vec<String>> {
-    let kind = if casks { "--cask" } else { "--formula" };
+/// One outdated package from `brew outdated --json=v2`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OutdatedPackage {
+    name: String,
+    installed: String,
+    current: String,
+    pinned: bool,
+}
+
+/// Outdated formulae and casks, queried once per run (see `App::brew_outdated`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct BrewOutdated {
+    formulae: Vec<OutdatedPackage>,
+    casks: Vec<OutdatedPackage>,
+}
+
+/// Parses `brew outdated --json=v2`. Returns `None` when the top-level shape
+/// is not the expected `{formulae: [...], casks: [...]}`; entries without a
+/// name are ignored, and versions may be a string or a list.
+fn parse_brew_outdated(json: &str) -> Option<BrewOutdated> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let version = |entry: &serde_json::Value, key: &str| match entry.get(key) {
+        Some(serde_json::Value::String(v)) => v.clone(),
+        Some(serde_json::Value::Array(vs)) => vs
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", "),
+        _ => String::new(),
+    };
+    let packages = |key: &str| -> Option<Vec<OutdatedPackage>> {
+        Some(
+            value
+                .get(key)?
+                .as_array()?
+                .iter()
+                .filter_map(|entry| {
+                    Some(OutdatedPackage {
+                        name: entry.get("name")?.as_str()?.to_owned(),
+                        installed: version(entry, "installed_versions"),
+                        current: version(entry, "current_version"),
+                        pinned: entry
+                            .get("pinned")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false),
+                    })
+                })
+                .collect(),
+        )
+    };
+    Some(BrewOutdated {
+        formulae: packages("formulae")?,
+        casks: packages("casks")?,
+    })
+}
+
+/// Runs `brew outdated --json=v2`, reading stdout only so warnings on stderr
+/// cannot corrupt the JSON.
+fn load_brew_outdated() -> Option<BrewOutdated> {
     let output = Command::new("brew")
-        .args(["outdated", kind, "--quiet"])
+        .args(["outdated", "--json=v2"])
+        .stderr(Stdio::inherit())
         .output()
         .ok()?;
     if !output.status.success() {
         return None;
     }
-    let packages: Vec<String> = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_owned)
-        .collect();
-    Some(if packages.is_empty() {
-        vec![if casks {
-            "no outdated casks".to_owned()
-        } else {
-            "no outdated formulae".to_owned()
-        }]
-    } else {
-        packages
-    })
+    parse_brew_outdated(&String::from_utf8_lossy(&output.stdout))
+}
+
+impl BrewOutdated {
+    /// `name installed -> current [pinned]` lines for the `brew-update` step.
+    fn lines(&self) -> Vec<String> {
+        self.formulae
+            .iter()
+            .chain(&self.casks)
+            .map(|p| {
+                format!(
+                    "{} {} -> {}{}",
+                    p.name,
+                    p.installed,
+                    p.current,
+                    if p.pinned { " [pinned]" } else { "" }
+                )
+            })
+            .collect()
+    }
+
+    /// (would be upgraded, pinned) names for one upgrade step.
+    fn upgrade_items(&self, casks: bool) -> (Vec<String>, Vec<String>) {
+        let packages = if casks { &self.casks } else { &self.formulae };
+        let (pinned, upgraded): (Vec<_>, Vec<_>) = packages.iter().partition(|p| p.pinned);
+        let names = |ps: Vec<&OutdatedPackage>| ps.into_iter().map(|p| p.name.clone()).collect();
+        (names(upgraded), names(pinned))
+    }
 }
 
 fn brew_list_succeeds<const N: usize>(args: [&str; N]) -> bool {
@@ -447,21 +542,35 @@ impl App {
         }
         let mut args = brew_upgrade_args(casks).to_vec();
         args.push("--verbose");
-        let outdated = if self.runner.dry_run {
-            vec![if casks {
-                "configured casks".to_owned()
-            } else {
-                "installed formulae".to_owned()
-            }]
-        } else {
-            brew_outdated(casks).unwrap_or_else(|| {
+        let (mut outdated, pinned) = if self.runner.dry_run {
+            (
                 vec![if casks {
-                    "casks (package list unavailable)".to_owned()
+                    "installed casks".to_owned()
                 } else {
-                    "formulae (package list unavailable)".to_owned()
-                }]
-            })
+                    "installed formulae".to_owned()
+                }],
+                Vec::new(),
+            )
+        } else {
+            match self.brew_outdated() {
+                Some(snapshot) => snapshot.upgrade_items(casks),
+                None => (
+                    vec![if casks {
+                        "casks (package list unavailable)".to_owned()
+                    } else {
+                        "formulae (package list unavailable)".to_owned()
+                    }],
+                    Vec::new(),
+                ),
+            }
         };
+        if outdated.is_empty() {
+            outdated.push(if casks {
+                "no outdated casks".to_owned()
+            } else {
+                "no outdated formulae".to_owned()
+            });
+        }
         self.runner.command_env(
             if casks { "brew casks" } else { "brew upgrade" },
             "brew",
@@ -473,6 +582,53 @@ impl App {
         );
         self.runner
             .group_last_brew_result(BrewSummaryKind::Upgraded, outdated);
+        if !pinned.is_empty() {
+            self.runner
+                .group_last_brew_result(BrewSummaryKind::Pinned, pinned);
+        }
+    }
+
+    /// The run's `brew outdated` snapshot, queried on first use only.
+    fn brew_outdated(&mut self) -> Option<&BrewOutdated> {
+        self.brew_outdated
+            .get_or_insert_with(load_brew_outdated)
+            .as_ref()
+    }
+
+    /// `brew-update`: refreshes metadata, then lists outdated packages from
+    /// the shared snapshot (so the upgrade steps need no second query).
+    pub(crate) fn brew_update(&mut self) {
+        if !have("brew") {
+            self.runner.skip("brew update", "Homebrew not installed");
+            return;
+        }
+        self.runner
+            .command("brew update", "brew", ["update", "--verbose"]);
+        self.runner
+            .group_last_brew_result(BrewSummaryKind::Update, ["metadata"]);
+        if self.runner.dry_run {
+            self.runner
+                .command("brew outdated", "brew", ["outdated", "--json=v2"]);
+        } else {
+            match self.brew_outdated().map(BrewOutdated::lines) {
+                Some(lines) => {
+                    for line in &lines {
+                        println!("  {line}");
+                    }
+                    let detail = match lines.len() {
+                        0 => "nothing outdated".to_owned(),
+                        1 => "1 outdated package".to_owned(),
+                        n => format!("{n} outdated packages"),
+                    };
+                    self.runner.ok("brew outdated", detail);
+                }
+                None => self
+                    .runner
+                    .fail("brew outdated", "could not list outdated packages"),
+            }
+        }
+        self.runner
+            .group_last_brew_result(BrewSummaryKind::Update, ["outdated packages checked"]);
     }
     pub(crate) fn brew_extra_update(&mut self, kind: &str) {
         let packages = match kind {
@@ -499,15 +655,36 @@ impl App {
                 .skip("whalebrew update", "docker CLI not installed");
             return;
         }
+        if kind == "whalebrew" && !docker_daemon_running() {
+            self.runner
+                .skip("whalebrew update", "Docker daemon not running");
+            return;
+        }
         let inventory = ExtraInventory::load(kind);
+        let mut installed = Vec::new();
         for package in packages {
-            if !inventory.installed(&package) {
+            if inventory.installed(&package) {
+                installed.push(package);
+            } else {
                 self.runner.skip(
                     format!("{kind} {package}"),
                     "not installed (run brew-install)",
                 );
-                continue;
             }
+        }
+        if kind == "vscode" {
+            // One `code` process for every extension instead of one each.
+            if !installed.is_empty() {
+                self.runner
+                    .command("vscode update", "code", vscode_update_args(&installed));
+                self.runner.group_last_brew_result(
+                    BrewSummaryKind::Upgraded,
+                    installed.iter().map(|ext| brew_summary_item(kind, ext)),
+                );
+            }
+            return;
+        }
+        for package in installed {
             let (program, args) = package_argv(PackageAction::Update, kind, &package)
                 .expect("extra update kinds are in the package table");
             self.runner
@@ -556,14 +733,75 @@ mod tests {
             argv(Uninstall, "whalebrew"),
             ("whalebrew", vec!["uninstall", "pkg"])
         );
+        assert_eq!(argv(Uninstall, "tap"), ("brew", vec!["untap", "pkg"]));
         assert!(package_argv(Update, "tap", "pkg").is_none());
-        assert!(package_argv(Uninstall, "tap", "pkg").is_none());
         for action in [Install, Update, Uninstall] {
             for kind in ["brew", "cask", "auto", "mas", "vscode", "whalebrew"] {
                 let (_, args) = argv(action, kind);
                 assert!(args.contains(&"pkg"), "{action:?} {kind}");
             }
         }
+    }
+
+    #[test]
+    fn vscode_update_args_batch_every_extension_with_one_force() {
+        let extensions = ["a.one".to_owned(), "b.two@1.2.3".to_owned()];
+        assert_eq!(
+            vscode_update_args(&extensions),
+            [
+                "--install-extension",
+                "a.one",
+                "--install-extension",
+                "b.two@1.2.3",
+                "--force"
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_brew_outdated_json() {
+        let snapshot = parse_brew_outdated(
+            r#"{"formulae":[
+                {"name":"jq","installed_versions":["1.6"],"current_version":"1.7","pinned":true},
+                {"name":"ffmpeg","installed_versions":["6.0","6.1"],"current_version":"7.0","pinned":false},
+                {"installed_versions":["0"]}
+              ],
+              "casks":[{"name":"docker","installed_versions":"4.0","current_version":"4.1"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            snapshot.lines(),
+            [
+                "jq 1.6 -> 1.7 [pinned]",
+                "ffmpeg 6.0, 6.1 -> 7.0",
+                "docker 4.0 -> 4.1"
+            ]
+        );
+        assert_eq!(
+            snapshot.upgrade_items(false),
+            (vec!["ffmpeg".to_owned()], vec!["jq".to_owned()])
+        );
+        assert_eq!(
+            snapshot.upgrade_items(true),
+            (vec!["docker".to_owned()], Vec::new())
+        );
+    }
+
+    #[test]
+    fn malformed_brew_outdated_json_is_unavailable() {
+        for bad in [
+            "",
+            "not json",
+            "[]",
+            r#"{"formulae":[]}"#,
+            r#"{"formulae":{},"casks":[]}"#,
+        ] {
+            assert!(parse_brew_outdated(bad).is_none(), "{bad}");
+        }
+        assert_eq!(
+            parse_brew_outdated(r#"{"formulae":[],"casks":[]}"#),
+            Some(BrewOutdated::default())
+        );
     }
 
     #[cfg(unix)]
@@ -638,6 +876,24 @@ esac
 
     #[cfg(unix)]
     #[test]
+    fn tap_checks_ignore_letter_case() {
+        let _lock = lock_path_env();
+        let dir = tempfile::tempdir().unwrap();
+        let bin_dir = dir.path().join("bin");
+        write_fake_brew(&bin_dir);
+        let log_path = dir.path().join("brew.log");
+        let _path = EnvVarGuard::set("PATH", prepend_to_path(&bin_dir));
+        let _log = EnvVarGuard::set("FAKE_BREW_LOG", log_path.into());
+        let _taps = EnvVarGuard::set("FAKE_BREW_TAPS", "user/tap".into());
+
+        let inventory = BrewInventory::load().unwrap();
+        assert!(inventory.installed("tap", "User/Tap"));
+        assert!(!inventory.installed("tap", "User/Other"));
+        assert!(brew_item_installed("tap", "User/Tap"));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn brew_install_loads_inventory_once_regardless_of_package_count() {
         let _lock = lock_path_env();
         let dir = tempfile::tempdir().unwrap();
@@ -675,6 +931,7 @@ esac
             xcode_done: false,
             chezmoi_done: false,
             global_skill_issues_reported: false,
+            brew_outdated: None,
         };
         app.brew_install();
 
@@ -755,6 +1012,7 @@ esac
             xcode_done: false,
             chezmoi_done: false,
             global_skill_issues_reported: false,
+            brew_outdated: None,
         };
         app.brew_install();
 
@@ -822,6 +1080,7 @@ esac
             xcode_done: false,
             chezmoi_done: false,
             global_skill_issues_reported: false,
+            brew_outdated: None,
         };
         app.brew_install();
 
@@ -910,6 +1169,7 @@ esac
             xcode_done: false,
             chezmoi_done: false,
             global_skill_issues_reported: false,
+            brew_outdated: None,
         };
         app.brew_install();
         app.brew_extra_update("mas");
@@ -925,6 +1185,7 @@ esac
                 "whalebrew list",
                 "mas list",
                 "code --list-extensions",
+                "docker info",
                 "whalebrew list",
             ],
             "unexpected invocations:\n{log}"
@@ -958,8 +1219,8 @@ esac
             "whalebrew img/two",
             "mas update 111",
             "mas update 222",
-            "vscode update pub.one",
-            "vscode update Pub.Two@1.0",
+            // One batched `code` call for both installed extensions.
+            "vscode update",
             "whalebrew update img/one",
         ] {
             assert!(
@@ -967,6 +1228,6 @@ esac
                 "{label}: {attempted:?}"
             );
         }
-        assert_eq!(attempted.len(), 8, "{attempted:?}");
+        assert_eq!(attempted.len(), 7, "{attempted:?}");
     }
 }

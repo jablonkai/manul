@@ -1,6 +1,7 @@
 use crate::VERSION;
 use crate::app::steps::{BREW_ALIAS, STEPS, configured_step_disabled, ordered_steps};
 use crate::config::{Config, validate_chezmoi_repo};
+use std::collections::BTreeSet;
 
 #[derive(Debug, Default)]
 pub(crate) struct Options {
@@ -8,6 +9,9 @@ pub(crate) struct Options {
     pub(crate) init: bool,
     pub(crate) only: Vec<String>,
     pub(crate) skip: Vec<String>,
+    /// Ids in `only` that came only from alias expansion (never named
+    /// individually); these still honor configured disables.
+    pub(crate) only_from_alias: BTreeSet<String>,
     /// `init --chezmoi-repo <repo>`: overrides `[chezmoi].repo` for the
     /// bootstrap on a fresh machine (validated like the config value).
     pub(crate) chezmoi_repo: Option<String>,
@@ -70,14 +74,15 @@ pub(crate) fn parse_options(args: &[String], config: &Config) -> Result<Options,
     if o.chezmoi_repo.is_some() && !o.init {
         return Err("error: --chezmoi-repo is only valid with 'manul init'".into());
     }
-    let used_alias = o.only.iter().chain(&o.skip).any(|s| s == "brew");
+    let named: BTreeSet<String> = o.only.iter().filter(|x| *x != "brew").cloned().collect();
     o.only = expand_alias(o.only);
     o.skip = expand_alias(o.skip);
-    if used_alias {
-        eprintln!(
-            "warning: 'brew' is deprecated; use brew-update, brew-upgrade, brew-casks, and brew-cleanup"
-        );
-    }
+    o.only_from_alias = o
+        .only
+        .iter()
+        .filter(|id| !named.contains(*id))
+        .cloned()
+        .collect();
     for id in o.only.iter().chain(&o.skip) {
         if !STEPS.iter().any(|s| s.id == id) {
             return Err(format!(
@@ -124,7 +129,7 @@ fn expand_alias(items: Vec<String>) -> Vec<String> {
 
 pub(crate) fn usage(config: &Config) {
     println!(
-        "Usage: manul [options] [step-id ...]\n\nOptions:\n  -h, --help\n  -V, --version\n  -n, --dry-run\n  -l, --list\n  -o, --only IDS\n  -s, --skip IDS\n\nSubcommands:\n  init [--chezmoi-repo REPO]\n  project add|remove|list|prune|init|refresh [PATH]\n  project hooks [-n|--dry-run] [--all | PATH]\n  brew install|update|uninstall [--]TYPE PACKAGE\n    TYPE: brew|formula|cask|mas|vscode|whalebrew\n  config [--path]\n  pins\n  agents prune [-n|--dry-run]\n  skills prune [-n|--dry-run]\n  self rollback [-n|--dry-run]\n\nAvailable steps:"
+        "Usage: manul [options] [step-id ...]\n\nOptions:\n  -h, --help\n  -V, --version\n  -n, --dry-run\n  -l, --list\n  -o, --only IDS\n  -s, --skip IDS\n\nSubcommands:\n  init [--chezmoi-repo REPO]\n  project add|remove|list|prune|init|refresh [PATH]\n  project hooks [-n|--dry-run] [--all | PATH]\n  brew install|update|uninstall [--]TYPE PACKAGE\n    TYPE: brew|formula|cask|tap|mas|vscode|whalebrew\n  config [--path]\n  pins\n  agents prune [-n|--dry-run]\n  skills prune [-n|--dry-run]\n  self rollback [-n|--dry-run]\n\nAvailable steps:"
     );
     list_steps(config);
 }
@@ -198,9 +203,40 @@ mod tests {
         let options = parse_options(&args(&["--only=rust,sdk", "--skip=sdk"]), &config).unwrap();
         assert_eq!(options.only, vec!["rust".to_string(), "sdk".to_string()]);
         assert_eq!(options.skip, vec!["sdk".to_string()]);
+        assert!(options.only_from_alias.is_empty());
         // --skip still wins over --only for a step present in both.
-        assert!(!should_run("sdk", &options.only, &options.skip, false));
-        assert!(should_run("rust", &options.only, &options.skip, false));
+        assert!(!should_run(
+            "sdk",
+            &options.only,
+            &options.skip,
+            false,
+            false
+        ));
+        assert!(should_run(
+            "rust",
+            &options.only,
+            &options.skip,
+            false,
+            false
+        ));
+    }
+
+    #[test]
+    fn brew_alias_expands_to_every_brew_step_and_tracks_origin() {
+        let config = Config::default();
+        let options = parse_options(&args(&["--skip", "brew"]), &config).unwrap();
+        assert_eq!(options.skip, BREW_ALIAS);
+        assert_eq!(options.skip.len(), 9);
+        assert!(options.skip.iter().all(|id| id.starts_with("brew-")));
+
+        let options = parse_options(&args(&["--only", "brew,brew-cleanup"]), &config).unwrap();
+        assert!(!options.only_from_alias.contains("brew-cleanup"));
+        assert!(options.only_from_alias.contains("brew-doctor"));
+        assert!(options.only_from_alias.contains("brew-upgrade"));
+
+        // Positional ids count as individually named too.
+        let options = parse_options(&args(&["brew", "brew-doctor"]), &config).unwrap();
+        assert!(!options.only_from_alias.contains("brew-doctor"));
     }
 
     #[test]

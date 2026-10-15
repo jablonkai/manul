@@ -40,6 +40,7 @@ fn groups_brew_results_in_the_final_summary() {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("bin");
     let config = dir.path().join("config");
+    let log = dir.path().join("outdated.log");
     fs::create_dir_all(&bin).unwrap();
     fs::create_dir_all(&config).unwrap();
     let brew = bin.join("brew");
@@ -50,12 +51,9 @@ case "$*" in
   "list --formula old"|"list --cask installed-app")
     exit 0
     ;;
-  "outdated --formula --quiet")
-    printf 'old\n'
-    exit 0
-    ;;
-  "outdated --cask --quiet")
-    printf 'old-app\n'
+  "outdated --json=v2")
+    echo outdated >> "$MANUL_TEST_LOG"
+    printf '%s' '{"formulae":[{"name":"old","installed_versions":["1.0"],"current_version":"1.1","pinned":false},{"name":"held","installed_versions":["2.0"],"current_version":"2.1","pinned":true}],"casks":[{"name":"old-app","installed_versions":"3.0","current_version":"3.1"}]}'
     exit 0
     ;;
   list\ *)
@@ -75,6 +73,7 @@ exit 0
 
     let output = manul()
         .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
         .env("PATH", &bin)
         .args(["--only", "brew-install,brew-update,brew-upgrade,brew-casks"])
         .output()
@@ -86,9 +85,18 @@ exit 0
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
+    // brew-update lists the snapshot; one query serves all three steps.
+    assert!(stdout.contains("old 1.0 -> 1.1\n"), "{stdout}");
+    assert!(stdout.contains("held 2.0 -> 2.1 [pinned]"), "{stdout}");
+    assert!(stdout.contains("old-app 3.0 -> 3.1"), "{stdout}");
+    assert_eq!(fs::read_to_string(&log).unwrap(), "outdated\n");
     let summary = stdout.split("\nSummary\n").nth(1).unwrap();
     assert!(summary.contains("Brew installed: fresh (formula)"));
-    assert!(summary.contains("Brew upgraded: old, old-app"));
+    assert!(summary.contains("Brew upgraded: old, old-app"), "{summary}");
+    assert!(
+        summary.contains("Brew pinned (not upgraded): held"),
+        "{summary}"
+    );
     assert!(summary.contains("Brew update: metadata, outdated packages checked"));
     assert!(!summary.contains("Brew already installed:"));
     for old_line in [
@@ -411,7 +419,7 @@ fn dedicated_steps_update_configured_mas_vscode_and_whalebrew_packages() {
     );
     make_executable(
         &bin.join("code"),
-        "#!/bin/sh\nif [ \"$1\" = --list-extensions ]; then printf 'editorconfig.editorconfig\\n'; exit 0; fi\nprintf 'code %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n",
+        "#!/bin/sh\nif [ \"$1\" = --list-extensions ]; then printf 'editorconfig.editorconfig\\nms-python.python\\n'; exit 0; fi\nprintf 'code %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n",
     );
     make_executable(
         &bin.join("whalebrew"),
@@ -423,7 +431,7 @@ fn dedicated_steps_update_configured_mas_vscode_and_whalebrew_packages() {
     );
     fs::write(
         config.join("config.toml"),
-        "[brew]\ntaps=[]\nbrews=[]\ncasks=[]\nmas=[\"497799835\"]\nvscode=[\"editorconfig.editorconfig\"]\nwhalebrew=[\"whalebrew/wget\"]\n",
+        "[brew]\ntaps=[]\nbrews=[]\ncasks=[]\nmas=[\"497799835\"]\nvscode=[\"editorconfig.editorconfig\", \"ms-python.python\"]\nwhalebrew=[\"whalebrew/wget\"]\n",
     )
     .unwrap();
 
@@ -442,8 +450,63 @@ fn dedicated_steps_update_configured_mas_vscode_and_whalebrew_packages() {
     );
     let commands = fs::read_to_string(log).unwrap();
     assert!(commands.contains("mas update 497799835"));
-    assert!(commands.contains("code --install-extension editorconfig.editorconfig --force"));
+    let code_calls: Vec<&str> = commands
+        .lines()
+        .filter(|l| l.starts_with("code "))
+        .collect();
+    assert_eq!(
+        code_calls,
+        [
+            "code --install-extension editorconfig.editorconfig --install-extension ms-python.python --force"
+        ]
+    );
+    assert!(commands.contains("docker info"));
     assert!(commands.contains("docker pull whalebrew/wget"));
+}
+
+#[cfg(unix)]
+#[test]
+fn whalebrew_update_skips_when_docker_daemon_is_down() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let log = dir.path().join("commands.log");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(
+        &bin.join("whalebrew"),
+        "#!/bin/sh\nif [ \"$1\" = list ]; then printf 'COMMAND IMAGE\\nwget whalebrew/wget\\n'; exit 0; fi\n",
+    );
+    make_executable(
+        &bin.join("docker"),
+        "#!/bin/sh\nprintf 'docker %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n[ \"$1\" = info ] && exit 1\nexit 0\n",
+    );
+    fs::write(
+        config.join("config.toml"),
+        "[brew]\nwhalebrew=[\"whalebrew/wget\", \"whalebrew/curl\"]\n",
+    )
+    .unwrap();
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("PATH", &bin)
+        .args(["--only", "brew-whalebrew"])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(
+        stdout.matches("Docker daemon not running").count(),
+        2,
+        "{stdout}"
+    );
+    assert_eq!(fs::read_to_string(&log).unwrap(), "docker info\n");
 }
 
 #[cfg(unix)]
@@ -631,4 +694,226 @@ fn brew_install_saves_only_user_entries_and_keeps_comments() {
         saved,
         "# my settings\nbrew.mas = []\nbrew.casks = [\n  \"docker\",\n]\n# keep me\n"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn brew_install_rejects_non_numeric_mas_ids_without_running_mas() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let log = dir.path().join("commands.log");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(
+        &bin.join("mas"),
+        "#!/bin/sh\nprintf 'mas %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("PATH", &bin)
+        .args(["brew", "install", "mas", "Xcode"])
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("invalid Mac App Store id: Xcode"),
+        "{stderr}"
+    );
+    assert!(!log.exists(), "mas was invoked");
+    assert!(!config.join("config.toml").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn brew_tap_type_adds_and_removes_config_taps() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let log = dir.path().join("commands.log");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    // `brew tap` lists `user/tap` once tapped (state kept with shell
+    // builtins, as PATH holds only the fakes); `untap` fails when
+    // FAKE_UNTAP_FAIL is set.
+    make_executable(
+        &bin.join("brew"),
+        r#"#!/bin/sh
+printf 'brew %s\n' "$*" >> "$MANUL_TEST_LOG"
+case "$1" in
+  tap) [ -z "$2" ] && [ -s "$MANUL_TEST_LOG.tapped" ] && echo user/tap; [ -n "$2" ] && echo 1 > "$MANUL_TEST_LOG.tapped"; exit 0 ;;
+  untap) [ -n "$FAKE_UNTAP_FAIL" ] && exit 1; : > "$MANUL_TEST_LOG.tapped"; exit 0 ;;
+esac
+exit 1
+"#,
+    );
+    let path = config.join("config.toml");
+    fs::write(&path, "[brew]\ntaps=[]\nbrews=[]\ncasks=[]\n").unwrap();
+    let run = |args: &[&str], untap_fail: bool| {
+        let mut command = manul();
+        command
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("MANUL_TEST_LOG", &log)
+            .env("PATH", &bin)
+            .args(args);
+        if untap_fail {
+            command.env("FAKE_UNTAP_FAIL", "1");
+        }
+        command.output().unwrap()
+    };
+
+    let output = run(&["brew", "install", "--tap", "User/Tap"], false);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        fs::read_to_string(&log)
+            .unwrap()
+            .contains("brew tap User/Tap")
+    );
+    assert!(fs::read_to_string(&path).unwrap().contains("\"User/Tap\""));
+
+    // Case-insensitive match: already tapped and already in the config.
+    let output = run(&["brew", "install", "tap", "user/tap"], false);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("already in"));
+
+    // A failed untap leaves the config unchanged.
+    let output = run(&["brew", "uninstall", "tap", "user/tap"], true);
+    assert!(!output.status.success());
+    assert!(fs::read_to_string(&path).unwrap().contains("\"User/Tap\""));
+
+    let output = run(&["brew", "uninstall", "tap", "user/tap"], false);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!fs::read_to_string(&path).unwrap().contains("Tap"));
+
+    fs::remove_file(&log).unwrap();
+    for args in [
+        &["brew", "install", "tap", "tw93/tap/mole"][..],
+        &["brew", "install", "tap", "tw93"],
+        &["brew", "update", "tap", "tw93/tap"],
+    ] {
+        let output = run(args, false);
+        assert!(!output.status.success(), "{args:?} succeeded");
+    }
+    assert!(!log.exists(), "brew was invoked for an invalid tap command");
+}
+
+#[cfg(unix)]
+#[test]
+fn brew_install_matches_configured_taps_case_insensitively() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let log = dir.path().join("commands.log");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(
+        &bin.join("brew"),
+        "#!/bin/sh\nprintf 'brew %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\nif [ \"$*\" = tap ]; then echo user/tap; fi\nexit 0\n",
+    );
+    fs::write(
+        config.join("config.toml"),
+        "[brew]\ntaps=[\"User/Tap\"]\nbrews=[]\ncasks=[]\n",
+    )
+    .unwrap();
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("PATH", &bin)
+        .args(["--only", "brew-install"])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let commands = fs::read_to_string(log).unwrap();
+    assert!(!commands.contains("brew tap User/Tap"), "{commands}");
+}
+
+#[cfg(unix)]
+#[test]
+fn upgrade_steps_without_brew_update_query_outdated_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let log = dir.path().join("outdated.log");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(
+        &bin.join("brew"),
+        "#!/bin/sh\nif [ \"$1\" = outdated ]; then echo \"$*\" >> \"$MANUL_TEST_LOG\"; printf '%s' '{\"formulae\":[],\"casks\":[]}'; fi\nexit 0\n",
+    );
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("PATH", &bin)
+        .args(["--only", "brew-upgrade,brew-casks"])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(fs::read_to_string(&log).unwrap(), "outdated --json=v2\n");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let summary = stdout.split("\nSummary\n").nth(1).unwrap();
+    assert!(
+        summary.contains("Brew upgraded: no outdated formulae, no outdated casks"),
+        "{summary}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn dry_run_does_not_query_outdated_and_labels_all_installed_casks() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let log = dir.path().join("brew.log");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(
+        &bin.join("brew"),
+        "#!/bin/sh\necho \"$*\" >> \"$MANUL_TEST_LOG\"\nexit 0\n",
+    );
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("PATH", &bin)
+        .args(["--dry-run", "--only", "brew-update,brew-upgrade,brew-casks"])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!log.exists(), "brew ran during dry-run");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let summary = stdout.split("\nSummary\n").nth(1).unwrap();
+    assert!(
+        summary.contains("Brew would upgrade: installed formulae, installed casks"),
+        "{summary}"
+    );
+    assert!(!summary.contains("configured casks"));
 }

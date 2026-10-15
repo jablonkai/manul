@@ -2,3 +2,5 @@
 CODE_AUDIT_*.md
 .DS_Store
 /target/
+.claude/worktrees/
+.claude/scheduled_tasks.lock

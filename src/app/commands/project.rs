@@ -199,7 +199,7 @@ fn project_hooks_command(config: &Config, args: &[String]) -> Result<i32, String
         vec![root]
     };
     let mut runner = Runner::new(options.dry_run);
-    runner.step("Project hooks: install pre-commit hooks");
+    runner.step("Project hooks: install pre-commit hooks", None);
     install_project_hooks(&mut runner, &targets);
     runner.summary();
     Ok(i32::from(runner.failed))

@@ -117,7 +117,7 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
     // ordered up to and including `self`, and skipping `self` prevents loops.
     if options.init && !resuming {
         app.runner
-            .step("Init: install the full toolchain from scratch");
+            .step("Init: install the full toolchain from scratch", None);
         app.init(options.chezmoi_repo.as_deref(), &options.skip);
     }
     let steps = ordered_steps(&app.config);
@@ -129,7 +129,7 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
             configured_step_disabled(&app.config, step.id),
             options.only_from_alias.contains(step.id),
         ) {
-            app.runner.step(step.title);
+            app.runner.step(step.title, step.color);
             app.run_step(step.id);
             if app.self_updated {
                 // The resumed process reports only its own work, so what this

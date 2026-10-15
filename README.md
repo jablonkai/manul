@@ -89,6 +89,9 @@ Environment variables:
   error; an empty value is ignored.
 - `NO_COLOR`: disables colored output (color is also off when stdout is not a
   terminal).
+- `COLORTERM`: when `truecolor` or `24bit`, step headers use each product's
+  exact brand color (e.g. Homebrew amber, npm red); otherwise the nearest
+  256-color palette entry. Steps without a product brand stay cyan.
 
 ## Configuration
 

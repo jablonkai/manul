@@ -19,162 +19,220 @@ mod xcode;
 
 use crate::app::App;
 use crate::config::Config;
-use crate::runner::{Runner, have};
+use crate::runner::{Rgb, Runner, have};
 
 #[derive(Clone, Copy)]
 pub(crate) struct Step {
     pub(crate) id: &'static str,
     pub(crate) title: &'static str,
+    /// The product's brand color for the step header; `None` keeps the
+    /// default cyan (no product brand or no usable official color).
+    pub(crate) color: Option<Rgb>,
 }
+
+// Official brand colors; a near-black official color is replaced by the
+// product's documented lighter one so headers stay readable on dark terminals.
+const HOMEBREW: Option<Rgb> = Some(Rgb(0xFB, 0xB0, 0x40));
+const APP_STORE: Option<Rgb> = Some(Rgb(0x0D, 0x96, 0xF6));
+const VSCODE: Option<Rgb> = Some(Rgb(0x00, 0x7A, 0xCC));
+const DOCKER: Option<Rgb> = Some(Rgb(0x1D, 0x63, 0xED));
+const ANDROID: Option<Rgb> = Some(Rgb(0x3D, 0xDC, 0x84));
+const FLUTTER: Option<Rgb> = Some(Rgb(0x16, 0xB9, 0xFD));
+const SDKMAN: Option<Rgb> = Some(Rgb(0xFB, 0x21, 0x27));
+const XCODE: Option<Rgb> = Some(Rgb(0x14, 0x7E, 0xFB));
+const RUST: Option<Rgb> = Some(Rgb(0xDE, 0xA5, 0x84));
+const NPM: Option<Rgb> = Some(Rgb(0xCB, 0x38, 0x37));
+const UV: Option<Rgb> = Some(Rgb(0xDE, 0x5F, 0xE9));
+const PIPX: Option<Rgb> = Some(Rgb(0x2C, 0xFF, 0xAA));
+const MISE: Option<Rgb> = Some(Rgb(0xED, 0x9F, 0xBC));
+const GITHUB: Option<Rgb> = Some(Rgb(0xFF, 0xFF, 0xFF));
+pub(crate) const CLAUDE: Option<Rgb> = Some(Rgb(0xD9, 0x77, 0x57));
 
 pub(crate) const STEPS: &[Step] = &[
     Step {
         id: "self",
         title: "manul: self-update",
+        color: None,
     },
     Step {
         id: "chezmoi",
         title: "Dotfiles: pull and apply managed configuration (chezmoi, opt-in)",
+        color: None,
     },
     Step {
         id: "brew-install",
         title: "Packages: install all configured Homebrew and companion entries",
+        color: HOMEBREW,
     },
     Step {
         id: "brew-update",
         title: "Homebrew: refresh metadata and show outdated packages",
+        color: HOMEBREW,
     },
     Step {
         id: "brew-upgrade",
         title: "Homebrew: upgrade formulae",
+        color: HOMEBREW,
     },
     Step {
         id: "brew-casks",
         title: "Homebrew: upgrade casks",
+        color: HOMEBREW,
     },
     Step {
         id: "brew-mas",
         title: "Mac App Store: update configured apps",
+        color: APP_STORE,
     },
     Step {
         id: "brew-vscode",
         title: "Visual Studio Code: update configured extensions",
+        color: VSCODE,
     },
     Step {
         id: "brew-whalebrew",
         title: "Whalebrew: update configured images",
+        color: DOCKER,
     },
     Step {
         id: "brew-autoremove",
         title: "Homebrew: remove orphaned dependencies",
+        color: HOMEBREW,
     },
     Step {
         id: "brew-cleanup",
         title: "Homebrew: remove all cached downloads",
+        color: HOMEBREW,
     },
     Step {
         id: "brew-doctor",
         title: "Homebrew: run diagnostic checks",
+        color: HOMEBREW,
     },
     Step {
         id: "android",
         title: "Android: CLI update + SDK packages update",
+        color: ANDROID,
     },
     Step {
         id: "android-skills",
         title: "Android skills: install/update via gh skill",
+        color: ANDROID,
     },
     Step {
         id: "flutter",
         title: "Flutter: upgrade",
+        color: FLUTTER,
     },
     Step {
         id: "sdk",
         title: "SDKMAN: update configured candidates",
+        color: SDKMAN,
     },
     Step {
         id: "xcode",
         title: "Xcode: install/select the configured version via xcodes (opt-in)",
+        color: XCODE,
     },
     Step {
         id: "rust",
         title: "Rust toolchains: rustup update (Cargo binaries: cargo-tools)",
+        color: RUST,
     },
     Step {
         id: "cargo-tools",
         title: "Cargo tools: install/update configured Cargo binaries",
+        color: RUST,
     },
     Step {
         id: "npm-tools",
         title: "npm tools: install/update configured global npm packages",
+        color: NPM,
     },
     Step {
         id: "uv-tools",
         title: "uv tools: install/upgrade configured uv-managed Python tools",
+        color: UV,
     },
     Step {
         id: "pipx",
         title: "pipx: upgrade all packages (reinstall venvs after Python changes)",
+        color: PIPX,
     },
     Step {
         id: "mise-projects",
         title: "mise: install project-pinned toolchains in registered projects (opt-in)",
+        color: MISE,
     },
     Step {
         id: "gh-ext",
         title: "GitHub CLI extensions: list and upgrade installed extensions",
+        color: GITHUB,
     },
     Step {
         id: "skills",
         title: "Agent skills: install/update via gh skill",
+        color: CLAUDE,
     },
     Step {
         id: "projects",
         title: "Project skills: refresh registered projects",
+        color: CLAUDE,
     },
     Step {
         id: "agents",
         title: "Custom agents: sync from configured repository",
+        color: CLAUDE,
     },
     Step {
         id: "claude-md",
         title: "Global CLAUDE.md: sync from configured repository",
+        color: CLAUDE,
     },
     Step {
         id: "cleanup",
         title: "Cleanup: package-manager and developer caches",
+        color: None,
     },
     Step {
         id: "mo-clean",
         title: "mo: clean",
+        color: None,
     },
     Step {
         id: "mo-optimize",
         title: "mo: optimize",
+        color: None,
     },
     Step {
         id: "cleanmymac-clean",
         title: "CleanMyMac CLI: clean",
+        color: None,
     },
     Step {
         id: "cleanmymac-optimize",
         title: "CleanMyMac CLI: optimize",
+        color: None,
     },
     Step {
         id: "mo-purge",
         title: "mo: purge project build artifacts",
+        color: None,
     },
     Step {
         id: "cleanmymac-purge",
         title: "CleanMyMac CLI: purge project build artifacts",
+        color: None,
     },
     Step {
         id: "mo-installer",
         title: "mo: remove installer files",
+        color: None,
     },
     Step {
         id: "macos",
         title: "macOS system updates (check only)",
+        color: None,
     },
 ];
 
@@ -407,6 +465,25 @@ fn android_update(runner: &mut Runner, installed: bool) {
 mod tests {
     use super::*;
     use crate::runner::ResultKind;
+
+    #[test]
+    fn step_brand_colors_follow_the_product() {
+        let color = |id: &str| STEPS.iter().find(|s| s.id == id).unwrap().color;
+        for id in BREW_ALIAS {
+            if !matches!(*id, "brew-mas" | "brew-vscode" | "brew-whalebrew") {
+                assert_eq!(color(id), HOMEBREW, "{id}");
+            }
+        }
+        assert_eq!(color("gh-ext"), Some(Rgb(0xFF, 0xFF, 0xFF)));
+        let unbranded = |id: &str| {
+            matches!(id, "self" | "chezmoi" | "cleanup" | "macos")
+                || id.starts_with("mo-")
+                || id.starts_with("cleanmymac-")
+        };
+        for step in STEPS {
+            assert_eq!(step.color.is_none(), unbranded(step.id), "{}", step.id);
+        }
+    }
 
     #[test]
     fn android_step_skips_once_when_cli_is_missing() {

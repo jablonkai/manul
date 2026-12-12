@@ -73,7 +73,14 @@ pub(crate) fn brew_command(config: &mut Config, args: &[String]) -> Result<i32, 
     if !have(required) {
         return Err(format!("error: {required} is not installed"));
     }
-    let installed = managed_item_installed(kind, package);
+    // An unknown state counts as "not installed" for install/update (which
+    // then just run the native command), but blocks an uninstall so the
+    // config entry of a still-installed item is never dropped (issue #348).
+    let installed = match managed_item_installed(kind, package) {
+        Ok(installed) => installed,
+        Err(error) if action == "uninstall" => return Err(error),
+        Err(_) => false,
+    };
     if action == "install" {
         if !installed && !managed_item_command("install", kind, package, config.brew_cask_greedy)? {
             return Ok(1);
@@ -118,15 +125,26 @@ pub(crate) fn brew_command(config: &mut Config, args: &[String]) -> Result<i32, 
     Ok(0)
 }
 
-fn managed_item_installed(kind: &str, package: &str) -> bool {
-    match kind {
-        "auto" => brew_item_installed("package", package),
-        "tap" | "brew" | "cask" => brew_item_installed(kind, package),
-        "mas" => mas_app_installed(package),
-        "vscode" => vscode_extension_installed(package),
-        "whalebrew" => whalebrew_installed_command(package).is_some(),
-        _ => false,
-    }
+/// Whether `package` is installed; a failed `mas list` /
+/// `code --list-extensions` probe is an error rather than "not installed".
+fn managed_item_installed(kind: &str, package: &str) -> Result<bool, String> {
+    let probe = match kind {
+        "auto" => return Ok(brew_item_installed("package", package)),
+        "tap" | "brew" | "cask" => return Ok(brew_item_installed(kind, package)),
+        "mas" => (mas_app_installed(package), "mas list"),
+        "vscode" => (
+            vscode_extension_installed(package),
+            "code --list-extensions",
+        ),
+        "whalebrew" => return Ok(whalebrew_installed_command(package).is_some()),
+        _ => return Ok(false),
+    };
+    probe.0.ok_or_else(|| {
+        format!(
+            "error: could not determine whether {package} is installed (`{}` failed)",
+            probe.1
+        )
+    })
 }
 
 fn managed_item_command(

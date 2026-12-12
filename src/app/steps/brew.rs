@@ -191,13 +191,15 @@ impl ExtraInventory {
     }
 }
 
-pub(crate) fn mas_app_installed(package: &str) -> bool {
-    mas_installed_ids().is_some_and(|ids| ids.contains(package))
+/// `None` when `mas list` cannot run or fails, so callers can tell an unknown
+/// state apart from "not installed".
+pub(crate) fn mas_app_installed(package: &str) -> Option<bool> {
+    mas_installed_ids().map(|ids| ids.contains(package))
 }
 
-pub(crate) fn vscode_extension_installed(extension: &str) -> bool {
-    vscode_installed_extensions()
-        .is_some_and(|installed| vscode_extension_listed(&installed, extension))
+/// `None` when `code --list-extensions` cannot run or fails.
+pub(crate) fn vscode_extension_installed(extension: &str) -> Option<bool> {
+    vscode_installed_extensions().map(|installed| vscode_extension_listed(&installed, extension))
 }
 
 pub(crate) fn whalebrew_installed_command(image: &str) -> Option<String> {

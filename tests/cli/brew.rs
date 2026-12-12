@@ -661,6 +661,60 @@ fn typed_uninstall_uses_native_tools_and_removes_config_entries() {
 
 #[cfg(unix)]
 #[test]
+fn typed_uninstall_keeps_config_entry_when_installed_probe_fails() {
+    // GitHub issue #348: a failing `mas list` / `code --list-extensions` was
+    // treated as "not installed", so the entry was removed while the app or
+    // extension stayed installed.
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let log = dir.path().join("commands.log");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    for tool in ["mas", "code"] {
+        make_executable(
+            &bin.join(tool),
+            &format!("#!/bin/sh\nprintf '{tool} %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\nexit 1\n"),
+        );
+    }
+    let path = config.join("config.toml");
+    let original =
+        "[brew]\ntaps=[]\nbrews=[]\ncasks=[]\nmas=[\"497799835\"]\nvscode=[\"publisher.one\"]\n";
+    fs::write(&path, original).unwrap();
+
+    for (args, probe) in [
+        (["brew", "uninstall", "mas", "497799835"], "mas list"),
+        (
+            ["brew", "uninstall", "vscode", "publisher.one"],
+            "code --list-extensions",
+        ),
+    ] {
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("MANUL_TEST_LOG", &log)
+            .env("PATH", &bin)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{args:?} succeeded");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!(
+                "could not determine whether {} is installed",
+                args[3]
+            )) && stderr.contains(probe),
+            "{stderr}"
+        );
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("removed from"));
+    }
+
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    let commands = fs::read_to_string(log).unwrap();
+    assert!(!commands.contains("uninstall"), "{commands}");
+}
+
+#[cfg(unix)]
+#[test]
 fn brew_install_saves_only_user_entries_and_keeps_comments() {
     // GitHub issue #247: saving copied every embedded default into the user
     // file, dropped comments under [brew], and failed on a dotted brew key.

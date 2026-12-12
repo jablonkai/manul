@@ -1073,6 +1073,52 @@ fn cask_dry_run_labels_follow_scope_and_greedy() {
 }
 
 #[cfg(unix)]
+fn brew_casks_dry_run_stdout(config_toml: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(&bin.join("brew"), "#!/bin/sh\nexit 0\n");
+    fs::write(config.join("config.toml"), config_toml).unwrap();
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("PATH", &bin)
+        .args(["--dry-run", "--only", "brew-casks"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[cfg(unix)]
+#[test]
+fn configured_cask_dry_run_prints_scoped_command() {
+    let stdout = brew_casks_dry_run_stdout(
+        "[brew]\ncasks = [\"docker\", \"iterm2\"]\ncask_upgrade = \"configured\"\n",
+    );
+    assert!(
+        stdout.contains("brew upgrade --cask --yes --no-quit --verbose docker iterm2"),
+        "{stdout}"
+    );
+    let stdout = brew_casks_dry_run_stdout("[brew]\ncask_upgrade = \"configured\"\n");
+    assert!(
+        stdout.contains("brew upgrade --cask --yes --no-quit --verbose <configured casks>"),
+        "{stdout}"
+    );
+    let stdout = brew_casks_dry_run_stdout("[brew]\ncasks = [\"docker\"]\n");
+    assert!(
+        stdout.contains("brew upgrade --cask --yes --no-quit --verbose\n"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("--verbose docker"), "{stdout}");
+}
+
+#[cfg(unix)]
 #[test]
 fn brew_autoremove_is_opt_in_and_runs_when_named() {
     let dir = tempfile::tempdir().unwrap();

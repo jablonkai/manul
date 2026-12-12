@@ -7,12 +7,13 @@ cache cleanup remains opt-in.
 
 ## Install
 
-Each GitHub Release publishes prebuilt binaries for macOS (Apple silicon) and
-Linux (x86_64) with a `.sha256` checksum file next to each. Install one to the
-default `manul_install_path`, `/usr/local/bin/manul`:
+Each GitHub Release publishes prebuilt binaries for macOS (Apple silicon and
+Intel) and Linux (x86_64) with a `.sha256` checksum file next to each. Install
+one to the default `manul_install_path`, `/usr/local/bin/manul`:
 
 ```bash
-asset=manul-aarch64-apple-darwin   # or manul-x86_64-unknown-linux-gnu
+asset=manul-aarch64-apple-darwin   # Intel Mac: manul-x86_64-apple-darwin
+                                   # Linux: manul-x86_64-unknown-linux-gnu
 gh release download --repo jablonkai/manul --pattern "$asset*"
 shasum -a 256 -c "$asset.sha256"
 sudo install -m 755 "$asset" /usr/local/bin/manul
@@ -855,8 +856,8 @@ the latest stable GitHub Release of `manul_repo` (drafts and prereleases are
 excluded; only `vMAJOR.MINOR.PATCH` tags are accepted) and compares it
 numerically with the installed version. When the release is not newer it
 reports manul as up to date without building anything. When the release
-publishes a prebuilt binary for this platform (`manul-aarch64-apple-darwin` or
-`manul-x86_64-unknown-linux-gnu`) together with its `.sha256` file, the step
+publishes a prebuilt binary for this platform (`manul-aarch64-apple-darwin`,
+`manul-x86_64-apple-darwin` or `manul-x86_64-unknown-linux-gnu`) together with its `.sha256` file, the step
 downloads both — with `gh release download` when the metadata came from `gh`,
 otherwise from the asset API with curl and the same token handling as the
 lookup — and installs the binary only if its SHA-256 matches; no Rust

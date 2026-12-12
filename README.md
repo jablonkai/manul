@@ -841,7 +841,15 @@ publishes a prebuilt binary for this platform (`manul-aarch64-apple-darwin` or
 downloads both — with `gh release download` when the metadata came from `gh`,
 otherwise from the asset API with curl and the same token handling as the
 lookup — and installs the binary only if its SHA-256 matches; no Rust
-toolchain is needed, and a mismatch fails the step. Without such an asset it
+toolchain is needed, and a mismatch fails the step. Because the checksum file
+lives in the same release, the binary is also checked against its GitHub
+build-provenance attestation (`gh attestation verify <asset> --repo
+<manul_repo>`), which someone able to rewrite release assets cannot forge. A
+failed attestation check fails the step without installing anything. It is
+reported as not verified, and the binary is installed on its SHA-256 alone,
+only when there is no authenticated `gh` (the metadata was read with curl) or
+when `manul_repo` is private, where `release.yml` cannot publish attestations.
+Without such an asset it
 falls back to building with Cargo (skipped when cargo is not installed): a
 local `rustc` older than manul's minimum supported Rust fails the step with a
 `rustup update` hint before building; otherwise it builds that release tag with

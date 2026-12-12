@@ -66,10 +66,22 @@ pub fn load(root: &Path) -> Result<ProjectConfig, String> {
 
 /// Reads at most `max` bytes of UTF-8 text, failing (rather than truncating)
 /// when the file is larger, so the size limit never depends on a separate,
-/// racy metadata check.
+/// racy metadata check. Only a regular file is read: on Unix the open neither
+/// follows a symlink nor blocks (a FIFO or terminal would otherwise hang the
+/// run), and the opened handle itself is checked before any read.
 fn read_capped(path: &Path, max: u64) -> Result<String, String> {
     use std::io::Read;
-    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path).map_err(|e| e.to_string())?;
+    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+        return Err("not a regular file".to_owned());
+    }
     let mut bytes = Vec::new();
     file.take(max + 1)
         .read_to_end(&mut bytes)
@@ -867,5 +879,30 @@ mod tests {
 
         fs::write(&path, b"EXTRA_SKILLS=(\xff)").unwrap();
         assert!(load(dir.path()).unwrap_err().contains("UTF-8"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_regular_project_conf_is_refused_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".manul.conf");
+
+        // A FIFO with no writer would block a plain open forever.
+        use std::os::unix::ffi::OsStrExt;
+        let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `c_path` is a valid NUL-terminated path for the call.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let err = load(dir.path()).unwrap_err();
+        assert!(err.contains("not a regular file"), "{err}");
+
+        // A symlink, even to a device, is never followed.
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink("/dev/null", &path).unwrap();
+        assert!(load(dir.path()).is_err());
+
+        // A directory is not a regular file either.
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(load(dir.path()).is_err());
     }
 }

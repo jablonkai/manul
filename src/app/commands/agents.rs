@@ -1,3 +1,4 @@
+use crate::app::commands::parse_dry_run;
 use crate::app::steps::agents::{AGENTS_DIR, SYNC_STATE_DIR, prune_agents};
 use crate::config::{Config, home_dir};
 use crate::runner::Runner;
@@ -11,13 +12,7 @@ pub(crate) fn agents_command(config: &Config, args: &[String]) -> Result<i32, St
     if args.first().map(String::as_str) != Some("prune") {
         return Err(AGENTS_USAGE.into());
     }
-    let mut dry_run = false;
-    for arg in &args[1..] {
-        match arg.as_str() {
-            "-n" | "--dry-run" => dry_run = true,
-            a => return Err(format!("error: unknown argument {a}\n{AGENTS_USAGE}")),
-        }
-    }
+    let dry_run = parse_dry_run(&args[1..], AGENTS_USAGE)?;
     let home = home_dir()?;
     let mut runner = Runner::new(dry_run);
     runner.step(

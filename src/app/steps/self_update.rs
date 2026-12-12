@@ -1,7 +1,9 @@
 use crate::app::App;
-use crate::app::download::{fetch_bytes_with_status, fetch_text_with_status, is_sha256_hex};
+use crate::app::download::{
+    fetch_bytes_with_status, fetch_text_with_status, is_sha256_hex, sha256_hex,
+};
 use crate::app::paths::resolve_write_target;
-use crate::runner::{ResultKind, RunResult, have, query};
+use crate::runner::{have, query};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -362,7 +364,6 @@ fn select_binary_asset(
 /// (`<hex>  <name>` as written by `sha256sum`/`shasum -a 256`, or just the
 /// hash).
 fn verify_asset_checksum(bytes: &[u8], checksum_file: &str, name: &str) -> Result<(), String> {
-    use sha2::{Digest, Sha256};
     let mut fields = checksum_file.split_whitespace();
     let expected = fields
         .next()
@@ -373,7 +374,7 @@ fn verify_asset_checksum(bytes: &[u8], checksum_file: &str, name: &str) -> Resul
         (Some(file), None) if file.strip_prefix('*').unwrap_or(file) == name => {}
         _ => return Err(format!("{name}.sha256 is not a checksum of {name}")),
     }
-    let actual = format!("{:x}", Sha256::digest(bytes));
+    let actual = sha256_hex(bytes);
     if actual.eq_ignore_ascii_case(expected) {
         Ok(())
     } else {
@@ -881,19 +882,13 @@ impl App {
         // release asset.
         let (tag, asset) = if self.runner.dry_run {
             if let Some(name) = asset_name {
-                let label = "install manul";
                 let detail = format!(
                     "would download {name} from the latest {} release, verify its SHA-256 and \
                      build provenance and install it (built with cargo when the release has no \
                      such asset)",
                     self.config.manul_repo
                 );
-                println!("[dry-run] {label} — {detail}");
-                self.runner.results.push(RunResult {
-                    kind: ResultKind::DryRun,
-                    label: label.into(),
-                    detail,
-                });
+                self.runner.dry_run_result("install manul", detail);
                 return;
             }
             ("<latest-release-tag>".to_owned(), None)
@@ -1026,12 +1021,7 @@ impl App {
                          {reason}"
                     ),
                 };
-                println!("✓ {label} — {detail}");
-                self.runner.results.push(RunResult {
-                    kind: ResultKind::Ok,
-                    label,
-                    detail,
-                });
+                self.runner.ok(label, detail);
             }
             Err(e) => self.runner.fail("manul self-update", e),
         }

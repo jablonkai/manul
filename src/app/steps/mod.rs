@@ -11,6 +11,7 @@ mod macos;
 mod mise;
 mod npm;
 mod pipx;
+mod prune;
 mod sdkman;
 pub(crate) mod self_update;
 pub(crate) mod skill_records;

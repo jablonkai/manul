@@ -3,7 +3,7 @@ use crate::app::paths::{append_line_once, contains_line};
 use crate::app::pins::{ANDROID, GEN_AI, HOMEBREW, RUSTUP, SDKMAN};
 use crate::app::steps::configured_step_disabled;
 use crate::config::home_dir;
-use crate::runner::{ResultKind, RunResult, have};
+use crate::runner::have;
 use std::env;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -223,12 +223,7 @@ impl App {
                     Ok(true) => {}
                     Ok(false) => {
                         let detail = format!("would append `{line}` to {}", zprofile.display());
-                        println!("[dry-run] update ~/.zprofile — {detail}");
-                        self.runner.results.push(RunResult {
-                            kind: ResultKind::DryRun,
-                            label: "update ~/.zprofile".into(),
-                            detail,
-                        });
+                        self.runner.dry_run_result("update ~/.zprofile", detail);
                     }
                     Err(e) => self.runner.fail("update ~/.zprofile", e),
                 }

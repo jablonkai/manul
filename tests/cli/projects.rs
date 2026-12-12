@@ -1427,3 +1427,29 @@ fn project_android_entries_do_not_conflict_with_same_named_gh_skills() {
     );
     assert!(!calls.contains("android/skills"), "gh calls: {calls}");
 }
+
+#[cfg(unix)]
+#[test]
+fn project_init_refuses_a_dangling_manul_conf_symlink() {
+    // GitHub issue #355: a dangling `.manul.conf` symlink used to count as
+    // "no config yet", so the template was written through it.
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    let target = dir.path().join("some-new-file");
+    fs::create_dir_all(&project).unwrap();
+    std::os::unix::fs::symlink(&target, project.join(".manul.conf")).unwrap();
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", dir.path().join("config"))
+        .args(["project", "init", project.to_str().unwrap()])
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("is not a regular file"),
+        "{output:?}"
+    );
+    assert!(fs::symlink_metadata(&target).is_err(), "target was created");
+    assert!(!dir.path().join("config/projects").exists());
+}

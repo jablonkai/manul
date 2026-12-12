@@ -1,4 +1,5 @@
 use crate::app::App;
+use crate::app::paths::create_new_file;
 use crate::config::Config;
 use crate::projects;
 use crate::projects::{PROJECT_CONFIG_TEMPLATE, Registry};
@@ -58,9 +59,19 @@ pub(crate) fn project_command(config: &Config, args: &[String]) -> Result<i32, S
                 .canonicalize()
                 .map_err(|_| format!("error: no such directory: {}", supplied.display()))?;
             let conf = root.join(".manul.conf");
-            if action == "init" && !conf.is_file() {
-                fs::write(&conf, PROJECT_CONFIG_TEMPLATE).map_err(|e| e.to_string())?;
-                println!("created: {}", conf.display());
+            if action == "init" {
+                // Exclusive create: anything already holding the name,
+                // including a (dangling) symlink, is never written through.
+                if create_new_file(&conf, PROJECT_CONFIG_TEMPLATE.as_bytes())
+                    .map_err(|e| format!("error: {}: {e}", conf.display()))?
+                {
+                    println!("created: {}", conf.display());
+                } else if !fs::symlink_metadata(&conf).is_ok_and(|m| m.is_file()) {
+                    return Err(format!(
+                        "error: {} exists but is not a regular file",
+                        conf.display()
+                    ));
+                }
             }
             if !conf.is_file() {
                 return Err(format!("error: {} has no .manul.conf", root.display()));

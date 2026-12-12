@@ -1,3 +1,4 @@
+use crate::app::paths::create_new_file;
 use crate::config::{Config, USER_CONFIG_TEMPLATE};
 use std::path::Path;
 use std::process::Command;
@@ -32,10 +33,19 @@ pub(crate) fn config_command(args: &[String]) -> Result<i32, String> {
         println!("{}", path.display());
         return Ok(0);
     }
-    if !path.is_file() {
-        fs::create_dir_all(&config_dir).map_err(|e| e.to_string())?;
-        fs::write(&path, USER_CONFIG_TEMPLATE).map_err(|e| e.to_string())?;
+    // Exclusive create: a dangling symlink is never written through. A
+    // symlink to an existing regular file (e.g. a dotfiles checkout) is
+    // still opened for editing.
+    fs::create_dir_all(&config_dir).map_err(|e| e.to_string())?;
+    if create_new_file(&path, USER_CONFIG_TEMPLATE.as_bytes())
+        .map_err(|e| format!("error: {}: {e}", path.display()))?
+    {
         println!("created: {}", path.display());
+    } else if !path.is_file() {
+        return Err(format!(
+            "error: {} exists but is not a regular file",
+            path.display()
+        ));
     } else if let Err(e) = Config::default().apply_file(&path) {
         eprintln!("warning: {e}");
         eprintln!(

@@ -1,6 +1,6 @@
 use crate::app::App;
 use crate::config::CaskUpgradeScope;
-use crate::runner::{BrewSummaryKind, have};
+use crate::runner::{BrewSummaryKind, have, query};
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::process::{Command, Stdio};
@@ -21,16 +21,16 @@ impl BrewInventory {
     fn load() -> Option<Self> {
         Some(Self {
             // `brew tap` prints lowercase names; configured taps may not be.
-            taps: brew_list_lines(["tap"])?
+            taps: brew_list_lines(&["tap"])?
                 .into_iter()
                 .map(|tap| tap.to_ascii_lowercase())
                 .collect(),
-            formulae: with_short_formula_names(brew_list_lines([
+            formulae: with_short_formula_names(brew_list_lines(&[
                 "list",
                 "--formula",
                 "--full-name",
             ])?),
-            casks: brew_list_lines(["list", "--cask"])?,
+            casks: brew_list_lines(&["list", "--cask"])?,
         })
     }
     /// In-memory approximation of `brew_item_installed`'s per-kind lookup.
@@ -65,13 +65,9 @@ fn with_short_formula_names(formulae: HashSet<String>) -> HashSet<String> {
     formulae.into_iter().chain(short).collect()
 }
 
-fn brew_list_lines<const N: usize>(args: [&str; N]) -> Option<HashSet<String>> {
-    let output = Command::new("brew").args(args).output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
+fn brew_list_lines(args: &[&str]) -> Option<HashSet<String>> {
     Some(
-        String::from_utf8_lossy(&output.stdout)
+        list_stdout("brew", args)?
             .lines()
             .map(str::trim)
             .filter(|line| !line.is_empty())
@@ -82,32 +78,25 @@ fn brew_list_lines<const N: usize>(args: [&str; N]) -> Option<HashSet<String>> {
 
 pub(crate) fn brew_item_installed(kind: &str, package: &str) -> bool {
     match kind {
-        "tap" => Command::new("brew")
-            .arg("tap")
-            .output()
-            .ok()
-            .is_some_and(|o| {
-                String::from_utf8_lossy(&o.stdout)
-                    .lines()
-                    .any(|x| x.trim().eq_ignore_ascii_case(package))
-            }),
-        "cask" => brew_list_succeeds(["list", "--cask", package]),
-        "brew" => brew_list_succeeds(["list", "--formula", package]),
+        "tap" => list_stdout("brew", &["tap"]).is_some_and(|stdout| {
+            stdout
+                .lines()
+                .any(|x| x.trim().eq_ignore_ascii_case(package))
+        }),
+        "cask" => brew_list_succeeds(&["list", "--cask", package]),
+        "brew" => brew_list_succeeds(&["list", "--formula", package]),
         _ => {
-            brew_list_succeeds(["list", "--formula", package])
-                || brew_list_succeeds(["list", "--cask", package])
+            brew_list_succeeds(&["list", "--formula", package])
+                || brew_list_succeeds(&["list", "--cask", package])
         }
     }
 }
 
-/// Runs `program args` and returns its stdout, or `None` if it could not be
-/// spawned or exited unsuccessfully.
+/// Runs `program args` through [`query`] (stdin closed, so a prompting tool
+/// cannot block an unattended run) and returns its stdout, or `None` if it
+/// could not be spawned or exited unsuccessfully.
 pub(crate) fn list_stdout(program: &str, args: &[&str]) -> Option<String> {
-    let output = Command::new(program).args(args).output().ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    query(program, args).ok()
 }
 
 /// App Store ids from `mas list`, whose lines look like
@@ -430,13 +419,8 @@ pub(crate) fn short_lower(name: &str) -> String {
     name.rsplit('/').next().unwrap_or(name).to_ascii_lowercase()
 }
 
-fn brew_list_succeeds<const N: usize>(args: [&str; N]) -> bool {
-    Command::new("brew")
-        .args(args)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+fn brew_list_succeeds(args: &[&str]) -> bool {
+    list_stdout("brew", args).is_some()
 }
 
 impl App {
@@ -784,6 +768,19 @@ mod tests {
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
+
+    #[cfg(unix)]
+    #[test]
+    fn list_stdout_closes_stdin_and_reports_failure_as_none() {
+        // A prompting tool must see EOF rather than wait on the terminal.
+        let script = "if read -r line; then echo got; else echo eof; fi";
+        assert_eq!(
+            list_stdout("/bin/sh", &["-c", script]).as_deref(),
+            Some("eof\n")
+        );
+        assert_eq!(list_stdout("/bin/sh", &["-c", "exit 1"]), None);
+        assert_eq!(list_stdout("/nonexistent/manul-test-tool", &[]), None);
+    }
 
     #[test]
     fn package_argv_covers_every_kind_and_action() {

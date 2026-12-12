@@ -1,25 +1,6 @@
+use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::{env, fs};
-
-/// Returns the first `PATH` entry containing an executable named `program`.
-pub(crate) fn find_in_path(program: &str) -> Option<PathBuf> {
-    env::split_paths(&env::var_os("PATH")?)
-        .map(|dir| dir.join(program))
-        .find(|path| is_executable_file(path))
-}
-
-/// Whether `path` is a regular file (following symlinks) with an execute bit.
-#[cfg(unix)]
-fn is_executable_file(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-}
-
-#[cfg(not(unix))]
-fn is_executable_file(path: &Path) -> bool {
-    path.is_file()
-}
 
 /// Whether `path`, with symlinks resolved (as written when that fails), lies
 /// below one of `prefixes` or contains one of the consecutive component
@@ -165,16 +146,21 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn executable_check_requires_an_exec_bit() {
+    fn have_and_find_in_path_agree_on_non_executable_files() {
+        use crate::app::test_support::{EnvVarGuard, lock_path_env};
+        use crate::runner::{find_in_path, have};
         use std::os::unix::fs::PermissionsExt;
+        let _lock = lock_path_env();
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("tool");
-        fs::write(&path, "#!/bin/sh\n").unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(!is_executable_file(&path));
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(is_executable_file(&path));
-        assert!(!is_executable_file(dir.path()));
+        let tool = dir.path().join("manul-test-tool");
+        fs::write(&tool, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o644)).unwrap();
+        let _path = EnvVarGuard::set("PATH", dir.path().into());
+        assert!(!have("manul-test-tool"));
+        assert!(find_in_path("manul-test-tool").is_none());
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(have("manul-test-tool"));
+        assert_eq!(find_in_path("manul-test-tool"), Some(tool));
     }
 
     #[test]

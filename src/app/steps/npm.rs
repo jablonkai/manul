@@ -1,8 +1,8 @@
 use crate::app::App;
-use crate::app::paths::{find_in_path, resolves_into};
+use crate::app::paths::resolves_into;
 use crate::app::steps::reinstall_needed;
 use crate::config::npm_package_name;
-use crate::runner::{have, query};
+use crate::runner::{find_in_path, have, query};
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 

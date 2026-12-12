@@ -106,6 +106,25 @@ fn install_arg(skill_arg: &str) -> String {
     }
 }
 
+/// An unpinned skill already installed in `dirs`, due for `gh skill update`.
+#[derive(Debug, PartialEq)]
+struct PendingUpdate {
+    name: String,
+    dirs: Vec<PathBuf>,
+}
+
+/// Adds `pending` to the batch, merging a name already queued (gh updates
+/// skills by name) so each name is passed to `gh skill update` once.
+fn queue_update(updates: &mut Vec<PendingUpdate>, pending: Option<PendingUpdate>) {
+    let Some(pending) = pending else {
+        return;
+    };
+    match updates.iter_mut().find(|u| u.name == pending.name) {
+        Some(queued) => queued.dirs.extend(pending.dirs),
+        None => updates.push(pending),
+    }
+}
+
 impl App {
     pub(crate) fn install_skills(
         &mut self,
@@ -206,9 +225,12 @@ impl App {
                     .skip("android skills", "no android skills in enabled groups");
                 return;
             }
+            let mut updates = Vec::new();
             for name in &resolved.android {
-                self.gh_skill(cwd, skills::ANDROID_REPO, name, None, &targets);
+                let pending = self.gh_skill(cwd, skills::ANDROID_REPO, name, None, &targets);
+                queue_update(&mut updates, pending);
             }
+            self.update_skills(cwd, updates);
             return;
         }
         if project.is_some() && !resolved.android.is_empty() {
@@ -217,19 +239,25 @@ impl App {
                 resolved.android.join(", ")
             );
         }
+        let mut updates = Vec::new();
         for skill in &resolved.github {
-            self.gh_skill(
+            let pending = self.gh_skill(
                 cwd,
                 &skill.repo,
                 &skill.path,
                 skill.version.as_deref(),
                 &targets,
             );
+            queue_update(&mut updates, pending);
         }
+        self.update_skills(cwd, updates);
         if project.is_none() {
             self.report_orphaned_skills(&base);
         }
     }
+    /// Installs one skill for every target that lacks it (or holds another
+    /// source or pin). Returns the unpinned copies already installed, which
+    /// the caller updates together with the other skills of the same root.
     fn gh_skill(
         &mut self,
         root: Option<&Path>,
@@ -237,7 +265,7 @@ impl App {
         skill_arg: &str,
         version: Option<&str>,
         targets: &[skills::SkillTarget],
-    ) {
+    ) -> Option<PendingUpdate> {
         let name = skills::skill_name(skill_arg);
         let source = source_marker(repo, skill_arg, version);
         let mut installed: Vec<PathBuf> = Vec::new();
@@ -317,20 +345,55 @@ impl App {
             }
         }
         // Pinned skills never get updated: they are skipped or reinstalled.
-        // `gh skill update` scans every agent directory gh knows by itself.
-        if installed.is_empty() {
+        (!installed.is_empty()).then(|| PendingUpdate {
+            name: name.to_owned(),
+            dirs: installed,
+        })
+    }
+    /// Updates the installed unpinned skills of one root with a single
+    /// `gh skill update` (it scans every agent directory gh knows by itself).
+    /// gh fails the whole call when any skill fails, so a failed batch is
+    /// retracted and retried one skill at a time to report failures per skill.
+    fn update_skills(&mut self, root: Option<&Path>, updates: Vec<PendingUpdate>) {
+        if updates.is_empty() {
             return;
         }
-        let label = format!("gh skill update {name}");
-        let args: Vec<String> = vec!["skill".into(), "update".into(), name.into(), "--all".into()];
-        let ok = match root {
+        let names: Vec<&str> = updates.iter().map(|u| u.name.as_str()).collect();
+        let failed_before = self.runner.failed;
+        if self.gh_update(root, &names) {
+            self.record_updated(root, &updates);
+            return;
+        }
+        if updates.len() == 1 {
+            return;
+        }
+        self.runner.retract_last_result(failed_before);
+        self.runner
+            .warn("batched gh skill update failed; retrying each skill on its own");
+        for update in &updates {
+            if self.gh_update(root, &[update.name.as_str()]) {
+                self.record_updated(root, std::slice::from_ref(update));
+            }
+        }
+    }
+    fn gh_update(&mut self, root: Option<&Path>, names: &[&str]) -> bool {
+        let label = format!("gh skill update {}", names.join(", "));
+        let args: Vec<&str> = ["skill", "update"]
+            .into_iter()
+            .chain(names.iter().copied())
+            .chain(["--all"])
+            .collect();
+        match root {
             Some(root) => self.runner.command_at(label, root, "gh", args),
             None => self.runner.command(label, "gh", args),
-        };
-        if ok && root.is_none() {
-            for skill_dir in installed {
-                self.record_skill(&skill_dir);
-            }
+        }
+    }
+    fn record_updated(&mut self, root: Option<&Path>, updates: &[PendingUpdate]) {
+        if root.is_some() {
+            return;
+        }
+        for skill_dir in updates.iter().flat_map(|u| &u.dirs) {
+            self.record_skill(skill_dir);
         }
     }
     /// Records a global skill directory manul just installed or updated, so
@@ -821,6 +884,34 @@ pub(crate) fn prune_agents(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_updates_merge_same_named_skills() {
+        let pending = |name: &str, dir: &str| {
+            Some(PendingUpdate {
+                name: name.into(),
+                dirs: vec![PathBuf::from(dir)],
+            })
+        };
+        let mut updates = Vec::new();
+        queue_update(&mut updates, pending("a", "x/a"));
+        queue_update(&mut updates, None);
+        queue_update(&mut updates, pending("b", "x/b"));
+        queue_update(&mut updates, pending("a", "y/a"));
+        assert_eq!(
+            updates,
+            [
+                PendingUpdate {
+                    name: "a".into(),
+                    dirs: vec![PathBuf::from("x/a"), PathBuf::from("y/a")],
+                },
+                PendingUpdate {
+                    name: "b".into(),
+                    dirs: vec![PathBuf::from("x/b")],
+                },
+            ]
+        );
+    }
 
     #[test]
     fn skill_paths_are_installed_by_their_skill_md() {

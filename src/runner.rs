@@ -117,6 +117,16 @@ impl Runner {
     pub fn warn(&self, message: impl AsRef<str>) {
         println!("{} warning: {}", self.style("33", "⚠"), message.as_ref());
     }
+    /// Drops the most recent result (a failed attempt about to be retried in
+    /// finer steps) and restores `failed` to what it was before that attempt.
+    pub fn retract_last_result(&mut self, failed_before: bool) {
+        let index = self.results.len().saturating_sub(1);
+        self.hidden_summary_indexes.retain(|&i| i != index);
+        self.brew_summary
+            .retain(|entry| entry.result_index != index);
+        self.results.pop();
+        self.failed = failed_before;
+    }
     pub fn skip_without_summary(&mut self, label: impl Into<String>, reason: impl Into<String>) {
         self.skip(label, reason);
         self.hidden_summary_indexes.push(self.results.len() - 1);
@@ -594,6 +604,26 @@ mod tests {
         assert_eq!(runner.results[0].kind, ResultKind::Failed);
         assert_eq!(runner.results[0].label, "skills");
         assert_eq!(runner.results[0].detail, "unknown skill group: bogus");
+    }
+
+    #[test]
+    fn retracting_a_failed_attempt_restores_the_earlier_state() {
+        let mut runner = Runner::new(false);
+        runner.ok("first", "done");
+        runner.fail("batch", "exit 1");
+        runner.retract_last_result(false);
+        assert!(!runner.failed);
+        assert_eq!(runner.results.len(), 1);
+        assert_eq!(runner.results[0].label, "first");
+
+        runner.fail("earlier", "exit 1");
+        runner.fail("batch", "exit 1");
+        runner.retract_last_result(true);
+        assert!(
+            runner.failed,
+            "an earlier failure must survive the retraction"
+        );
+        assert_eq!(runner.results.len(), 2);
     }
 
     #[test]

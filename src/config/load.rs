@@ -262,8 +262,11 @@ impl Config {
     pub fn apply_str(&mut self, text: &str, source: &str) -> Result<(), String> {
         let (mut root, misplaced) =
             parse_recovering(text).map_err(|e| format!("manul: {source}: {e}"))?;
+        // A root-level copy wins over a misplaced `[brew]` copy, matching
+        // `write_brew_config`, which keeps the root value and drops the
+        // misplaced one when it rewrites the file.
         for (key, value) in misplaced {
-            root.insert(key, value);
+            root.entry(key).or_insert(value);
         }
         for (key, value) in root {
             match key.as_str() {

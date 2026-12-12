@@ -966,6 +966,37 @@ mod tests {
         assert!(resaved.contains("source_repo"));
     }
 
+    #[test]
+    fn write_brew_config_keeps_effective_value_of_root_key_duplicated_in_brew() {
+        // GitHub issue #356: a root key set both at the root and (misplaced)
+        // under [brew] must resolve the same way at load and after a save.
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config {
+            config_dir: dir.path().to_path_buf(),
+            ..Config::default()
+        };
+        let path = config.user_config();
+        fs::write(
+            &path,
+            "source_repo = \"root/repo\"\n\n[brew]\nbrews = [\"jq\"]\nsource_repo = \"other/repo\"\n",
+        )
+        .unwrap();
+        config.apply_file(&path).unwrap();
+        assert_eq!(config.source_repo, "root/repo");
+
+        write_brew_config(&mut config).unwrap();
+
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("other/repo"), "{saved}");
+        let mut reloaded = Config {
+            config_dir: dir.path().to_path_buf(),
+            ..Config::default()
+        };
+        reloaded.apply_file(&path).unwrap();
+        assert_eq!(reloaded.source_repo, "root/repo");
+        assert_eq!(reloaded.brew_brews, vec!["jq".to_string()]);
+    }
+
     /// Loads `text` as the user config, applies `change`, saves, and returns
     /// the saved file.
     fn save_with(text: &str, change: impl Fn(&mut Config)) -> (tempfile::TempDir, String) {

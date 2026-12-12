@@ -140,6 +140,25 @@ a brew subcommand next saves the file. Entries Homebrew can't resolve are
 kept under `[brew].unresolved_packages` instead of being guessed into the
 wrong list.
 
+These root-level keys change where content comes from or what `manul init`
+installs:
+
+| Key | Default | Description |
+|---|---|---|
+| `source_repo` | `"jablonkai/agent-tools"` | GitHub `OWNER/REPO` the `agents` and `claude-md` steps sync from. |
+| `agents_path` | `"agents"` | Directory inside `source_repo` holding `<name>.agent.md` subagent files. |
+| `claude_md_path` | `"instructions/CLAUDE.md"` | File inside `source_repo` synced to `~/.claude/CLAUDE.md`. |
+| `flutter_dir` | `"~/Utils/flutter"` | Where `manul init` extracts the Flutter SDK and whose `bin` is added to `PATH`; must be absolute or start with `~/`. |
+| `rtk_agents` | Claude Code, Cursor, OpenCode, Codex, Copilot | `manul init` runs `rtk init` for each `"LABEL\|CMD\|RTK_INIT_ARGS"` entry whose `CMD` is on `PATH`. |
+
+```toml
+source_repo = "me/agent-tools"
+agents_path = "agents"
+claude_md_path = "instructions/CLAUDE.md"
+flutter_dir = "~/Utils/flutter"
+rtk_agents = ["Claude Code|claude|--global --auto-patch"]
+```
+
 Two `[brew]` settings shape the opt-in `brew-casks` step:
 `cask_upgrade = "configured"` upgrades only outdated casks listed in
 `[brew].casks` instead of every installed cask (`"all"`, the default), and

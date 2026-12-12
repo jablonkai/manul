@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 /// A snapshot of everything Homebrew currently has installed, loaded once so
 /// that checking many configured taps/formulae/casks against it costs no
 /// additional `brew` subprocesses (see GitHub issue #123).
-struct BrewInventory {
+pub(crate) struct BrewInventory {
     taps: HashSet<String>,
     formulae: HashSet<String>,
     casks: HashSet<String>,
@@ -18,7 +18,7 @@ impl BrewInventory {
     /// Loads the full inventory via three `brew` invocations total,
     /// regardless of how many packages are configured. Returns `None` if any
     /// of them fails, so callers can fall back to the old per-item checks.
-    fn load() -> Option<Self> {
+    pub(crate) fn load() -> Option<Self> {
         Some(Self {
             // `brew tap` prints lowercase names; configured taps may not be.
             taps: brew_list_lines(&["tap"])?
@@ -37,7 +37,7 @@ impl BrewInventory {
     /// A miss is not authoritative for formulae/casks: listings omit aliases
     /// (`python3`, `gnupg2`) and tap-qualified cask names, so callers confirm
     /// misses with `installed` (GitHub issue #244).
-    fn contains(&self, kind: &str, package: &str) -> bool {
+    pub(crate) fn contains(&self, kind: &str, package: &str) -> bool {
         match kind {
             "tap" => self.taps.contains(&package.to_ascii_lowercase()),
             "cask" => self.casks.contains(package),

@@ -42,6 +42,8 @@ pub struct Runner {
     pub last_status: i32,
     brew_summary: Vec<BrewSummaryEntry>,
     hidden_summary_indexes: Vec<usize>,
+    /// Remote installers that ran without a `pin_sha256` entry, in order.
+    unpinned_installers: Vec<String>,
     color: bool,
     truecolor: bool,
     step: usize,
@@ -60,6 +62,7 @@ impl Runner {
             last_status: 0,
             brew_summary: Vec::new(),
             hidden_summary_indexes: Vec::new(),
+            unpinned_installers: Vec::new(),
             color: io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none(),
             truecolor: is_truecolor(std::env::var_os("COLORTERM").as_deref()),
             step: 0,
@@ -116,6 +119,23 @@ impl Runner {
     /// Prints a non-fatal warning; it is not recorded in the summary.
     pub fn warn(&self, message: impl AsRef<str>) {
         println!("{} warning: {}", self.style("33", "⚠"), message.as_ref());
+    }
+    /// Records that the remote installer `name` ran without a SHA-256 pin,
+    /// so the summary can point at `manul pins`. Not a failure.
+    pub fn note_unpinned_installer(&mut self, name: impl Into<String>) {
+        let name = name.into();
+        if !self.unpinned_installers.contains(&name) {
+            self.unpinned_installers.push(name);
+        }
+    }
+    /// The summary note listing unpinned installers that ran, if any.
+    pub(crate) fn unpinned_note(&self) -> Option<String> {
+        (!self.unpinned_installers.is_empty()).then(|| {
+            format!(
+                "Unpinned installers ran: {} (run `manul pins` to pin them in pin_sha256)",
+                self.unpinned_installers.join(", ")
+            )
+        })
     }
     /// Drops the most recent result (a failed attempt about to be retried in
     /// finer steps) and restores `failed` to what it was before that attempt.
@@ -389,6 +409,9 @@ impl Runner {
             }
             let (mark, color) = result_style(r.kind);
             println!("  {} {} ({})", self.style(color, mark), r.label, r.detail);
+        }
+        if let Some(note) = self.unpinned_note() {
+            println!("  {} {note}", self.style("33", "⚠"));
         }
         let count = |k| self.results.iter().filter(|r| r.kind == k).count();
         println!(
@@ -665,6 +688,23 @@ mod tests {
         assert!(!runner.command_stdin("bad", "/bin/sh", ["-c", "exit 3"], &[], b"x"));
         assert!(runner.failed);
         assert_eq!(runner.last_status, 3);
+    }
+
+    #[test]
+    fn unpinned_installers_are_listed_once_without_failing() {
+        let mut runner = Runner::new(false);
+        assert_eq!(runner.unpinned_note(), None);
+        runner.note_unpinned_installer("Homebrew");
+        runner.note_unpinned_installer("rustup");
+        runner.note_unpinned_installer("Homebrew");
+        assert!(!runner.failed);
+        assert!(runner.results.is_empty());
+        assert_eq!(
+            runner.unpinned_note().as_deref(),
+            Some(
+                "Unpinned installers ran: Homebrew, rustup (run `manul pins` to pin them in pin_sha256)"
+            )
+        );
     }
 
     #[test]

@@ -18,11 +18,11 @@ printf 'curl %s\n' "$url" >> "$MANUL_TEST_LOG"
 printf 'echo "ran %s args=$* NONINTERACTIVE=$NONINTERACTIVE" >> "$MANUL_TEST_LOG"\n' "$url" > "$out"
 "#;
 
-/// Fake `bash`: `-n` syntax-checks with `/bin/sh`, anything else runs the
-/// script with `/bin/sh`, so no host bash or installer is ever reached.
+/// Fake `bash`: the installer is expected over stdin, never as a path, so
+/// only a bare `-n` (syntax-check stdin) or `-s -- <args>` (run stdin) is
+/// accepted, both with `/bin/sh`; no host bash or installer is ever reached.
 #[cfg(unix)]
-const FAKE_BASH: &str =
-    "#!/bin/sh\nif [ \"$1\" = -n ]; then exec /bin/sh -n \"$2\"; fi\nexec /bin/sh \"$@\"\n";
+const FAKE_BASH: &str = "#!/bin/sh\ncase \"$*\" in\n  -n) exec /bin/sh -n ;;\n  '-s --'*) exec /bin/sh \"$@\" ;;\nesac\necho \"fake bash: unexpected args: $*\" >&2\nexit 97\n";
 
 /// The installer script [`FAKE_CURL`] writes for `url`.
 #[cfg(unix)]

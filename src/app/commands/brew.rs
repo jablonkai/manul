@@ -1,8 +1,8 @@
 use crate::app::commands::drift::drift_command;
 use crate::app::paths::write_atomic;
 use crate::app::steps::brew::{
-    PackageAction, brew_item_installed, mas_app_installed, package_argv,
-    vscode_extension_installed, whalebrew_installed_command,
+    BrewInventory, PackageAction, brew_item_installed, list_stdout, mas_app_installed,
+    package_argv, short_lower, vscode_extension_installed, whalebrew_installed_command,
 };
 use crate::config::{
     Config, USER_CONFIG_TEMPLATE, is_root_key, normalize_legacy_brew_toml, valid_brew_package,
@@ -363,28 +363,125 @@ fn brew_lookup_kind(package: &str) -> BrewKind {
     brew_info_kind(&String::from_utf8_lossy(&output.stdout))
 }
 
-/// Resolves a legacy `packages` entry to its real Homebrew type. Trusts a
-/// currently-installed state first (cheap and unambiguous), then falls back
-/// to querying Homebrew metadata so an absent cask is never misclassified as
-/// a formula (see GitHub issue #117).
-fn classify_legacy_brew_package(package: &str) -> BrewKind {
-    if brew_item_installed("cask", package) {
-        BrewKind::Cask
-    } else if brew_item_installed("brew", package) {
-        BrewKind::Formula
-    } else {
-        brew_lookup_kind(package)
-    }
+/// Classifies each of `packages` from one batched
+/// `brew info --json=v2 PACKAGE...` output: a name is a formula when it
+/// matches only formula entries (name, full name, aliases, old names), a cask
+/// when it matches only cask entries (token, full token, old tokens), and
+/// `None` when it matches neither or both, so the caller can confirm it
+/// individually. Returns `None` for JSON that is not the expected shape.
+fn brew_info_batch_kinds(json: &str, packages: &[&str]) -> Option<Vec<Option<BrewKind>>> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let names = |list: &str, keys: &[&str]| -> Option<Vec<Vec<String>>> {
+        Some(
+            value
+                .get(list)?
+                .as_array()?
+                .iter()
+                .map(|entry| {
+                    keys.iter()
+                        .flat_map(|key| match entry.get(*key) {
+                            Some(serde_json::Value::String(s)) => vec![s.as_str()],
+                            Some(serde_json::Value::Array(items)) => {
+                                items.iter().filter_map(serde_json::Value::as_str).collect()
+                            }
+                            _ => Vec::new(),
+                        })
+                        .map(short_lower)
+                        .collect()
+                })
+                .collect(),
+        )
+    };
+    let formulae = names(
+        "formulae",
+        &["name", "full_name", "aliases", "oldnames", "oldname"],
+    )?;
+    let casks = names("casks", &["token", "full_token", "old_tokens"])?;
+    let matches = |entries: &[Vec<String>], key: &str| {
+        entries.iter().any(|all| all.iter().any(|name| name == key))
+    };
+    Some(
+        packages
+            .iter()
+            .map(|package| {
+                let key = short_lower(package);
+                match (matches(&formulae, &key), matches(&casks, &key)) {
+                    (true, false) => Some(BrewKind::Formula),
+                    (false, true) => Some(BrewKind::Cask),
+                    _ => None,
+                }
+            })
+            .collect(),
+    )
 }
 
-/// Drains `config.legacy_brew_packages`, classifying each entry with
-/// `classify` and sorting it into `brew_casks`/`brew_brews`, or leaving it in
-/// `legacy_brew_packages` when unresolved so callers never guess. Takes the
-/// classifier as a parameter so this migration logic is unit-testable
+/// Resolves legacy `packages` entries to their real Homebrew types. Trusts
+/// the currently-installed inventory first (loaded once, cheap and
+/// unambiguous), then classifies the rest with a single batched
+/// `brew info --json=v2` so an absent cask is never misclassified as a
+/// formula (see GitHub issue #117). Names the batch cannot settle (a failed
+/// query, e.g. because one name is unknown, or an ambiguous match) fall back
+/// to a per-name lookup. Names that are not valid package names are never
+/// passed to `brew` and stay unresolved.
+fn classify_legacy_brew_packages(packages: &[String]) -> Vec<BrewKind> {
+    if packages.is_empty() {
+        return Vec::new();
+    }
+    let inventory = BrewInventory::load();
+    let mut kinds: Vec<Option<BrewKind>> = packages
+        .iter()
+        .map(|package| {
+            if !valid_brew_package(package) {
+                Some(BrewKind::Unresolved)
+            } else if let Some(inventory) = &inventory {
+                if inventory.contains("cask", package) {
+                    Some(BrewKind::Cask)
+                } else if inventory.contains("brew", package) {
+                    Some(BrewKind::Formula)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        })
+        .collect();
+    let pending: Vec<usize> = (0..packages.len())
+        .filter(|&i| kinds[i].is_none())
+        .collect();
+    if !pending.is_empty() {
+        let names: Vec<&str> = pending.iter().map(|&i| packages[i].as_str()).collect();
+        let mut args = vec!["info", "--json=v2"];
+        args.extend(&names);
+        if let Some(batch) = list_stdout("brew", &args)
+            .as_deref()
+            .and_then(|json| brew_info_batch_kinds(json, &names))
+        {
+            for (&i, kind) in pending.iter().zip(batch) {
+                kinds[i] = kind;
+            }
+        }
+    }
+    packages
+        .iter()
+        .zip(kinds)
+        .map(|(package, kind)| kind.unwrap_or_else(|| brew_lookup_kind(package)))
+        .collect()
+}
+
+/// Drains `config.legacy_brew_packages`, classifying all entries with one
+/// `classify` call and sorting each into `brew_casks`/`brew_brews`, or leaving
+/// it in `legacy_brew_packages` when unresolved so callers never guess. Takes
+/// the classifier as a parameter so this migration logic is unit-testable
 /// without shelling out to a real `brew` (see the tests module).
-fn migrate_legacy_brew_packages(config: &mut Config, classify: impl Fn(&str) -> BrewKind) {
-    for p in std::mem::take(&mut config.legacy_brew_packages) {
-        match classify(&p) {
+fn migrate_legacy_brew_packages(
+    config: &mut Config,
+    classify: impl FnOnce(&[String]) -> Vec<BrewKind>,
+) {
+    let packages = std::mem::take(&mut config.legacy_brew_packages);
+    let kinds = classify(&packages);
+    for (p, kind) in packages.into_iter().zip(kinds) {
+        match kind {
             BrewKind::Cask => {
                 if !config.brew_casks.contains(&p) {
                     config.brew_casks.push(p);
@@ -427,7 +524,7 @@ fn edit_brew_config(
     kind: &str,
     package: &str,
 ) -> Result<bool, String> {
-    edit_brew_config_with(config, edit, kind, package, classify_legacy_brew_package)
+    edit_brew_config_with(config, edit, kind, package, classify_legacy_brew_packages)
 }
 
 fn edit_brew_config_with(
@@ -435,7 +532,7 @@ fn edit_brew_config_with(
     edit: BrewEdit,
     kind: &str,
     package: &str,
-    classify: impl Fn(&str) -> BrewKind,
+    classify: impl FnOnce(&[String]) -> Vec<BrewKind>,
 ) -> Result<bool, String> {
     fs::create_dir_all(&config.config_dir)
         .map_err(|e| format!("{}: {e}", config.config_dir.display()))?;
@@ -863,10 +960,15 @@ mod tests {
             ],
             ..Config::default()
         };
-        migrate_legacy_brew_packages(&mut config, |p| match p {
-            "docker" => BrewKind::Cask,
-            "jq" => BrewKind::Formula,
-            _ => BrewKind::Unresolved,
+        migrate_legacy_brew_packages(&mut config, |packages| {
+            packages
+                .iter()
+                .map(|p| match p.as_str() {
+                    "docker" => BrewKind::Cask,
+                    "jq" => BrewKind::Formula,
+                    _ => BrewKind::Unresolved,
+                })
+                .collect()
         });
         assert_eq!(config.brew_casks, vec!["docker".to_string()]);
         assert_eq!(config.brew_brews, vec!["jq".to_string()]);
@@ -878,6 +980,72 @@ mod tests {
         );
     }
 
+    // GitHub issue #363: one `brew info` over every remaining legacy name.
+    #[test]
+    fn brew_info_batch_kinds_classifies_each_requested_name() {
+        let json = r#"{
+            "formulae": [
+                {"name": "jq", "full_name": "jq", "aliases": [], "oldnames": []},
+                {"name": "python@3.13", "full_name": "python@3.13", "aliases": ["python3"]},
+                {"name": "ambiguous", "full_name": "ambiguous"}
+            ],
+            "casks": [
+                {"token": "docker", "full_token": "docker", "old_tokens": []},
+                {"token": "ambiguous", "full_token": "ambiguous"},
+                {"token": "font-x", "full_token": "homebrew/cask-fonts/font-x"}
+            ]
+        }"#;
+        let packages = [
+            "jq",
+            "Docker",
+            "python3",
+            "ambiguous",
+            "homebrew/cask-fonts/font-x",
+            "missing",
+        ];
+        assert_eq!(
+            brew_info_batch_kinds(json, &packages),
+            Some(vec![
+                Some(BrewKind::Formula),
+                Some(BrewKind::Cask),
+                Some(BrewKind::Formula),
+                None,
+                Some(BrewKind::Cask),
+                None,
+            ])
+        );
+    }
+
+    #[test]
+    fn brew_info_batch_kinds_rejects_unexpected_json() {
+        assert_eq!(brew_info_batch_kinds("not json", &["jq"]), None);
+        assert_eq!(brew_info_batch_kinds(r#"{"formulae": []}"#, &["jq"]), None);
+        assert_eq!(brew_info_batch_kinds("[]", &["jq"]), None);
+    }
+
+    #[test]
+    fn classify_legacy_brew_packages_skips_brew_without_legacy_entries() {
+        assert!(classify_legacy_brew_packages(&[]).is_empty());
+    }
+
+    #[test]
+    fn migrate_legacy_brew_packages_classifies_all_entries_in_one_call() {
+        let mut config = Config {
+            legacy_brew_packages: vec!["docker".to_string(), "jq".to_string()],
+            ..Config::default()
+        };
+        let calls = std::cell::Cell::new(0);
+        migrate_legacy_brew_packages(&mut config, |packages| {
+            calls.set(calls.get() + 1);
+            assert_eq!(packages, ["docker".to_string(), "jq".to_string()]);
+            vec![BrewKind::Cask, BrewKind::Formula]
+        });
+        assert_eq!(calls.get(), 1);
+        assert!(config.brew_casks.contains(&"docker".to_string()));
+        assert!(config.brew_brews.contains(&"jq".to_string()));
+        assert!(config.legacy_brew_packages.is_empty());
+    }
+
     #[test]
     fn migrate_legacy_brew_packages_does_not_duplicate_existing_entries() {
         let mut config = Config {
@@ -885,7 +1053,7 @@ mod tests {
             legacy_brew_packages: vec!["docker".to_string()],
             ..Config::default()
         };
-        migrate_legacy_brew_packages(&mut config, |_| BrewKind::Cask);
+        migrate_legacy_brew_packages(&mut config, |p| vec![BrewKind::Cask; p.len()]);
         assert_eq!(config.brew_casks, vec!["docker".to_string()]);
     }
 
@@ -1198,9 +1366,10 @@ mod tests {
         fs::write(dir.path().join("config.toml"), text).unwrap();
         let mut config = Config::load_in(dir.path().to_path_buf()).unwrap();
         fs::write(config.user_config(), on_disk).unwrap();
-        let changed =
-            edit_brew_config_with(&mut config, edit, kind, package, |_| BrewKind::Unresolved)
-                .unwrap();
+        let changed = edit_brew_config_with(&mut config, edit, kind, package, |p| {
+            vec![BrewKind::Unresolved; p.len()]
+        })
+        .unwrap();
         let saved = fs::read_to_string(config.user_config()).unwrap();
         (dir, config, changed, saved)
     }
@@ -1287,8 +1456,8 @@ mod tests {
             drop(held);
         });
         let start = std::time::Instant::now();
-        let changed = edit_brew_config_with(&mut config, BrewEdit::Add, "mas", "42", |_| {
-            BrewKind::Unresolved
+        let changed = edit_brew_config_with(&mut config, BrewEdit::Add, "mas", "42", |p| {
+            vec![BrewKind::Unresolved; p.len()]
         })
         .unwrap();
         assert!(start.elapsed() >= std::time::Duration::from_millis(150));

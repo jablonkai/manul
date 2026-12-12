@@ -36,8 +36,9 @@ impl App {
     ) {
         self.install_script_env(pin_label, label, url, script_args, &[]);
     }
-    /// Downloads `url` to a temp file, checks the optional `pin_sha256` entry
-    /// for `pin_label`, syntax-checks it with `bash -n`, then runs it with
+    /// Downloads `url` to a temp file, reads it into memory once, checks the
+    /// optional `pin_sha256` entry for `pin_label` against those bytes, then
+    /// feeds the same bytes over stdin to `bash -n` and to `bash -s --` with
     /// `script_args` and the extra environment `envs`.
     pub(crate) fn install_script_env(
         &mut self,
@@ -77,19 +78,24 @@ impl App {
             self.runner.fail(format!("install {label}"), e);
             return;
         }
-        if self.runner.command(
+        // The staged file is never reopened: the verified bytes themselves
+        // are fed to `bash` over stdin for both the syntax check and the run,
+        // so a same-user swap of the temp file cannot change what executes.
+        drop(temp);
+        if self.runner.command_stdin(
             format!("validate {label} installer"),
             "bash",
-            ["-n", path.to_str().unwrap_or_default()],
+            ["-n"],
+            &[],
+            &bytes,
         ) {
-            let mut args = vec![path.to_string_lossy().into_owned()];
-            args.extend(script_args.iter().map(|s| (*s).to_owned()));
+            let args = ["-s", "--"].into_iter().chain(script_args.iter().copied());
             let envs: Vec<_> = envs
                 .iter()
                 .map(|(k, v)| (OsString::from(k), OsString::from(v)))
                 .collect();
             self.runner
-                .command_env(format!("install {label}"), "bash", args, &envs);
+                .command_stdin(format!("install {label}"), "bash", args, &envs, &bytes);
         }
     }
     pub(crate) fn install_flutter(&mut self) {
@@ -555,6 +561,74 @@ echo "${MANUL_TEST_ACTUAL_SHA:-0000000000000000000000000000000000000000000000000
             assert_eq!(app.runner.results.len(), 3);
             assert_eq!(app.runner.results[1].label, "validate Homebrew installer");
             assert_eq!(fs::read_to_string(&sentinel).unwrap(), "1");
+        }
+
+        #[test]
+        fn verified_bytes_run_over_stdin_with_option_like_arguments() {
+            let dir = tempfile::tempdir().unwrap();
+            let bin = dir.path().join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            make_fake_executable(&bin.join("curl"), FAKE_CURL);
+            let sentinel = dir.path().join("args.marker");
+            // A script fed over stdin sees no file path in `$0`'s place and
+            // receives `-y`/`--flag` as positional arguments, not bash options.
+            let body = format!(
+                "#!/bin/sh\nprintf '%s|%s|%s' \"$#\" \"$1\" \"$2\" > '{}'\n",
+                sentinel.display()
+            );
+            let mut app = new_app(Config::default());
+
+            with_installer_env(
+                &bin,
+                &[
+                    ("MANUL_TEST_CURL_MODE", "ok"),
+                    ("MANUL_TEST_CURL_BODY", &body),
+                ],
+                || {
+                    app.install_script_args(
+                        "testpin",
+                        "Test Tool",
+                        "https://example.invalid/install.sh",
+                        &["-y", "--flag"],
+                    );
+                },
+            );
+
+            assert!(!app.runner.failed);
+            assert_eq!(app.runner.results.len(), 3);
+            assert_eq!(fs::read_to_string(&sentinel).unwrap(), "2|-y|--flag");
+        }
+
+        #[test]
+        fn installer_exiting_before_reading_all_input_still_succeeds() {
+            let dir = tempfile::tempdir().unwrap();
+            let bin = dir.path().join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            make_fake_executable(&bin.join("curl"), FAKE_CURL);
+            // Larger than a pipe buffer after an early `exit 0`, so the
+            // writer hits a broken pipe once bash stops reading.
+            let body = format!("#!/bin/sh\nexit 0\n{}", "# padding\n".repeat(40_000));
+            let mut app = new_app(Config::default());
+
+            with_installer_env(
+                &bin,
+                &[
+                    ("MANUL_TEST_CURL_MODE", "ok"),
+                    ("MANUL_TEST_CURL_BODY", &body),
+                ],
+                || {
+                    app.install_script_args(
+                        "testpin",
+                        "Test Tool",
+                        "https://example.invalid/install.sh",
+                        &[],
+                    );
+                },
+            );
+
+            assert!(!app.runner.failed);
+            assert_eq!(app.runner.results.len(), 3);
+            assert_eq!(app.runner.results[2].kind, ResultKind::Ok);
         }
 
         fn flutter_config(dir: &Path) -> (Config, PathBuf) {

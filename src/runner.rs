@@ -173,7 +173,26 @@ impl Runner {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        self.execute(label, None, program, args, &[], true)
+        self.execute(label, None, program, args, &[], None, true)
+    }
+    /// Like [`Runner::command_env`], but feeds `input` to the child's stdin
+    /// instead of inheriting it, so the exact bytes in memory are what the
+    /// child reads (e.g. a verified installer script for `bash -s`). The
+    /// child may exit before consuming all of `input`; that is not an error.
+    pub fn command_stdin<I, S>(
+        &mut self,
+        label: impl Into<String>,
+        program: impl AsRef<OsStr>,
+        args: I,
+        envs: &[(OsString, OsString)],
+        input: &[u8],
+    ) -> bool
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        self.execute(label, None, program, args, envs, Some(input), false)
+            .is_some()
     }
     fn command_in<I, S>(
         &mut self,
@@ -187,12 +206,14 @@ impl Runner {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        self.execute(label, dir, program, args, envs, false)
+        self.execute(label, dir, program, args, envs, None, false)
             .is_some()
     }
     /// Runs (or, in dry-run, prints) one command and records its result.
     /// Returns `Some` on success (or dry-run when not capturing) carrying the
     /// captured stdout+stderr when `capture` is set, else an empty string.
+    /// `input`, when given, is written to the child's stdin (not captured).
+    #[allow(clippy::too_many_arguments)]
     fn execute<I, S>(
         &mut self,
         label: impl Into<String>,
@@ -200,6 +221,7 @@ impl Runner {
         program: impl AsRef<OsStr>,
         args: I,
         envs: &[(OsString, OsString)],
+        input: Option<&[u8]>,
         capture: bool,
     ) -> Option<String>
     where
@@ -241,6 +263,12 @@ impl Runner {
                 }
                 Err(e) => (Err(e), String::new()),
             }
+        } else if let Some(input) = input {
+            command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit());
+            (run_with_stdin(&mut command, input), String::new())
         } else {
             let status = command
                 .stdin(Stdio::inherit())
@@ -373,6 +401,25 @@ impl Runner {
 }
 
 /// `COLORTERM=truecolor` (or `24bit`) advertises 24-bit color support.
+/// Spawns `command` (whose stdin must be piped), writes `input` to it from a
+/// separate thread so a child that streams its output cannot deadlock
+/// against a full pipe, closes stdin, and waits for the exit status. A
+/// broken pipe (the child exited without reading everything) is ignored.
+fn run_with_stdin(command: &mut Command, input: &[u8]) -> io::Result<std::process::ExitStatus> {
+    use std::io::Write;
+    let mut child = command.spawn()?;
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(move || match stdin.write_all(input) {
+            Err(e) if e.kind() != io::ErrorKind::BrokenPipe => Err(e),
+            _ => Ok(()),
+        });
+        let status = child.wait();
+        let written = writer.join().unwrap_or(Ok(()));
+        let status = status?;
+        written.map(|()| status)
+    })
+}
 fn is_truecolor(colorterm: Option<&OsStr>) -> bool {
     colorterm
         .and_then(OsStr::to_str)
@@ -538,6 +585,23 @@ mod tests {
         assert!(runner.failed);
         assert_eq!(runner.last_status, 3);
         assert_eq!(runner.results[1].kind, ResultKind::Failed);
+    }
+
+    #[test]
+    fn command_stdin_feeds_input_and_records_the_exit_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("stdin.out");
+        let mut runner = Runner::new(false);
+        // Shell builtins only: other tests swap `$PATH` concurrently.
+        let script = format!(
+            "IFS= read -r line; printf %s \"$line\" > '{}'",
+            out.display()
+        );
+        assert!(runner.command_stdin("ok", "/bin/sh", ["-c", &script], &[], b"payload"));
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "payload");
+        assert!(!runner.command_stdin("bad", "/bin/sh", ["-c", "exit 3"], &[], b"x"));
+        assert!(runner.failed);
+        assert_eq!(runner.last_status, 3);
     }
 
     #[test]

@@ -82,7 +82,18 @@ pub(crate) fn brew_command(config: &mut Config, args: &[String]) -> Result<i32, 
         Err(_) => false,
     };
     if action == "install" {
-        if !installed && !managed_item_command("install", kind, package, config.brew_cask_greedy)? {
+        // A VS Code version pin (`publisher.ext@1.2.3`) that is not already
+        // the configured entry must be installed even when some version of
+        // the extension is present (issue #349).
+        let new_pin = kind == "vscode"
+            && package.contains('@')
+            && !config
+                .brew_vscode
+                .iter()
+                .any(|item| item.eq_ignore_ascii_case(package));
+        if (!installed || new_pin)
+            && !managed_item_command("install", kind, package, config.brew_cask_greedy)?
+        {
             return Ok(1);
         }
         let saved_kind = if kind == "auto" {
@@ -164,6 +175,8 @@ fn managed_item_command(
         whalebrew_command = whalebrew_installed_command(package)
             .ok_or_else(|| format!("error: Whalebrew image is not installed: {package}"))?;
         whalebrew_command.as_str()
+    } else if action == PackageAction::Uninstall && kind == "vscode" {
+        vscode_extension_id(package)
     } else {
         package
     };
@@ -181,8 +194,8 @@ fn managed_item_command(
 /// Homebrew names are case-insensitive, and a tap-qualified entry
 /// (`user/tap/name`) matches its bare name (`name`) and vice versa; two
 /// different fully qualified names never match. Taps and VS Code extension ids
-/// are case-insensitive (as in the installed checks); other kinds compare
-/// exactly.
+/// are case-insensitive (as in the installed checks), and a VS Code entry
+/// matches regardless of its `@version` pin; other kinds compare exactly.
 fn same_package(kind: &str, item: &str, package: &str) -> bool {
     match kind {
         "brew" | "cask" | "auto" => {
@@ -192,9 +205,50 @@ fn same_package(kind: &str, item: &str, package: &str) -> bool {
             let short = |name: &str| name.rsplit('/').next().unwrap_or(name).to_owned();
             short(item).eq_ignore_ascii_case(&short(package))
         }
-        "tap" | "vscode" => item.eq_ignore_ascii_case(package),
+        "tap" => item.eq_ignore_ascii_case(package),
+        "vscode" => vscode_extension_id(item).eq_ignore_ascii_case(vscode_extension_id(package)),
         _ => item == package,
     }
+}
+
+/// A VS Code extension spec without its optional `@version` pin.
+fn vscode_extension_id(extension: &str) -> &str {
+    extension.split_once('@').map_or(extension, |(id, _)| id)
+}
+
+/// Replaces the configured entry for the same VS Code extension id with
+/// `package` (so a new or dropped version pin takes effect) and drops any
+/// duplicate entries for that id. Returns whether the config changed; other
+/// kinds are never rewritten.
+fn config_replace_vscode_pin(config: &mut Config, kind: &str, package: &str) -> bool {
+    if kind != "vscode" {
+        return false;
+    }
+    let matching = config
+        .brew_vscode
+        .iter()
+        .filter(|item| same_package(kind, item, package))
+        .count();
+    let exact = config
+        .brew_vscode
+        .iter()
+        .any(|item| item.eq_ignore_ascii_case(package));
+    if exact && matching == 1 {
+        return false;
+    }
+    let mut replaced = false;
+    config.brew_vscode.retain_mut(|item| {
+        if !same_package(kind, item, package) {
+            return true;
+        }
+        if replaced {
+            return false;
+        }
+        replaced = true;
+        package.clone_into(item);
+        true
+    });
+    true
 }
 
 fn config_contains(config: &Config, kind: &str, package: &str) -> bool {
@@ -390,7 +444,9 @@ fn edit_brew_config_with(
     let _guard = acquire_lock(Path::new(&lock))?;
     let mut fresh = Config::load_in(config.config_dir.clone())?;
     let changed = match edit {
-        BrewEdit::Add if config_contains(&fresh, kind, package) => false,
+        BrewEdit::Add if config_contains(&fresh, kind, package) => {
+            config_replace_vscode_pin(&mut fresh, kind, package)
+        }
         BrewEdit::Add => {
             config_add(&mut fresh, kind, package.to_owned());
             true
@@ -753,6 +809,44 @@ mod tests {
         assert!(config_remove(&mut config, "vscode", "ms-python.python"));
         assert!(config.brew_vscode.is_empty());
         assert!(!config_contains(&config, "mas", "49779983"));
+    }
+
+    #[test]
+    fn vscode_ids_match_regardless_of_version_pin() {
+        // GitHub issue #349.
+        assert!(same_package("vscode", "pub.ext", "Pub.Ext@1.2.3"));
+        assert!(same_package("vscode", "pub.ext@1.0.0", "pub.ext@1.2.3"));
+        assert!(!same_package("vscode", "pub.ext", "pub.other@1.2.3"));
+        let mut config = Config {
+            brew_vscode: vec!["pub.ext@1.2.3".to_string(), "other.ext".to_string()],
+            ..Config::default()
+        };
+        assert!(config_remove(&mut config, "vscode", "pub.ext@1.0.0"));
+        assert_eq!(config.brew_vscode, ["other.ext"]);
+    }
+
+    #[test]
+    fn edit_brew_config_add_replaces_vscode_entry_with_new_pin() {
+        // GitHub issue #349: the pin replaces the unpinned entry in place
+        // and duplicates of the same id are dropped.
+        let on_disk = "[brew]\nvscode = [\"pub.ext\", \"a.b\", \"PUB.EXT@0.9\"]\n";
+        let (_dir, config, changed, _saved) =
+            edit_after_concurrent_write("", on_disk, BrewEdit::Add, "vscode", "pub.ext@1.2.3");
+        assert!(changed);
+        assert_eq!(config.brew_vscode, ["pub.ext@1.2.3", "a.b"]);
+
+        let on_disk = "[brew]\nvscode = [\"pub.ext@1.2.3\"]\n";
+        let (_dir, config, changed, saved) =
+            edit_after_concurrent_write("", on_disk, BrewEdit::Add, "vscode", "pub.ext@1.2.3");
+        assert!(!changed);
+        assert_eq!(saved, on_disk);
+        assert_eq!(config.brew_vscode, ["pub.ext@1.2.3"]);
+
+        // Installing without a pin drops a configured pin.
+        let (_dir, config, changed, _saved) =
+            edit_after_concurrent_write("", on_disk, BrewEdit::Add, "vscode", "pub.ext");
+        assert!(changed);
+        assert_eq!(config.brew_vscode, ["pub.ext"]);
     }
 
     #[test]

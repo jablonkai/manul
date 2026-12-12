@@ -107,6 +107,24 @@ fn install_arg(skill_arg: &str) -> String {
     }
 }
 
+/// Whether `gh skill update` can find `skill_arg` again. Unlike install, it
+/// gets only the skill's name and rediscovers it in the repository, which
+/// matches just `skills/*`, `skills/{scope}/*`, `{prefix}/skills/*`,
+/// `{prefix}/skills/{scope}/*`, `*` and `plugins/*/skills/*`. A skill at any
+/// other path (android/skills nests them under categories such as
+/// `jetpack-compose/adaptive`) is skipped by gh and would never update.
+fn gh_update_finds(skill_arg: &str) -> bool {
+    let parts: Vec<&str> = skill_arg.split('/').collect();
+    matches!(
+        parts.as_slice(),
+        [_] | ["skills", _]
+            | [_, "skills", _]
+            | ["skills", _, _]
+            | [_, "skills", _, _]
+            | ["plugins", _, "skills", _]
+    )
+}
+
 /// An unpinned skill already installed in `dirs`, due for `gh skill update`.
 #[derive(Debug, PartialEq)]
 struct PendingUpdate {
@@ -293,6 +311,8 @@ impl App {
                         // Installed from another repository or path (or pinned
                         // before): reinstall below from the configured source.
                         None if recorded.is_some_and(|r| r != source) => {}
+                        // gh cannot rediscover this path to update it: reinstall.
+                        None if !gh_update_finds(skill_arg) => {}
                         // Same source, or installed before manul recorded one:
                         // unpinned skills are kept current by `gh skill update`.
                         None => {
@@ -873,6 +893,28 @@ mod tests {
         );
         assert_eq!(install_arg("skills/a"), "skills/a/SKILL.md");
         assert_eq!(install_arg("adaptive"), "adaptive");
+    }
+
+    #[test]
+    fn gh_update_finds_only_discoverable_layouts() {
+        for found in [
+            "adaptive",
+            "skills/a",
+            "skills/scope/a",
+            "pkg/skills/a",
+            "pkg/skills/scope/a",
+            "plugins/p/skills/a",
+        ] {
+            assert!(gh_update_finds(found), "{found}");
+        }
+        for missed in [
+            "jetpack-compose/adaptive",
+            "camera/camerax",
+            "device-ai/litert/litert-lm",
+            "a/b/skills/c/d",
+        ] {
+            assert!(!gh_update_finds(missed), "{missed}");
+        }
     }
 
     fn fixture() -> (tempfile::TempDir, PathBuf) {

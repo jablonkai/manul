@@ -144,6 +144,33 @@ fn queue_update(updates: &mut Vec<PendingUpdate>, pending: Option<PendingUpdate>
     }
 }
 
+/// Content hashes of one pending update's directories (`None` when one
+/// cannot be read, e.g. it does not exist).
+type Snapshot = Vec<Option<String>>;
+
+fn snapshot(updates: &[PendingUpdate]) -> Vec<Snapshot> {
+    updates
+        .iter()
+        .map(|u| {
+            u.dirs
+                .iter()
+                .map(|dir| skill_records::tree_hash(dir).ok())
+                .collect()
+        })
+        .collect()
+}
+
+/// Names of the pending updates whose directories changed since `before`.
+fn changed_names<'a>(updates: &'a [PendingUpdate], before: &[Snapshot]) -> Vec<&'a str> {
+    updates
+        .iter()
+        .zip(snapshot(updates))
+        .zip(before)
+        .filter(|((_, after), before)| after != *before)
+        .map(|((u, _), _)| u.name.as_str())
+        .collect()
+}
+
 impl App {
     pub(crate) fn install_skills(
         &mut self,
@@ -380,8 +407,10 @@ impl App {
             return;
         }
         let names: Vec<&str> = updates.iter().map(|u| u.name.as_str()).collect();
+        let before = snapshot(&updates);
         let failed_before = self.runner.failed;
         if self.gh_update(root, &names) {
+            self.summarize_updated(&updates, &before);
             self.record_updated(root, &updates);
             return;
         }
@@ -391,10 +420,27 @@ impl App {
         self.runner.retract_last_result(failed_before);
         self.runner
             .warn("batched gh skill update failed; retrying each skill on its own");
-        for update in &updates {
+        for (update, before) in updates.iter().zip(&before) {
             if self.gh_update(root, &[update.name.as_str()]) {
-                self.record_updated(root, std::slice::from_ref(update));
+                let update = std::slice::from_ref(update);
+                self.summarize_updated(update, std::slice::from_ref(before));
+                self.record_updated(root, update);
             }
+        }
+    }
+    /// Lists only the skills whose content `gh skill update` changed in the
+    /// summary, and leaves the update out of it when none changed. A dry run
+    /// changes nothing, so it keeps every name it would update.
+    fn summarize_updated(&mut self, updates: &[PendingUpdate], before: &[Snapshot]) {
+        if self.runner.dry_run {
+            return;
+        }
+        let changed = changed_names(updates, before);
+        if changed.is_empty() {
+            self.runner.hide_last_result_from_summary();
+        } else {
+            self.runner
+                .relabel_last_result(format!("gh skill update {}", changed.join(", ")));
         }
     }
     fn gh_update(&mut self, root: Option<&Path>, names: &[&str]) -> bool {
@@ -856,6 +902,31 @@ pub(crate) fn prune_agents(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_skills_whose_content_changed_count_as_updated() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = |name: &str| {
+            let dir = tmp.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("SKILL.md"), name).unwrap();
+            dir
+        };
+        let updates = vec![
+            PendingUpdate {
+                name: "same".into(),
+                dirs: vec![dir("same")],
+            },
+            PendingUpdate {
+                name: "edited".into(),
+                dirs: vec![dir("x"), dir("edited")],
+            },
+        ];
+        let before = snapshot(&updates);
+        assert!(changed_names(&updates, &before).is_empty());
+        std::fs::write(tmp.path().join("edited/SKILL.md"), "new").unwrap();
+        assert_eq!(changed_names(&updates, &before), ["edited"]);
+    }
 
     #[test]
     fn queued_updates_merge_same_named_skills() {

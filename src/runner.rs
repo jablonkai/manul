@@ -158,6 +158,22 @@ impl Runner {
         self.results.pop();
         self.failed = failed_before;
     }
+    /// Renames the most recent result in the summary (the live line already
+    /// printed keeps its original label).
+    pub fn relabel_last_result(&mut self, label: impl Into<String>) {
+        if let Some(last) = self.results.last_mut() {
+            last.label = label.into();
+        }
+    }
+    /// Keeps the most recent result out of the summary list; it still counts
+    /// in the totals.
+    pub fn hide_last_result_from_summary(&mut self) {
+        if let Some(index) = self.results.len().checked_sub(1)
+            && !self.hidden_summary_indexes.contains(&index)
+        {
+            self.hidden_summary_indexes.push(index);
+        }
+    }
     pub fn skip_without_summary(&mut self, label: impl Into<String>, reason: impl Into<String>) {
         self.skip(label, reason);
         self.hidden_summary_indexes.push(self.results.len() - 1);

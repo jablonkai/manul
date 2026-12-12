@@ -8,6 +8,12 @@ that introduced them. Earlier history is in the git log and the
 
 ## Unreleased
 
+### Fixed
+
+- Keep skills from nested repository paths current (e.g. android/skills'
+  `jetpack-compose/adaptive`): `gh skill update` cannot find them and skipped
+  them with "no skills found", so they are now reinstalled instead.
+
 ### Added
 
 - Document `brew drift` in the README subcommand table and the `VISUAL` /

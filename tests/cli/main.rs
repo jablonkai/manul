@@ -21,35 +21,79 @@ mod self_update_branches;
 mod uv;
 mod xcode;
 
+use std::ops::{Deref, DerefMut};
 use std::process::Command;
 #[cfg(unix)]
 use std::{fs, os::unix::fs::PermissionsExt};
 
+/// A `manul` command together with the sandbox directory it runs in.
+///
+/// Dereferences to the inner [`Command`], so it is configured and run like
+/// one. The sandbox (its `HOME` and its empty tools directory) is removed when
+/// the guard is dropped, so test runs do not leave directories behind in
+/// Cargo's temp dir.
+pub struct Sandbox {
+    command: Command,
+    root: tempfile::TempDir,
+}
+
+impl Sandbox {
+    /// The sandbox `HOME` this command runs with by default.
+    pub fn home(&self) -> std::path::PathBuf {
+        self.root.path().join("home")
+    }
+
+    /// The empty tools directory that is the command's default `PATH`.
+    pub fn tools(&self) -> std::path::PathBuf {
+        self.root.path().join("bin")
+    }
+}
+
+impl Deref for Sandbox {
+    type Target = Command;
+
+    fn deref(&self) -> &Command {
+        &self.command
+    }
+}
+
+impl DerefMut for Sandbox {
+    fn deref_mut(&mut self) -> &mut Command {
+        &mut self.command
+    }
+}
+
 /// Builds a `manul` command isolated from the developer's machine.
 ///
 /// Every invocation gets its own fresh `HOME` (under Cargo's per-target temp
-/// dir, so it is never the real home), runs from inside it, sees only the
-/// system `PATH`, and has the variables that could redirect config or data
-/// lookups removed. As a result the default config dir is
-/// `$HOME/.config/manul` inside that sandbox and `.manul.conf` auto-discovery
-/// never walks the real home. Tests override any of this with later
-/// `.env(...)`, `.env_remove(...)` or `.current_dir(...)` calls.
-pub fn manul() -> Command {
+/// dir, so it is never the real home), runs from inside it, has a `PATH` that
+/// is a single empty tools directory (so a test that forgets a fake cannot
+/// reach a real tool such as `curl` or `git`), and has the variables that
+/// could redirect config or data lookups removed. As a result the default
+/// config dir is `$HOME/.config/manul` inside that sandbox and `.manul.conf`
+/// auto-discovery never walks the real home. Tests override any of this with
+/// later `.env(...)`, `.env_remove(...)` or `.current_dir(...)` calls, e.g.
+/// pointing `PATH` at a directory holding only the fakes they need. The
+/// sandbox is deleted when the returned guard is dropped.
+pub fn manul() -> Sandbox {
     sandboxed(env!("CARGO_BIN_EXE_manul"))
 }
 
 /// Like [`manul`], but runs `program` (e.g. a copy of the binary placed at a
 /// configured install path) in the same isolated environment.
-pub fn sandboxed(program: impl AsRef<std::ffi::OsStr>) -> Command {
-    let home = tempfile::Builder::new()
+pub fn sandboxed(program: impl AsRef<std::ffi::OsStr>) -> Sandbox {
+    let root = tempfile::Builder::new()
         .prefix("manul-home-")
         .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
-        .unwrap()
-        .keep();
+        .unwrap();
+    let home = root.path().join("home");
+    let tools = root.path().join("bin");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir(&tools).unwrap();
     let mut command = Command::new(program);
     command
         .env("HOME", &home)
-        .env("PATH", "/usr/bin:/bin")
+        .env("PATH", &tools)
         .current_dir(&home);
     for var in [
         "MANUL_CONFIG_DIR",
@@ -65,7 +109,7 @@ pub fn sandboxed(program: impl AsRef<std::ffi::OsStr>) -> Command {
     ] {
         command.env_remove(var);
     }
-    command
+    Sandbox { command, root }
 }
 
 #[cfg(unix)]

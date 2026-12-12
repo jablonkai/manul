@@ -3,7 +3,8 @@
 `manul` is a native Rust CLI that updates developer tooling and keeps agent
 skills synchronized globally and per project. Steps run in a stable order,
 failures are collected instead of aborting the remaining work, and destructive
-cache cleanup remains opt-in.
+cache cleanup remains opt-in. Notable changes per release are listed in
+[CHANGELOG.md](CHANGELOG.md).
 
 ## Install
 
@@ -76,6 +77,7 @@ when the config disables them.
 | `init [--chezmoi-repo REPO]` | Bootstrap missing tools, then run the normal update. |
 | `config [--path]` | Create and edit the user config, or print its path. |
 | `brew install\|update\|uninstall [--]TYPE PACKAGE` | Manage a configured Homebrew/companion package. |
+| `brew drift` | Report installed packages missing from `[brew]`. |
 | `project add\|remove\|list\|prune\|init\|refresh [PATH]` | Manage the project registry and project skills. |
 | `project hooks [-n] [--all \| PATH]` | Install pre-commit hooks in registered projects. |
 | `pins` | Print current SHA-256 checksums for `pin_sha256`. |
@@ -93,6 +95,9 @@ Environment variables:
 - `COLORTERM`: when `truecolor` or `24bit`, step headers use each product's
   exact brand color (e.g. Homebrew amber, npm red); otherwise the nearest
   256-color palette entry. Steps without a product brand stay cyan.
+- `VISUAL`, `EDITOR`: editor command `manul config` opens the user config
+  with, in that order of precedence, falling back to `vi`. The value is split
+  on whitespace (e.g. `code --wait`) and run without a shell.
 
 ## Configuration
 

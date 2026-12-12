@@ -1,0 +1,164 @@
+# Changelog
+
+All notable user-facing changes to `manul` are documented here. The format is
+based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and each
+user-facing change bumps the patch version. Entries reference the pull request
+that introduced them. Earlier history is in the git log and the
+[GitHub releases](https://github.com/jablonkai/manul/releases).
+
+## Unreleased
+
+### Added
+
+- Document `brew drift` in the README subcommand table and the `VISUAL` /
+  `EDITOR` variables used by `manul config`; add this changelog.
+
+## 0.3.104
+
+### Changed
+
+- Batch Homebrew lookups in the legacy packages migration (#383).
+
+## 0.3.103
+
+### Changed
+
+- Internal refactor: share the prune flow, SHA-256 and dry-run parsing
+  helpers (#382).
+
+## 0.3.102
+
+### Fixed
+
+- Install and deduplicate pinned VS Code extensions (#381).
+
+## 0.3.101
+
+### Fixed
+
+- Report unpinned remote installers in the run summary (#380).
+
+## 0.3.100
+
+### Added
+
+- Publish a prebuilt `x86_64-apple-darwin` binary for Intel Macs (#379).
+
+## 0.3.99
+
+### Fixed
+
+- Show configured cask names in the cask upgrade dry run (#378).
+
+## 0.3.98
+
+### Fixed
+
+- Refuse to write project and config templates through dangling symlinks
+  (#377).
+
+## 0.3.97
+
+### Fixed
+
+- Keep the config entry when the `brew uninstall` probe fails (#376).
+
+## 0.3.96
+
+### Changed
+
+- Batch `gh skill update` per root with a per-skill fallback (#375).
+
+## 0.3.95
+
+### Fixed
+
+- Tool detection now requires an executable file, matching `PATH` lookup
+  (#373).
+
+## 0.3.94
+
+### Fixed
+
+- Prefer the root config value over a misplaced `[brew]` copy at load (#372).
+
+## 0.3.93
+
+### Fixed
+
+- Run the verified installer bytes over stdin (#371).
+
+## 0.3.92
+
+### Fixed
+
+- Close stdin in the `brew`, `mas` and `code` listing helpers (#368).
+
+## 0.3.91
+
+### Fixed
+
+- Refuse a non-regular `.manul.conf` instead of hanging (#367).
+
+## 0.3.90
+
+### Fixed
+
+- Lock and merge `config.toml` when saving brew lists (#366).
+
+## 0.3.89
+
+### Security
+
+- Verify release binary build provenance before self-update (#365).
+
+## 0.3.88
+
+### Added
+
+- Color step headers with product brand colors (#344).
+
+## 0.3.87
+
+### Added
+
+- `manul brew drift` report, `brew-autoremove` step and cask upgrade scope
+  (#342).
+
+## 0.3.86
+
+### Fixed
+
+- Make Homebrew steps consistent and cheaper to run (#341).
+
+## 0.3.85
+
+### Fixed
+
+- Install path skill entries by their `SKILL.md` so `android/skills` resolves
+  (#338).
+
+## 0.3.84
+
+### Changed
+
+- Run `flutter upgrade` with `--force` by default (#337).
+
+## 0.3.83
+
+### Changed
+
+- The `gh:` skill prefix is optional and skill targets are passed to `gh`
+  verbatim (#336).
+
+## 0.3.82
+
+### Added
+
+- `manul self rollback` restores the pre-update binary (#334).
+
+## 0.3.81
+
+### Changed
+
+- Self-update from the published release asset (#333).

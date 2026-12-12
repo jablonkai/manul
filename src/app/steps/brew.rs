@@ -627,7 +627,16 @@ impl App {
                 "no outdated formulae".to_owned()
             });
         }
-        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        let mut args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        if configured_only {
+            // Dry run: show the same name scoping the real run applies, so
+            // the printed command never reads as a bare `--cask` upgrade.
+            if self.config.brew_casks.is_empty() {
+                args.push("<configured casks>".to_owned());
+            } else {
+                args.extend(self.config.brew_casks.iter().cloned());
+            }
+        }
         self.run_brew_upgrade(casks, args, outdated);
         if !pinned.is_empty() {
             self.runner

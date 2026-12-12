@@ -94,6 +94,9 @@ impl App {
                 .iter()
                 .map(|(k, v)| (OsString::from(k), OsString::from(v)))
                 .collect();
+            if configured_pin(&self.config.pin_sha256, pin_label).is_none() {
+                self.runner.note_unpinned_installer(label);
+            }
             self.runner
                 .command_stdin(format!("install {label}"), "bash", args, &envs, &bytes);
         }
@@ -480,6 +483,11 @@ echo "${MANUL_TEST_ACTUAL_SHA:-0000000000000000000000000000000000000000000000000
             assert_eq!(app.runner.results[0].label, "download Test Tool installer");
             assert_eq!(app.runner.results[1].kind, ResultKind::Failed);
             assert_eq!(app.runner.results[1].label, "validate Test Tool installer");
+            assert_eq!(
+                app.runner.unpinned_note(),
+                None,
+                "an installer that never ran is not reported"
+            );
         }
 
         #[test]
@@ -525,6 +533,40 @@ echo "${MANUL_TEST_ACTUAL_SHA:-0000000000000000000000000000000000000000000000000
                 sentinel.is_file(),
                 "the validated installer must actually have run"
             );
+            assert_eq!(app.runner.unpinned_note(), None, "a pinned installer");
+        }
+
+        #[test]
+        fn unpinned_installer_that_ran_is_noted_for_the_summary() {
+            // GitHub issue #354: an installer without a pin still runs, but
+            // the summary says so and points at `manul pins`.
+            let dir = tempfile::tempdir().unwrap();
+            let bin = dir.path().join("bin");
+            fs::create_dir_all(&bin).unwrap();
+            make_fake_executable(&bin.join("curl"), FAKE_CURL);
+            let mut app = new_app(Config::default());
+
+            with_installer_env(
+                &bin,
+                &[
+                    ("MANUL_TEST_CURL_MODE", "ok"),
+                    ("MANUL_TEST_CURL_BODY", "#!/bin/sh\nexit 0\n"),
+                ],
+                || {
+                    app.install_script_args(
+                        "testpin",
+                        "Test Tool",
+                        "https://example.invalid/install.sh",
+                        &[],
+                    );
+                },
+            );
+
+            assert!(!app.runner.failed);
+            assert_eq!(app.runner.results.len(), 3);
+            let note = app.runner.unpinned_note().expect("unpinned note");
+            assert!(note.contains("Test Tool"), "{note}");
+            assert!(note.contains("manul pins"), "{note}");
         }
 
         #[test]

@@ -10,6 +10,9 @@ that introduced them. Earlier history is in the git log and the
 
 ### Fixed
 
+- The run summary lists only the skills `gh skill update` actually changed
+  instead of every installed skill it checked, and omits the update when
+  nothing changed.
 - Keep skills from nested repository paths current (e.g. android/skills'
   `jetpack-compose/adaptive`): `gh skill update` cannot find them and skipped
   them with "no skills found", so they are now reinstalled instead.

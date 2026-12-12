@@ -1,11 +1,12 @@
 use crate::app::App;
+use crate::app::download::sha256_hex;
 use crate::app::paths::{resolve_write_target, write_atomic};
+use crate::app::steps::prune::{PruneCandidate, prune};
 use crate::app::steps::skill_records;
 use crate::config::home_dir;
 use crate::projects::Registry;
-use crate::runner::{ResultKind, RunResult, Runner, have};
+use crate::runner::{ResultKind, Runner, have};
 use crate::{projects, skills};
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -566,19 +567,8 @@ impl App {
             })
         };
         match result {
-            Ok((kind, detail)) => {
-                let mark = if kind == ResultKind::DryRun {
-                    "[dry-run]"
-                } else {
-                    "✓"
-                };
-                println!("{mark} {label} — {detail}");
-                self.runner.results.push(RunResult {
-                    kind,
-                    label,
-                    detail,
-                });
-            }
+            Ok((ResultKind::DryRun, detail)) => self.runner.dry_run_result(label, detail),
+            Ok((_, detail)) => self.runner.ok(label, detail),
             Err(e) => self.runner.fail(label, format!("{}: {e}", dest.display())),
         }
     }
@@ -644,10 +634,6 @@ pub(crate) fn backup_path(dest: &Path) -> PathBuf {
     let mut name = dest.file_name().unwrap_or_default().to_os_string();
     name.push(".bak");
     dest.with_file_name(name)
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
 }
 
 /// Where the hash of the content last synced to `target` is recorded.
@@ -817,68 +803,34 @@ pub(crate) fn prune_agents(
     configured: &[String],
     state_dir: &Path,
 ) {
-    let orphans = match orphaned_agents(agents_dir, configured, state_dir) {
-        Ok(orphans) => orphans,
-        Err(e) => {
-            runner.fail("prune agents", format!("{}: {e}", agents_dir.display()));
-            return;
-        }
-    };
-    if orphans.is_empty() {
-        runner.skip("prune agents", "no orphaned agents");
-        return;
-    }
-    for orphan in orphans {
-        let label = format!("agent {}", orphan.name);
-        let path = &orphan.path;
-        if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
-            runner.skip(
-                label,
-                format!("{} is a symlink; left in place", path.display()),
-            );
-            continue;
-        }
-        if orphan.edited {
-            runner.skip(
-                label,
-                format!(
-                    "{} edited since the last sync; left in place",
-                    path.display()
-                ),
-            );
-            continue;
-        }
-        let (kind, detail) = if runner.dry_run {
-            (
-                ResultKind::DryRun,
-                format!("would remove {}", path.display()),
-            )
-        } else {
-            match fs::remove_file(path) {
-                Ok(()) => {
-                    // Best effort: a leftover record only ever matches the
-                    // exact content manul wrote, so it is harmless.
-                    let _ = fs::remove_file(sync_record(path, state_dir));
-                    (ResultKind::Ok, format!("removed {}", path.display()))
-                }
-                Err(e) => {
-                    runner.fail(label, format!("{}: {e}", path.display()));
-                    continue;
-                }
-            }
-        };
-        let mark = if kind == ResultKind::DryRun {
-            "[dry-run]"
-        } else {
-            "✓"
-        };
-        println!("{mark} {label} — {detail}");
-        runner.results.push(RunResult {
-            kind,
-            label,
-            detail,
-        });
-    }
+    let candidates = orphaned_agents(agents_dir, configured, state_dir)
+        .map(|orphans| {
+            orphans
+                .into_iter()
+                .map(|orphan| {
+                    let path = &orphan.path;
+                    let keep =
+                        if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+                            Some(format!("{} is a symlink; left in place", path.display()))
+                        } else if orphan.edited {
+                            Some(format!(
+                                "{} edited since the last sync; left in place",
+                                path.display()
+                            ))
+                        } else {
+                            None
+                        };
+                    PruneCandidate {
+                        label: format!("agent {}", orphan.name),
+                        record: sync_record(path, state_dir),
+                        keep,
+                        path: orphan.path,
+                    }
+                })
+                .collect()
+        })
+        .map_err(|e| format!("{}: {e}", agents_dir.display()));
+    prune(runner, "agents", candidates, |path| fs::remove_file(path));
 }
 
 #[cfg(test)]

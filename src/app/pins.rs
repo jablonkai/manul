@@ -5,10 +5,9 @@
 //! entries and `pin_sha256` accepts exactly their labels, so the documented
 //! labels, the call sites and `manul pins` cannot drift apart.
 
-use crate::app::download::{configured_pin, fetch_bytes, fetch_text};
+use crate::app::download::{configured_pin, fetch_bytes, fetch_text, sha256_hex};
 use crate::app::steps::flutter::{flutter_arch, flutter_platform, select_flutter_release};
 use crate::config::Config;
-use sha2::{Digest, Sha256};
 use std::env;
 
 /// Where an installer's pinned bytes come from.
@@ -100,7 +99,7 @@ fn current_sha256(installer: &RemoteInstaller, config: &Config) -> Result<String
         Source::Script(url) => {
             let what = format!("{} installer", installer.name);
             let bytes = fetch_bytes(&url(), &what, &[])?;
-            Ok(format!("{:x}", Sha256::digest(bytes)))
+            Ok(sha256_hex(&bytes))
         }
         // The archive's manifest checksum is exactly what the installer
         // verifies, so the large archive itself need not be downloaded.

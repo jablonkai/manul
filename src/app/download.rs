@@ -153,6 +153,11 @@ pub(crate) fn fetch_bytes_with_status(
     Ok(body.to_vec())
 }
 
+/// The lowercase hex SHA-256 digest of `bytes`.
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
 pub(crate) fn is_sha256_hex(value: &str) -> bool {
     value.len() == 64 && value.chars().all(|c| c.is_ascii_hexdigit())
 }
@@ -170,7 +175,7 @@ pub fn verify_sha(label: &str, bytes: &[u8], pins: &[String]) -> Result<(), Stri
     let Some(expected) = configured_pin(pins, label) else {
         return Ok(());
     };
-    let actual = format!("{:x}", Sha256::digest(bytes));
+    let actual = sha256_hex(bytes);
     if actual.eq_ignore_ascii_case(expected) {
         Ok(())
     } else {
@@ -224,7 +229,7 @@ mod tests {
 
     #[test]
     fn sha_pins() {
-        let hash = format!("{:x}", Sha256::digest(b"x"));
+        let hash = sha256_hex(b"x");
         assert!(verify_sha("x", b"x", &[format!("x|{hash}")]).is_ok());
         assert!(verify_sha("x", b"y", &[format!("x|{hash}")]).is_err());
         // GitHub issue #211: an uppercase pin still matches.

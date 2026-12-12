@@ -116,6 +116,17 @@ impl Runner {
             detail,
         });
     }
+    /// Records in-process work a dry run only describes (`detail` says what
+    /// would happen) as a dry-run result.
+    pub fn dry_run_result(&mut self, label: impl Into<String>, detail: impl Into<String>) {
+        let (label, detail) = (label.into(), detail.into());
+        println!("{} {label} — {detail}", self.style("33", "[dry-run]"));
+        self.results.push(RunResult {
+            kind: ResultKind::DryRun,
+            label,
+            detail,
+        });
+    }
     /// Prints a non-fatal warning; it is not recorded in the summary.
     pub fn warn(&self, message: impl AsRef<str>) {
         println!("{} warning: {}", self.style("33", "⚠"), message.as_ref());

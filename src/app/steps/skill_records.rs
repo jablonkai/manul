@@ -5,8 +5,10 @@
 //! the tree hash of the skill directory after manul's last install or update,
 //! a newline, and the directory path.
 
+use crate::app::download::sha256_hex;
+use crate::app::steps::prune::{PruneCandidate, prune};
 use crate::config::Config;
-use crate::runner::{ResultKind, RunResult, Runner};
+use crate::runner::Runner;
 use crate::skills;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -19,10 +21,6 @@ pub(crate) const SKILL_STATE_DIR: &str = "synced-skills";
 
 /// Written by manul into pinned skills; not part of the skill's content.
 const IGNORED_TOP_LEVEL: &str = ".manul-version";
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
 
 fn record_path(skill_dir: &Path, state_dir: &Path) -> PathBuf {
     state_dir.join(sha256_hex(skill_dir.as_os_str().as_encoded_bytes()))
@@ -214,69 +212,36 @@ pub(crate) fn prune_skills(
             }
         }
     }
-    let orphans = match orphaned_skills(configured, state_dir) {
-        Ok(orphans) => orphans,
-        Err(e) => {
-            runner.fail("prune skills", format!("{}: {e}", state_dir.display()));
-            return;
-        }
-    };
-    if orphans.is_empty() {
-        runner.skip("prune skills", "no orphaned skills");
-        return;
-    }
-    for orphan in orphans {
-        let label = format!("skill {}", orphan.name());
-        let dir = &orphan.dir;
-        if !beneath_home(dir, home) {
-            runner.skip(
-                label,
-                format!(
-                    "{} is outside the home directory; left in place",
-                    dir.display()
-                ),
-            );
-            continue;
-        }
-        if orphan.edited {
-            runner.skip(
-                label,
-                format!(
-                    "{} edited since manul last installed it; left in place",
-                    dir.display()
-                ),
-            );
-            continue;
-        }
-        let (kind, detail) = if runner.dry_run {
-            (
-                ResultKind::DryRun,
-                format!("would remove {}", dir.display()),
-            )
-        } else {
-            match fs::remove_dir_all(dir) {
-                Ok(()) => {
-                    let _ = fs::remove_file(&orphan.record);
-                    (ResultKind::Ok, format!("removed {}", dir.display()))
-                }
-                Err(e) => {
-                    runner.fail(label, format!("{}: {e}", dir.display()));
-                    continue;
-                }
-            }
-        };
-        let mark = if kind == ResultKind::DryRun {
-            "[dry-run]"
-        } else {
-            "✓"
-        };
-        println!("{mark} {label} — {detail}");
-        runner.results.push(RunResult {
-            kind,
-            label,
-            detail,
-        });
-    }
+    let candidates = orphaned_skills(configured, state_dir)
+        .map(|orphans| {
+            orphans
+                .into_iter()
+                .map(|orphan| {
+                    let dir = &orphan.dir;
+                    let keep = if !beneath_home(dir, home) {
+                        Some(format!(
+                            "{} is outside the home directory; left in place",
+                            dir.display()
+                        ))
+                    } else if orphan.edited {
+                        Some(format!(
+                            "{} edited since manul last installed it; left in place",
+                            dir.display()
+                        ))
+                    } else {
+                        None
+                    };
+                    PruneCandidate {
+                        label: format!("skill {}", orphan.name()),
+                        keep,
+                        path: orphan.dir,
+                        record: orphan.record,
+                    }
+                })
+                .collect()
+        })
+        .map_err(|e| format!("{}: {e}", state_dir.display()));
+    prune(runner, "skills", candidates, |dir| fs::remove_dir_all(dir));
 }
 
 #[cfg(test)]

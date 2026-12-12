@@ -58,6 +58,7 @@ jobs:
     if: needs.detect.outputs.missing == 'true'
     # Must cover every permission requested by release.yml's jobs.
     permissions:
+      actions: read
       contents: write
       id-token: write
       attestations: write

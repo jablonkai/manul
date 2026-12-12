@@ -437,6 +437,105 @@ fn download_binary_asset(
     }
 }
 
+/// How a downloaded release binary's build provenance was established.
+#[derive(Debug, PartialEq, Eq)]
+enum Provenance {
+    /// `gh attestation verify` authenticated the binary against a GitHub
+    /// build-provenance attestation of the repository.
+    Verified,
+    /// No attestation check was possible; the reason is reported.
+    Unavailable(String),
+}
+
+/// Decides how a provenance check ends. Attestations are signed outside the
+/// release (Sigstore, from the release workflow's identity), so they
+/// authenticate the binary against someone who can only rewrite release
+/// assets. A failed check fails closed, except on a private repository, where
+/// `release.yml` cannot publish attestations (they need a public repository
+/// or GitHub Enterprise Cloud): there it is reported as unavailable.
+/// `private` is `None` when the visibility could not be read, which is
+/// treated like a public repository.
+fn provenance_outcome(
+    name: &str,
+    private: Option<bool>,
+    verified: Result<(), String>,
+) -> Result<Provenance, String> {
+    match (verified, private) {
+        (Ok(()), _) => Ok(Provenance::Verified),
+        (Err(e), Some(true)) => Ok(Provenance::Unavailable(format!(
+            "no verified attestation on a private repository ({e})"
+        ))),
+        (Err(e), _) => Err(format!("{name} build provenance verification failed: {e}")),
+    }
+}
+
+/// Whether `repo` is private, read with `gh api`; `None` when unknown.
+fn repo_is_private(repo: &str) -> Option<bool> {
+    let output = Command::new("gh")
+        .args([
+            "api",
+            "-H",
+            GITHUB_JSON,
+            &format!("repos/{repo}"),
+            "--jq",
+            ".private",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    match String::from_utf8_lossy(&output.stdout).trim() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// Runs `gh attestation verify <binary> --repo <repo>`.
+fn gh_attestation_verify(binary: &Path, repo: &str) -> Result<(), String> {
+    let output = Command::new("gh")
+        .args(["attestation", "verify"])
+        .arg(binary)
+        .args(["--repo", repo])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("could not run gh attestation verify: {e}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let message = stderr.trim();
+    Err(if message.is_empty() {
+        format!("gh attestation verify exited with {}", output.status)
+    } else {
+        message.to_owned()
+    })
+}
+
+/// Checks the build provenance of the downloaded `binary` (named `name` in
+/// the release). It needs the authenticated `gh` the release was read with;
+/// when the metadata came from the API instead, the check is unavailable and
+/// the binary is installed on its SHA-256 alone, as reported.
+fn verify_provenance(
+    source: ReleaseSource,
+    repo: &str,
+    binary: &Path,
+    name: &str,
+) -> Result<Provenance, String> {
+    if source != ReleaseSource::Gh {
+        return Ok(Provenance::Unavailable(
+            "no authenticated gh to verify its attestation".into(),
+        ));
+    }
+    let verified = gh_attestation_verify(binary, repo);
+    let private = if verified.is_ok() {
+        None
+    } else {
+        repo_is_private(repo)
+    };
+    provenance_outcome(name, private, verified)
+}
+
 /// Writes a downloaded binary as an executable file `dir/manul`.
 fn write_downloaded_binary(bytes: &[u8], dir: &Path) -> Result<PathBuf, String> {
     let path = dir.join("manul");
@@ -783,7 +882,8 @@ impl App {
                 let label = "install manul";
                 let detail = format!(
                     "would download {name} from the latest {} release, verify its SHA-256 and \
-                     install it (built with cargo when the release has no such asset)",
+                     build provenance and install it (built with cargo when the release has no \
+                     such asset)",
                     self.config.manul_repo
                 );
                 println!("[dry-run] {label} — {detail}");
@@ -884,8 +984,9 @@ impl App {
     }
 
     /// Downloads the prebuilt release binary, verifies it against the
-    /// published SHA-256, and installs it through the same staged, verified
-    /// and backed-up replacement as a cargo build.
+    /// published SHA-256 and its build-provenance attestation, and installs
+    /// it through the same staged, verified and backed-up replacement as a
+    /// cargo build.
     fn install_release_asset(
         &mut self,
         source: ReleaseSource,
@@ -896,22 +997,33 @@ impl App {
     ) {
         let name = &asset.binary.name;
         println!("downloading release asset {name} ({tag})");
-        let result = download_binary_asset(source, &self.config.manul_repo, tag, asset, dir)
+        let repo = &self.config.manul_repo;
+        let result = download_binary_asset(source, repo, tag, asset, dir)
             .and_then(|(bytes, checksum)| {
                 verify_asset_checksum(&bytes, &checksum, name)?;
                 write_downloaded_binary(&bytes, dir)
             })
             .and_then(|downloaded| {
+                let provenance = verify_provenance(source, repo, &downloaded, name)?;
                 install_executable(&downloaded, &self.config.manul_install_path, |staged| {
                     verify_manul_binary(staged, expected)
                 })
-                .map_err(|e| format!("install failed: {e}"))
+                .map_err(|e| format!("install failed: {e}"))?;
+                Ok(provenance)
             });
         match result {
-            Ok(()) => {
+            Ok(provenance) => {
                 self.self_updated = true;
                 let label = format!("install manul {tag}");
-                let detail = format!("release asset {name}, SHA-256 verified");
+                let detail = match provenance {
+                    Provenance::Verified => {
+                        format!("release asset {name}, SHA-256 and build provenance verified")
+                    }
+                    Provenance::Unavailable(reason) => format!(
+                        "release asset {name}, SHA-256 verified; build provenance not verified: \
+                         {reason}"
+                    ),
+                };
                 println!("✓ {label} — {detail}");
                 self.runner.results.push(RunResult {
                     kind: ResultKind::Ok,
@@ -1156,6 +1268,34 @@ mod tests {
                 "{file}"
             );
         }
+    }
+
+    #[test]
+    fn provenance_failure_fails_closed_unless_the_repository_is_private() {
+        assert_eq!(
+            provenance_outcome("manul-x", None, Ok(())),
+            Ok(Provenance::Verified)
+        );
+        for private in [Some(false), None] {
+            let err =
+                provenance_outcome("manul-x", private, Err("no attestations".into())).unwrap_err();
+            assert!(
+                err.contains("manul-x build provenance verification failed: no attestations"),
+                "{err}"
+            );
+        }
+        assert!(matches!(
+            provenance_outcome("manul-x", Some(true), Err("no attestations".into())),
+            Ok(Provenance::Unavailable(reason)) if reason.contains("private repository")
+        ));
+    }
+
+    #[test]
+    fn provenance_is_unavailable_without_an_authenticated_gh() {
+        assert!(matches!(
+            verify_provenance(ReleaseSource::Api, "o/r", Path::new("/nonexistent"), "manul-x"),
+            Ok(Provenance::Unavailable(reason)) if reason.contains("gh")
+        ));
     }
 
     #[cfg(unix)]

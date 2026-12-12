@@ -189,4 +189,16 @@ mod tests {
         assert_eq!(c.source_repo, "other/repo");
         assert_eq!(c.brew_brews, vec!["jq"]);
     }
+
+    #[test]
+    fn root_key_wins_over_copy_misplaced_after_brew() {
+        let mut c = Config::default();
+        c.apply_str(
+            "source_repo=\"root/repo\"\n[brew]\nbrews=[\"jq\"]\nsource_repo=\"other/repo\"",
+            "legacy",
+        )
+        .unwrap();
+        assert_eq!(c.source_repo, "root/repo");
+        assert_eq!(c.brew_brews, vec!["jq"]);
+    }
 }

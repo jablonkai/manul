@@ -8,9 +8,11 @@ use crate::config::{
     Config, USER_CONFIG_TEMPLATE, is_root_key, normalize_legacy_brew_toml, valid_brew_package,
     valid_mas_id,
 };
+use crate::projects::acquire_lock;
 use crate::runner::have;
 use std::fs;
 use std::io;
+use std::path::Path;
 use std::process::Command;
 use toml_edit::{Array, DocumentMut, Item, Table, Value};
 
@@ -85,12 +87,10 @@ pub(crate) fn brew_command(config: &mut Config, args: &[String]) -> Result<i32, 
         } else {
             kind
         };
-        if config_contains(config, saved_kind, package) {
-            println!("already in {}: {package}", config.user_config().display());
-        } else {
-            config_add(config, saved_kind, package.clone());
-            save_brew(config)?;
+        if edit_brew_config(config, BrewEdit::Add, saved_kind, package)? {
             println!("added to {}: {package}", config.user_config().display());
+        } else {
+            println!("already in {}: {package}", config.user_config().display());
         }
     } else if action == "update" {
         if !installed {
@@ -109,8 +109,7 @@ pub(crate) fn brew_command(config: &mut Config, args: &[String]) -> Result<i32, 
         {
             return Ok(1);
         }
-        if config_remove(config, kind, package) {
-            save_brew(config)?;
+        if edit_brew_config(config, BrewEdit::Remove, kind, package)? {
             println!("removed from {}: {package}", config.user_config().display());
         } else {
             println!("not in {}: {package}", config.user_config().display());
@@ -216,7 +215,7 @@ fn config_remove(config: &mut Config, kind: &str, package: &str) -> bool {
     let drop = |items: &mut Vec<String>| items.retain(|item| !same_package(kind, item, package));
     match kind {
         // `config_contains` also matches untyped legacy entries for these
-        // kinds; drop them too, or `save_brew` would migrate them back.
+        // kinds; drop them too, or `edit_brew_config` would migrate them back.
         "brew" => {
             drop(&mut config.brew_brews);
             drop(&mut config.legacy_brew_packages);
@@ -336,9 +335,62 @@ fn migrate_legacy_brew_packages(config: &mut Config, classify: impl Fn(&str) -> 
     }
 }
 
-fn save_brew(config: &mut Config) -> Result<(), String> {
-    migrate_legacy_brew_packages(config, classify_legacy_brew_package);
-    write_brew_config(config)
+/// The single `[brew]` list change one `manul brew` command saves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BrewEdit {
+    Add,
+    Remove,
+}
+
+/// Applies only this command's add or remove of `package` (of `kind`) to the
+/// `[brew]` config as it is on disk at save time, and writes it. The
+/// read-modify-write runs under an exclusive `config.toml.lock`, so concurrent
+/// `manul brew` runs, or a hand edit made during a long install, are never
+/// overwritten by the snapshot loaded at startup. Returns whether the on-disk
+/// config changed (`false`: already present for an add, absent for a remove);
+/// `config`'s brew lists are refreshed from the saved state either way.
+fn edit_brew_config(
+    config: &mut Config,
+    edit: BrewEdit,
+    kind: &str,
+    package: &str,
+) -> Result<bool, String> {
+    edit_brew_config_with(config, edit, kind, package, classify_legacy_brew_package)
+}
+
+fn edit_brew_config_with(
+    config: &mut Config,
+    edit: BrewEdit,
+    kind: &str,
+    package: &str,
+    classify: impl Fn(&str) -> BrewKind,
+) -> Result<bool, String> {
+    fs::create_dir_all(&config.config_dir)
+        .map_err(|e| format!("{}: {e}", config.config_dir.display()))?;
+    let mut lock = config.user_config().into_os_string();
+    lock.push(".lock");
+    let _guard = acquire_lock(Path::new(&lock))?;
+    let mut fresh = Config::load_in(config.config_dir.clone())?;
+    let changed = match edit {
+        BrewEdit::Add if config_contains(&fresh, kind, package) => false,
+        BrewEdit::Add => {
+            config_add(&mut fresh, kind, package.to_owned());
+            true
+        }
+        BrewEdit::Remove => config_remove(&mut fresh, kind, package),
+    };
+    if changed {
+        migrate_legacy_brew_packages(&mut fresh, classify);
+        write_brew_config(&mut fresh)?;
+    }
+    config.brew_taps = fresh.brew_taps;
+    config.brew_brews = fresh.brew_brews;
+    config.brew_casks = fresh.brew_casks;
+    config.brew_mas = fresh.brew_mas;
+    config.brew_vscode = fresh.brew_vscode;
+    config.brew_whalebrew = fresh.brew_whalebrew;
+    config.legacy_brew_packages = fresh.legacy_brew_packages;
+    Ok(changed)
 }
 
 /// Updates the user's `[brew]` table in place from `config`'s current
@@ -347,7 +399,7 @@ fn save_brew(config: &mut Config) -> Result<(), String> {
 /// key is updated when the user file already sets it, or added when its new
 /// value differs from the embedded default, so untouched defaults are never
 /// copied into the user file. Comments, other tables and the rest of the
-/// layout are preserved. Split out from `save_brew` so the on-disk
+/// layout are preserved. Split out from `edit_brew_config` so the on-disk
 /// rendering/round-trip can be unit tested without invoking a real `brew`.
 fn write_brew_config(config: &mut Config) -> Result<(), String> {
     fs::create_dir_all(&config.config_dir).map_err(|e| e.to_string())?;
@@ -864,9 +916,9 @@ mod tests {
     }
 
     #[test]
-    fn save_brew_preserves_root_settings_misplaced_after_brew_table() {
+    fn write_brew_config_preserves_root_settings_misplaced_after_brew_table() {
         // Reproduces GitHub issue #113: an older manul version wrote a root
-        // key after [brew]; apply_file recovers it into memory, but save_brew
+        // key after [brew]; apply_file recovers it into memory, but saving
         // must not drop it from disk when it rewrites [brew].
         let dir = tempfile::tempdir().unwrap();
         let mut config = Config {
@@ -883,7 +935,7 @@ mod tests {
         assert_eq!(config.source_repo, "other/repo");
         assert_eq!(config.brew_brews, vec!["jq".to_string()]);
 
-        save_brew(&mut config).unwrap();
+        write_brew_config(&mut config).unwrap();
 
         let saved = fs::read_to_string(&path).unwrap();
         assert!(
@@ -909,7 +961,7 @@ mod tests {
         assert_eq!(reloaded.source_repo, "other/repo");
         assert_eq!(reloaded.brew_brews, vec!["jq".to_string()]);
 
-        save_brew(&mut reloaded).unwrap();
+        write_brew_config(&mut reloaded).unwrap();
         let resaved = fs::read_to_string(&path).unwrap();
         assert!(resaved.contains("source_repo"));
     }
@@ -987,6 +1039,122 @@ mod tests {
         assert_eq!(
             saved,
             "source_repo = \"me/x\"\n\n[brew]\nmas = [\n  \"497799835\",\n]\n"
+        );
+    }
+
+    /// Loads `text` as a stale startup snapshot, then replaces the file with
+    /// `on_disk` (a concurrent save or hand edit) before applying `edit`.
+    fn edit_after_concurrent_write(
+        text: &str,
+        on_disk: &str,
+        edit: BrewEdit,
+        kind: &str,
+        package: &str,
+    ) -> (tempfile::TempDir, Config, bool, String) {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("config.toml"), text).unwrap();
+        let mut config = Config::load_in(dir.path().to_path_buf()).unwrap();
+        fs::write(config.user_config(), on_disk).unwrap();
+        let changed =
+            edit_brew_config_with(&mut config, edit, kind, package, |_| BrewKind::Unresolved)
+                .unwrap();
+        let saved = fs::read_to_string(config.user_config()).unwrap();
+        (dir, config, changed, saved)
+    }
+
+    #[test]
+    fn edit_brew_config_add_keeps_entries_saved_after_startup() {
+        // GitHub issue #346: a concurrent `manul brew install cask bar`
+        // finished while this run was installing `foo`; saving the stale
+        // snapshot plus `foo` must not drop `bar`.
+        let (_dir, config, changed, saved) = edit_after_concurrent_write(
+            "[brew]\ncasks = []\n",
+            "[brew]\ncasks = [\"bar\"]\n",
+            BrewEdit::Add,
+            "cask",
+            "foo",
+        );
+        assert!(changed);
+        let parsed: toml::Table = toml::from_str(&saved).unwrap();
+        let casks: Vec<_> = parsed["brew"]["casks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(casks, ["bar", "foo"], "{saved}");
+        assert_eq!(config.brew_casks, ["bar", "foo"]);
+    }
+
+    #[test]
+    fn edit_brew_config_add_is_a_no_op_when_already_on_disk() {
+        let on_disk = "[brew]\n# hand edit\ncasks = [\"foo\"]\n";
+        let (_dir, _config, changed, saved) =
+            edit_after_concurrent_write("", on_disk, BrewEdit::Add, "cask", "foo");
+        assert!(!changed);
+        assert_eq!(saved, on_disk);
+    }
+
+    #[test]
+    fn edit_brew_config_remove_applies_only_this_removal_to_disk() {
+        let (_dir, config, changed, saved) = edit_after_concurrent_write(
+            "[brew]\nbrews = [\"jq\", \"gh\"]\n",
+            "[brew]\nbrews = [\"jq\", \"gh\", \"fd\"]\nmas = [\"1\"]\n",
+            BrewEdit::Remove,
+            "brew",
+            "gh",
+        );
+        assert!(changed);
+        let parsed: toml::Table = toml::from_str(&saved).unwrap();
+        assert_eq!(
+            parsed["brew"]["brews"].as_array().unwrap().len(),
+            2,
+            "{saved}"
+        );
+        assert!(
+            saved.contains("\"fd\"") && saved.contains("\"jq\""),
+            "{saved}"
+        );
+        assert!(!saved.contains("\"gh\""), "{saved}");
+        assert_eq!(config.brew_mas, ["1"]);
+    }
+
+    #[test]
+    fn edit_brew_config_remove_reports_entry_already_removed_on_disk() {
+        let on_disk = "[brew]\nbrews = [\"jq\"]\n";
+        let (_dir, _config, changed, saved) = edit_after_concurrent_write(
+            "[brew]\nbrews = [\"jq\", \"gh\"]\n",
+            on_disk,
+            BrewEdit::Remove,
+            "brew",
+            "gh",
+        );
+        assert!(!changed);
+        assert_eq!(saved, on_disk);
+    }
+
+    #[test]
+    fn edit_brew_config_waits_for_the_config_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::load_in(dir.path().to_path_buf()).unwrap();
+        let lock = dir.path().join("config.toml.lock");
+        let held = acquire_lock(&lock).unwrap();
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(held);
+        });
+        let start = std::time::Instant::now();
+        let changed = edit_brew_config_with(&mut config, BrewEdit::Add, "mas", "42", |_| {
+            BrewKind::Unresolved
+        })
+        .unwrap();
+        assert!(start.elapsed() >= std::time::Duration::from_millis(150));
+        releaser.join().unwrap();
+        assert!(changed);
+        assert!(
+            fs::read_to_string(config.user_config())
+                .unwrap()
+                .contains("\"42\"")
         );
     }
 }

@@ -77,7 +77,7 @@ impl Config {
                     self.brew_casks.clear();
                     self.legacy_brew_packages = values;
                 }
-                // Written by `save_brew` (src/app/commands/brew.rs) for legacy `packages`
+                // Written by `write_brew_config` (src/app/commands/brew.rs) for legacy `packages`
                 // entries whose Homebrew type (formula vs. cask) could not
                 // be resolved from `brew info`. Unlike `packages`, this key
                 // coexists with typed `brews`/`casks`/`taps` in the same

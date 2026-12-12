@@ -212,16 +212,16 @@ fn parse_literals(rhs: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
-/// Guards an exclusive OS advisory lock (`File::lock`) on the registry's
-/// lock file, held for the duration of a read-modify-write cycle. A
+/// Guards an exclusive OS advisory lock (`File::lock`) on a lock file (the
+/// registry's, or `config.toml.lock` while `manul brew` saves), held for the duration of a read-modify-write cycle. A
 /// concurrent `manul` process attempting the same cycle blocks until this
 /// guard drops. The kernel releases the lock when its holder exits, even on a
 /// crash or SIGKILL, so a leftover lock file never blocks later runs. The file
 /// itself is kept: unlinking it would let two processes lock different inodes.
-struct LockGuard {
+pub(crate) struct LockGuard {
     _file: fs::File,
 }
-fn acquire_lock(path: &Path) -> Result<LockGuard, String> {
+pub(crate) fn acquire_lock(path: &Path) -> Result<LockGuard, String> {
     acquire_lock_within(path, Duration::from_secs(10))
 }
 fn acquire_lock_within(path: &Path, timeout: Duration) -> Result<LockGuard, String> {
@@ -237,10 +237,7 @@ fn acquire_lock_within(path: &Path, timeout: Duration) -> Result<LockGuard, Stri
             Ok(()) => return Ok(LockGuard { _file: file }),
             Err(fs::TryLockError::WouldBlock) => {
                 if Instant::now() >= deadline {
-                    return Err(format!(
-                        "timed out waiting for registry lock: {}",
-                        path.display()
-                    ));
+                    return Err(format!("timed out waiting for lock: {}", path.display()));
                 }
                 thread::sleep(Duration::from_millis(20));
             }
@@ -764,7 +761,7 @@ mod tests {
         let err = acquire_lock_within(&path, Duration::from_millis(100))
             .err()
             .unwrap();
-        assert!(err.contains("timed out waiting for registry lock"), "{err}");
+        assert!(err.contains("timed out waiting for lock"), "{err}");
         drop(held);
         assert!(acquire_lock_within(&path, Duration::from_millis(100)).is_ok());
     }

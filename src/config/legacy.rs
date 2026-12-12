@@ -5,7 +5,7 @@ use crate::config::validate::valid_brew_package;
 /// any recognized root-level keys that older manul versions mistakenly wrote
 /// inside `[brew]` back out of that table. Returns the resulting root table
 /// (with those keys already removed from `[brew]`) alongside the lifted
-/// key/value pairs, so `apply_str` can apply them. `save_brew`
+/// key/value pairs, so `apply_str` can apply them. `write_brew_config`
 /// (src/app/commands/brew.rs) moves them back to the root on disk.
 pub(crate) fn parse_recovering(
     text: &str,

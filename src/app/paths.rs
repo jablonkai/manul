@@ -66,6 +66,22 @@ fn default_permissions(file: &fs::File) -> io::Result<fs::Permissions> {
     Ok(file.metadata()?.permissions())
 }
 
+/// Creates `path` as a new file holding `content`, returning `false` without
+/// touching anything when the name is already taken. The exclusive create
+/// never follows a symlink, so a dangling link counts as taken instead of
+/// having its target created.
+pub(crate) fn create_new_file(path: &Path, content: &[u8]) -> io::Result<bool> {
+    match fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
+        Ok(mut file) => file.write_all(content).map(|()| true),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Reads `path` for line matching; a missing file reads as empty, any other
 /// error is reported.
 fn read_for_lines(path: &Path) -> Result<Vec<u8>, String> {
@@ -113,6 +129,26 @@ pub(crate) fn append_line_once(path: &Path, line: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn create_new_file_creates_once_and_keeps_existing_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new.conf");
+        assert!(create_new_file(&path, b"first").unwrap());
+        assert!(!create_new_file(&path, b"second").unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "first");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_new_file_never_writes_through_a_dangling_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("elsewhere");
+        let link = dir.path().join("link.conf");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(!create_new_file(&link, b"template").unwrap());
+        assert!(fs::symlink_metadata(&target).is_err());
+    }
 
     #[test]
     fn appends_on_its_own_line_when_file_lacks_trailing_newline() {

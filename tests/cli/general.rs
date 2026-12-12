@@ -718,3 +718,30 @@ fn init_fails_when_home_is_unresolvable() {
     assert_eq!(output.status.code(), Some(1), "{stdout}");
     assert!(stdout.contains("✗ init"), "{stdout}");
 }
+
+#[cfg(unix)]
+#[test]
+fn config_refuses_a_dangling_config_toml_symlink() {
+    // GitHub issue #355: the template must never be written through a
+    // dangling `config.toml` symlink.
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    let target = dir.path().join("some-new-file");
+    fs::create_dir_all(&config).unwrap();
+    std::os::unix::fs::symlink(&target, config.join("config.toml")).unwrap();
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("EDITOR", "true")
+        .env_remove("VISUAL")
+        .arg("config")
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("is not a regular file"),
+        "{output:?}"
+    );
+    assert!(fs::symlink_metadata(&target).is_err(), "target was created");
+}

@@ -949,10 +949,11 @@ The Cargo package version is the single version source and releases use matching
    A release can still be cut by hand by pushing a tag that exactly matches the
    `version` in `Cargo.toml` (`git tag -a vX.Y.Z -m "vX.Y.Z" && git push
    origin vX.Y.Z`); a mismatch fails the release before anything is published.
-3. The `Release` workflow (`.github/workflows/release.yml`) re-runs the full
-   CI gate (`cargo
-   fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`,
-   `cargo run -- --list`) on the tagged commit, builds release binaries for
+3. The `Release` workflow (`.github/workflows/release.yml`) waits for the `CI`
+   run on `main` for the released commit (`cargo fmt -- --check`,
+   `cargo clippy --all-targets -- -D warnings`, `cargo test`,
+   `cargo run -- --list` on Linux and macOS) and requires it to have succeeded
+   instead of rebuilding it, then builds release binaries for
    macOS and Linux, and publishes them with `sha256` checksum files as a
    non-draft, non-prerelease GitHub Release. Any failed check or a
    tag/version mismatch stops the workflow before a release is created. An

@@ -283,6 +283,8 @@ enum ReleaseSource {
 fn platform_asset_name() -> Option<&'static str> {
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         Some("manul-aarch64-apple-darwin")
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        Some("manul-x86_64-apple-darwin")
     } else if cfg!(all(
         target_os = "linux",
         target_arch = "x86_64",
@@ -1180,6 +1182,7 @@ mod tests {
             assert!(
                 [
                     "manul-aarch64-apple-darwin",
+                    "manul-x86_64-apple-darwin",
                     "manul-x86_64-unknown-linux-gnu"
                 ]
                 .contains(&name)

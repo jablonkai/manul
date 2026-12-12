@@ -24,14 +24,41 @@ fn default_command_uses_a_sandboxed_home_and_config_dir() {
 
 #[test]
 fn each_command_gets_a_fresh_home() {
-    let home = |command: Command| {
+    let home = |command: &Command| {
         command
             .get_envs()
             .find(|(key, _)| *key == "HOME")
             .and_then(|(_, value)| value.map(ToOwned::to_owned))
             .unwrap()
     };
-    assert_ne!(home(manul()), home(manul()));
+    assert_ne!(home(&manul()), home(&manul()));
+}
+
+#[test]
+fn sandbox_is_removed_when_the_command_is_dropped() {
+    let command = manul();
+    let home = command.home();
+    let tools = command.tools();
+    assert!(home.is_dir() && tools.is_dir());
+    drop(command);
+    assert!(!home.exists(), "sandbox HOME leaked: {}", home.display());
+    assert!(
+        !tools.exists(),
+        "sandbox tools dir leaked: {}",
+        tools.display()
+    );
+}
+
+#[test]
+fn default_path_is_an_empty_tools_dir() {
+    let command = manul();
+    let path = command
+        .get_envs()
+        .find(|(key, _)| *key == "PATH")
+        .and_then(|(_, value)| value.map(ToOwned::to_owned))
+        .unwrap();
+    assert_eq!(Path::new(&path), command.tools());
+    assert_eq!(std::fs::read_dir(command.tools()).unwrap().count(), 0);
 }
 
 #[cfg(unix)]

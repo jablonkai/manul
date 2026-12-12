@@ -394,7 +394,7 @@ fn config_editor_opens_despite_invalid_user_config() {
         fs::write(config.join("config.toml"), invalid).unwrap();
         make_executable(
             &bin.join("fake-editor"),
-            "#!/bin/sh\ntouch \"$MANUL_TEST_MARKER\"\n",
+            "#!/bin/sh\n: > \"$MANUL_TEST_MARKER\"\n",
         );
 
         let output = manul()
@@ -510,7 +510,7 @@ fn config_rejects_unknown_arguments_without_opening_the_editor() {
         fs::create_dir_all(&bin).unwrap();
         make_executable(
             &bin.join("fake-editor"),
-            "#!/bin/sh\ntouch \"$MANUL_TEST_MARKER\"\n",
+            "#!/bin/sh\n: > \"$MANUL_TEST_MARKER\"\n",
         );
 
         let output = manul()

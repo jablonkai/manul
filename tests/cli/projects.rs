@@ -1236,6 +1236,78 @@ fn skill_targets_are_passed_to_gh_verbatim() {
     );
 }
 
+/// Installed unpinned skills of one root are updated by one `gh skill
+/// update`; when that batch fails, each skill is retried on its own so the
+/// failure is reported for the skill that caused it (issue #364).
+#[cfg(unix)]
+#[test]
+fn installed_skills_are_updated_in_one_batch_with_per_skill_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let home = dir.path().join("home");
+    let log = dir.path().join("gh.log");
+    for d in [&bin, &config, &home] {
+        fs::create_dir_all(d).unwrap();
+    }
+    for name in ["a", "b"] {
+        let skill = home.join(".claude/skills").join(name);
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), "").unwrap();
+    }
+    // Any update naming the skill in `$MANUL_TEST_BROKEN` fails.
+    make_executable(
+        &bin.join("gh"),
+        "#!/bin/sh
+printf '%s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n\
+         for a in \"$@\"; do [ \"$a\" = \"$MANUL_TEST_BROKEN\" ] && exit 1; done\nexit 0\n",
+    );
+    fs::write(
+        config.join("config.toml"),
+        "enabled_groups = []\nextra_skills = [\"o/r|skills/a\", \"o/r|skills/b\"]\nskill_targets = [\"claude-code\"]\n",
+    )
+    .unwrap();
+    let run = |broken: &str| {
+        let _ = fs::remove_file(&log);
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("MANUL_TEST_LOG", &log)
+            .env("MANUL_TEST_BROKEN", broken)
+            .env("HOME", &home)
+            .env("PATH", &bin)
+            .args(["--only", "skills"])
+            .output()
+            .unwrap();
+        (output, fs::read_to_string(&log).unwrap_or_default())
+    };
+
+    let (output, calls) = run("");
+    assert!(output.status.success(), "{}", summary(&output));
+    assert_eq!(
+        calls.lines().collect::<Vec<_>>(),
+        ["skill update a b --all"],
+        "gh calls: {calls}"
+    );
+
+    let (output, calls) = run("b");
+    assert!(!output.status.success(), "a broken skill must fail the run");
+    assert_eq!(
+        calls.lines().collect::<Vec<_>>(),
+        [
+            "skill update a b --all",
+            "skill update a --all",
+            "skill update b --all",
+        ],
+        "gh calls: {calls}"
+    );
+    let summary = summary(&output);
+    assert!(summary.contains("gh skill update b"), "summary: {summary}");
+    assert!(
+        !summary.contains("gh skill update a, b"),
+        "the retried batch must not be reported: {summary}"
+    );
+}
+
 /// Fixture for `project refresh`: a project under a fake `$HOME` shipping an
 /// extra skill, a logging `gh`, and an empty projects registry.
 #[cfg(unix)]

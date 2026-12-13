@@ -131,7 +131,7 @@ fn run_self_step_env(
     if let Some(json) = release_json {
         cmd.env("FAKE_RELEASE", json);
     }
-    let output = cmd.output().unwrap();
+    let output = output_when_free(&mut cmd);
     let log = fs::read_to_string(log).unwrap_or_default();
     let after = fs::read(&installed).unwrap();
     let changed = if after == original {

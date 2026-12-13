@@ -54,13 +54,13 @@ fn sandbox(install_path: Option<&Path>) -> Sandbox {
 #[cfg(unix)]
 fn run(sandbox: &Sandbox, program: &Path) -> (std::process::Output, String) {
     let original = fs::read(&sandbox.installed).unwrap();
-    let output = sandboxed(program)
-        .env("MANUL_CONFIG_DIR", &sandbox.config)
-        .env("PATH", &sandbox.bin)
-        .env("MANUL_TEST_LOG", sandbox.root.join("cargo.log"))
-        .args(["--only", "self"])
-        .output()
-        .unwrap();
+    let output = output_when_free(
+        sandboxed(program)
+            .env("MANUL_CONFIG_DIR", &sandbox.config)
+            .env("PATH", &sandbox.bin)
+            .env("MANUL_TEST_LOG", sandbox.root.join("cargo.log"))
+            .args(["--only", "self"]),
+    );
     assert_eq!(
         fs::read(&sandbox.installed).unwrap(),
         original,

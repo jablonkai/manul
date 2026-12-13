@@ -112,6 +112,23 @@ pub fn sandboxed(program: impl AsRef<std::ffi::OsStr>) -> Sandbox {
     Sandbox { command, root }
 }
 
+/// Runs `command` like `output()`, retrying while its program is busy.
+/// Executing a file this process just wrote can fail with ETXTBSY on Linux:
+/// another test thread forking at that moment briefly holds a copy of the
+/// write descriptor until its child execs.
+pub fn output_when_free(command: &mut Command) -> std::process::Output {
+    let mut attempts = 0;
+    loop {
+        match command.output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 50 => {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            result => return result.unwrap(),
+        }
+    }
+}
+
 #[cfg(unix)]
 pub fn make_executable(path: &std::path::Path, contents: &str) {
     fs::write(path, contents).unwrap();

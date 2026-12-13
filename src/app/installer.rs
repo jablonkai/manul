@@ -648,9 +648,10 @@ echo "${MANUL_TEST_ACTUAL_SHA:-0000000000000000000000000000000000000000000000000
             let bin = dir.path().join("bin");
             fs::create_dir_all(&bin).unwrap();
             make_fake_executable(&bin.join("curl"), FAKE_CURL);
-            // Larger than a pipe buffer after an early `exit 0`, so the
-            // writer hits a broken pipe once bash stops reading.
-            let body = format!("#!/bin/sh\nexit 0\n{}", "# padding\n".repeat(40_000));
+            // Larger than a pipe buffer (64 KiB) after an early `exit 0`, so the
+            // writer hits a broken pipe once bash stops reading, yet below
+            // Linux's 128 KiB limit on one environment string.
+            let body = format!("#!/bin/sh\nexit 0\n{}", "# padding\n".repeat(10_000));
             let mut app = new_app(Config::default());
 
             with_installer_env(

@@ -122,6 +122,7 @@ pub(crate) fn project_command(config: &Config, args: &[String]) -> Result<i32, S
                 chezmoi_done: false,
                 global_skill_issues_reported: false,
                 brew_outdated: None,
+                remote_skill_trees: Default::default(),
             };
             let p = projects::load(&root)?;
             app.install_skills(false, Some((&root, &p)));

@@ -21,6 +21,9 @@ that introduced them. Earlier history is in the git log and the
 - Keep skills from nested repository paths current (e.g. android/skills'
   `jetpack-compose/adaptive`): `gh skill update` cannot find them and skipped
   them with "no skills found", so they are now reinstalled instead.
+- Reinstall such nested-path skills only when their upstream directory changed
+  (its tree SHA at the latest release differs from the installed one) instead
+  of on every run.
 
 ### Added
 

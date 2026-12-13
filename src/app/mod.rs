@@ -105,6 +105,7 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
         chezmoi_done: handoff.done.chezmoi_done,
         global_skill_issues_reported: false,
         brew_outdated: None,
+        remote_skill_trees: Default::default(),
     };
     // Like a failed step, a registry error is recorded for the summary but
     // must not stop the selected steps from running. A resumed process skips
@@ -173,6 +174,10 @@ struct App {
     /// `brew-update`, `brew-upgrade` and `brew-casks`; `Some(None)` records
     /// a failed query.
     brew_outdated: Option<Option<steps::brew::BrewOutdated>>,
+    /// Tree SHAs of every directory path in a skill repository at the ref
+    /// `gh skill install` would use, queried at most once per repository and
+    /// run; `None` records a failed query.
+    remote_skill_trees: std::collections::HashMap<String, Option<steps::agents::RemoteTree>>,
 }
 
 impl App {

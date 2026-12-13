@@ -125,6 +125,98 @@ fn gh_update_finds(skill_arg: &str) -> bool {
     )
 }
 
+/// Tree SHA of every directory path in a skill repository.
+pub(crate) type RemoteTree = std::collections::HashMap<String, String>;
+
+/// Largest `SKILL.md` read back for its recorded tree SHA.
+const SKILL_MD_MAX_BYTES: u64 = 1024 * 1024;
+
+/// The `github-tree-sha` gh recorded in an installed skill's `SKILL.md`
+/// frontmatter, provided it also records `skill_arg` as its `github-path`.
+/// The file may come from an untrusted project, so a symlink, non-file or
+/// oversized one counts as no record (and the skill is reinstalled).
+fn installed_tree_sha(skill_md: &Path, skill_arg: &str) -> Option<String> {
+    let meta = fs::symlink_metadata(skill_md).ok()?;
+    if !meta.file_type().is_file() || meta.len() > SKILL_MD_MAX_BYTES {
+        return None;
+    }
+    tree_sha_in(&fs::read_to_string(skill_md).ok()?, skill_arg)
+}
+
+fn tree_sha_in(skill_md: &str, skill_arg: &str) -> Option<String> {
+    let mut lines = skill_md.lines();
+    if lines.next()?.trim_end() != "---" {
+        return None;
+    }
+    let (mut path, mut sha) = (None, None);
+    for line in lines.take_while(|l| l.trim_end() != "---") {
+        let field = |key: &str| {
+            line.trim_start()
+                .strip_prefix(key)
+                .map(|v| v.trim().trim_matches('"').to_owned())
+        };
+        if let Some(v) = field("github-path:") {
+            path = Some(v);
+        } else if let Some(v) = field("github-tree-sha:") {
+            sha = Some(v);
+        }
+    }
+    (path.as_deref() == Some(skill_arg))
+        .then_some(sha)
+        .flatten()
+        .filter(|s| !s.is_empty())
+}
+
+/// Parses `gh api repos/{repo}/git/trees/{ref}?recursive=1` output into the
+/// tree SHA of each directory. A truncated listing is incomplete: `None`.
+fn parse_remote_tree(json: &[u8]) -> Option<RemoteTree> {
+    let value: serde_json::Value = serde_json::from_slice(json).ok()?;
+    if value.get("truncated").and_then(|t| t.as_bool()) == Some(true) {
+        return None;
+    }
+    Some(
+        value
+            .get("tree")?
+            .as_array()?
+            .iter()
+            .filter(|e| e.get("type").and_then(|t| t.as_str()) == Some("tree"))
+            .filter_map(|e| {
+                Some((
+                    e.get("path")?.as_str()?.to_owned(),
+                    e.get("sha")?.as_str()?.to_owned(),
+                ))
+            })
+            .collect(),
+    )
+}
+
+/// Runs a read-only `gh api` query; `None` when it fails.
+fn gh_api(path: &str, jq: Option<&str>) -> Option<Vec<u8>> {
+    let mut cmd = Command::new("gh");
+    cmd.args(["api", path]);
+    if let Some(jq) = jq {
+        cmd.args(["--jq", jq]);
+    }
+    let out = cmd.output().ok()?;
+    out.status.success().then_some(out.stdout)
+}
+
+/// The directory tree of `repo` at the ref `gh skill install` picks: the
+/// latest release, or the default branch when the repository has none.
+fn fetch_remote_tree(repo: &str) -> Option<RemoteTree> {
+    let tag = gh_api(&format!("repos/{repo}/releases/latest"), Some(".tag_name"))
+        .map(|t| String::from_utf8_lossy(&t).trim().to_owned())
+        .filter(|t| !t.is_empty());
+    let reference = match &tag {
+        Some(tag) => format!("refs/tags/{tag}"),
+        None => "HEAD".to_owned(),
+    };
+    parse_remote_tree(&gh_api(
+        &format!("repos/{repo}/git/trees/{reference}?recursive=1"),
+        None,
+    )?)
+}
+
 /// An unpinned skill already installed in `dirs`, due for `gh skill update`.
 #[derive(Debug, PartialEq)]
 struct PendingUpdate {
@@ -338,8 +430,15 @@ impl App {
                         // Installed from another repository or path (or pinned
                         // before): reinstall below from the configured source.
                         None if recorded.is_some_and(|r| r != source) => {}
-                        // gh cannot rediscover this path to update it: reinstall.
-                        None if !gh_update_finds(skill_arg) => {}
+                        // gh cannot rediscover this path to update it: reinstall
+                        // only when the upstream directory changed.
+                        None if !gh_update_finds(skill_arg) => {
+                            if self.nested_skill_current(repo, skill_arg, skill_dir) {
+                                self.runner
+                                    .skip_without_summary(label, "already up to date");
+                                continue;
+                            }
+                        }
                         // Same source, or installed before manul recorded one:
                         // unpinned skills are kept current by `gh skill update`.
                         None => {
@@ -397,6 +496,20 @@ impl App {
             name: name.to_owned(),
             dirs: installed,
         })
+    }
+    /// Whether the nested-path skill installed in `skill_dir` still matches
+    /// its upstream directory (same tree SHA). Any unknown answer (no
+    /// recorded SHA, failed query) means it is reinstalled.
+    fn nested_skill_current(&mut self, repo: &str, skill_arg: &str, skill_dir: &Path) -> bool {
+        let Some(installed) = installed_tree_sha(&skill_dir.join("SKILL.md"), skill_arg) else {
+            return false;
+        };
+        self.remote_skill_trees
+            .entry(repo.to_owned())
+            .or_insert_with(|| fetch_remote_tree(repo))
+            .as_ref()
+            .and_then(|tree| tree.get(skill_arg))
+            == Some(&installed)
     }
     /// Updates the installed unpinned skills of one root with a single
     /// `gh skill update` (it scans every agent directory gh knows by itself).
@@ -986,6 +1099,36 @@ mod tests {
         ] {
             assert!(!gh_update_finds(missed), "{missed}");
         }
+    }
+
+    #[test]
+    fn tree_sha_in_reads_gh_frontmatter_for_the_same_path() {
+        let md = "---\ndescription: x\nmetadata:\n    github-path: jetpack-compose/adaptive\n    github-tree-sha: fe06\n---\nbody\ngithub-tree-sha: later\n";
+        assert_eq!(
+            tree_sha_in(md, "jetpack-compose/adaptive").as_deref(),
+            Some("fe06")
+        );
+        assert_eq!(tree_sha_in(md, "camera/camerax"), None);
+        assert_eq!(
+            tree_sha_in("github-path: a/b\ngithub-tree-sha: 1\n", "a/b"),
+            None
+        );
+        assert_eq!(
+            tree_sha_in("---\ngithub-path: a/b\n---\ngithub-tree-sha: 1\n", "a/b"),
+            None
+        );
+    }
+
+    #[test]
+    fn parse_remote_tree_keeps_directories_and_rejects_truncation() {
+        let json = br#"{"truncated":false,"tree":[
+            {"path":"camera/camerax","type":"tree","sha":"d5ca"},
+            {"path":"camera/camerax/SKILL.md","type":"blob","sha":"ffff"}]}"#;
+        let tree = parse_remote_tree(json).unwrap();
+        assert_eq!(tree.get("camera/camerax").map(String::as_str), Some("d5ca"));
+        assert_eq!(tree.len(), 1);
+        assert_eq!(parse_remote_tree(br#"{"truncated":true,"tree":[]}"#), None);
+        assert_eq!(parse_remote_tree(b"not json"), None);
     }
 
     fn fixture() -> (tempfile::TempDir, PathBuf) {

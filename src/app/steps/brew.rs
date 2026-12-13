@@ -1066,6 +1066,7 @@ esac
             chezmoi_done: false,
             global_skill_issues_reported: false,
             brew_outdated: None,
+            remote_skill_trees: Default::default(),
         };
         app.brew_install();
 
@@ -1147,6 +1148,7 @@ esac
             chezmoi_done: false,
             global_skill_issues_reported: false,
             brew_outdated: None,
+            remote_skill_trees: Default::default(),
         };
         app.brew_install();
 
@@ -1215,6 +1217,7 @@ esac
             chezmoi_done: false,
             global_skill_issues_reported: false,
             brew_outdated: None,
+            remote_skill_trees: Default::default(),
         };
         app.brew_install();
 
@@ -1304,6 +1307,7 @@ esac
             chezmoi_done: false,
             global_skill_issues_reported: false,
             brew_outdated: None,
+            remote_skill_trees: Default::default(),
         };
         app.brew_install();
         app.brew_extra_update("mas");

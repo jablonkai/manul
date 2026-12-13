@@ -313,6 +313,7 @@ mod tests {
                 chezmoi_done: false,
                 global_skill_issues_reported: false,
                 brew_outdated: None,
+                remote_skill_trees: Default::default(),
             }
         }
         fn log(f: &Fixture) -> String {

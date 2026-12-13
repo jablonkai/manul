@@ -8,6 +8,11 @@ that introduced them. Earlier history is in the git log and the
 
 ## Unreleased
 
+### Security
+
+- Update `serde_json` to 1.0.157 (RUSTSEC-2026-0649, -0650, -0659), `rustix`
+  to 1.1.6 (RUSTSEC-2026-0486) and `serde` off the yanked 1.0.229.
+
 ### Fixed
 
 - The run summary lists only the skills `gh skill update` actually changed

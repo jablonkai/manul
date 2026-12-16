@@ -6,6 +6,13 @@ user-facing change bumps the patch version and adds its entry under that
 version's own heading. Entries reference the pull request that introduced them. Earlier history is in the git log and the
 [GitHub releases](https://github.com/jablonkai/manul/releases).
 
+## 0.3.131
+
+### Security
+
+- The release tag of a skill repository is checked before it is used in a
+  `gh api` path, so a crafted tag cannot redirect the request (#469).
+
 ## 0.3.130
 
 ### Fixed

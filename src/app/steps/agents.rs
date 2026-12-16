@@ -281,12 +281,24 @@ fn gh_api(path: &str, jq: Option<&str>) -> Option<Vec<u8>> {
     out.status.success().then_some(out.stdout)
 }
 
+/// Whether a release tag can be put into an API path as is. The tag is chosen
+/// by the skill repository: it must not start a query or fragment, hold an
+/// escape or a `gh api` placeholder (`{owner}`), or walk up the path.
+fn valid_tag(tag: &str) -> bool {
+    !tag.contains(|c: char| "?#%{}".contains(c) || c.is_whitespace() || c.is_control())
+        && tag.split('/').all(|segment| !matches!(segment, "." | ".."))
+}
+
 /// The directory tree of `repo` at the ref `gh skill install` picks: the
-/// latest release, or the default branch when the repository has none.
+/// latest release, or the default branch when the repository has none. `None`
+/// (unknown) when the query fails or the release tag is not a [`valid_tag`].
 fn fetch_remote_tree(repo: &str) -> Option<RemoteTree> {
     let tag = gh_api(&format!("repos/{repo}/releases/latest"), Some(".tag_name"))
         .map(|t| String::from_utf8_lossy(&t).trim().to_owned())
         .filter(|t| !t.is_empty());
+    if tag.as_deref().is_some_and(|tag| !valid_tag(tag)) {
+        return None;
+    }
     let reference = match &tag {
         Some(tag) => format!("refs/tags/{tag}"),
         None => "HEAD".to_owned(),
@@ -1313,6 +1325,27 @@ mod tests {
             format!("other:\n{good}"),
         ] {
             assert!(!trusted(&bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn release_tags_cannot_alter_the_api_path() {
+        for good in ["v1.2.3", "@scope/pkg@0.2.0", "release/2026-12"] {
+            assert!(valid_tag(good), "{good}");
+        }
+        for bad in [
+            "v1?recursive=0",
+            "v1#x",
+            "%2e%2e/x",
+            "../../x",
+            "a/..",
+            "a/./b",
+            "v 1",
+            "v1\n2",
+            "v1\u{1b}",
+            "{owner}",
+        ] {
+            assert!(!valid_tag(bad), "{bad}");
         }
     }
 

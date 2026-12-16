@@ -47,4 +47,6 @@ not depend on repository files.
   home directory.
 - User-facing behavior changes require a Cargo package patch-version bump unless
   the maintainer explicitly requests a major/minor change.
-- User-facing changes also add an entry to `CHANGELOG.md`.
+- User-facing changes also add an entry to `CHANGELOG.md` under a heading for the
+  version they bump to; there is no `Unreleased` section, because merging a
+  version bump releases it.

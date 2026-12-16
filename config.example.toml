@@ -162,7 +162,7 @@ steps = [
 
 # Homebrew formulas/casks `manul init` installs. Format: "CMD|PACKAGE" —
 # PACKAGE is installed when CMD is missing from PATH.
-#init_brew_formulas = ["node|node", "gh|gh", "rtk|rtk"]
+#init_brew_formulas = ["node|node", "gh|gh", "rtk|rtk-ai/tap/rtk"]
 #init_brew_casks = ["claude|claude-code", "codex|codex"]
 
 # rtk agent wiring for `manul init`. Format: "LABEL|CMD|RTK_INIT_ARGS"

@@ -6,6 +6,13 @@ user-facing change bumps the patch version and adds its entry under that
 version's own heading. Entries reference the pull request that introduced them. Earlier history is in the git log and the
 [GitHub releases](https://github.com/jablonkai/manul/releases).
 
+## 0.3.124
+
+### Fixed
+
+- `init` installs rtk from `rtk-ai/tap`, the formula the default `[brew]` list
+  uses, instead of installing the Homebrew core formula first (#459).
+
 ## 0.3.123
 
 ### Fixed

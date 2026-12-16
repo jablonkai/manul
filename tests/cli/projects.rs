@@ -1747,3 +1747,36 @@ fn project_init_refuses_a_dangling_manul_conf_symlink() {
     assert!(fs::symlink_metadata(&target).is_err(), "target was created");
     assert!(!dir.path().join("config/projects").exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn symlinked_manul_conf_is_never_registered() {
+    // GitHub issue #408: loading refuses a symlinked `.manul.conf`, so
+    // registering one only made every later `projects` run fail.
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(dir.path().join("real.conf"), "SKILL_GROUPS=()\n").unwrap();
+    std::os::unix::fs::symlink(dir.path().join("real.conf"), project.join(".manul.conf")).unwrap();
+
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", dir.path().join("config"))
+        .args(["project", "add", project.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("is not a regular file"),
+        "{output:?}"
+    );
+    assert!(!dir.path().join("config/projects").exists());
+
+    let (stdout, registry) = run_auto_register(
+        dir.path(),
+        dir.path(),
+        &project,
+        "auto_register = \"always\"\n",
+    );
+    assert!(registry.is_empty(), "registry: {registry}");
+    assert!(!stdout.contains("regist"), "stdout: {stdout}");
+}

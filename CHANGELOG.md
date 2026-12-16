@@ -6,6 +6,14 @@ user-facing change bumps the patch version and adds its entry under that
 version's own heading. Entries reference the pull request that introduced them. Earlier history is in the git log and the
 [GitHub releases](https://github.com/jablonkai/manul/releases).
 
+## 0.3.117
+
+### Fixed
+
+- A symlinked `.manul.conf` is no longer discovered or registered, since
+  loading it always failed afterwards. Updating the project registry keeps a
+  symlinked `projects` file a symlink and preserves its permissions (#452).
+
 ## 0.3.116
 
 ### Fixed

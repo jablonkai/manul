@@ -66,15 +66,14 @@ pub(crate) fn project_command(config: &Config, args: &[String]) -> Result<i32, S
                     .map_err(|e| format!("error: {}: {e}", conf.display()))?
                 {
                     println!("created: {}", conf.display());
-                } else if !fs::symlink_metadata(&conf).is_ok_and(|m| m.is_file()) {
-                    return Err(format!(
-                        "error: {} exists but is not a regular file",
-                        conf.display()
-                    ));
                 }
             }
-            if !conf.is_file() {
-                return Err(format!("error: {} has no .manul.conf", root.display()));
+            if !projects::is_project_conf(&conf) {
+                return Err(if fs::symlink_metadata(&conf).is_ok() {
+                    format!("error: {} exists but is not a regular file", conf.display())
+                } else {
+                    format!("error: {} has no .manul.conf", root.display())
+                });
             }
             registry.add(&root)?;
             println!("registered: {}", root.display());

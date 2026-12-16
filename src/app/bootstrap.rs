@@ -49,6 +49,17 @@ fn init_path(
     paths
 }
 
+/// Sets the process `PATH` to [`init_path`] for `flutter_dir`.
+fn set_init_path(home: &Path, flutter_dir: &Path, inherited: Option<&OsStr>) {
+    let system = env::var_os(INIT_SYSTEM_PATH_ENV);
+    let paths = init_path(home, flutter_dir, system.as_deref(), inherited);
+    if let Ok(path) = env::join_paths(paths) {
+        // manul is single-threaded, so no other thread can concurrently
+        // read or mutate the process environment.
+        unsafe { env::set_var("PATH", path) };
+    }
+}
+
 impl App {
     /// Bootstraps the toolchain. Sub-actions that belong to a step listed in
     /// `skip` (`--skip`) are recorded as skipped instead of run: an explicit
@@ -62,17 +73,9 @@ impl App {
                 return;
             }
         };
-        let paths = init_path(
-            &home,
-            &self.config.flutter_dir,
-            env::var_os(INIT_SYSTEM_PATH_ENV).as_deref(),
-            env::var_os("PATH").as_deref(),
-        );
-        if let Ok(path) = env::join_paths(paths) {
-            // manul is single-threaded, so no other thread can concurrently
-            // read or mutate the process environment.
-            unsafe { env::set_var("PATH", path) };
-        }
+        let inherited_path = env::var_os("PATH");
+        let flutter_dir = self.config.flutter_dir.clone();
+        set_init_path(&home, &flutter_dir, inherited_path.as_deref());
         if cfg!(target_os = "macos") {
             if Command::new("xcode-select")
                 .arg("-p")
@@ -100,6 +103,10 @@ impl App {
             self.skip_init_action("chezmoi init", "chezmoi");
         } else {
             self.chezmoi_init(chezmoi_repo);
+            // The reloaded configuration may name another Flutter directory.
+            if self.config.flutter_dir != flutter_dir {
+                set_init_path(&home, &self.config.flutter_dir, inherited_path.as_deref());
+            }
         }
         if skipped("rust") {
             self.skip_init_action("install Rust toolchain", "rust");
@@ -129,9 +136,11 @@ impl App {
         }
         if !skipped("android") && have("android") {
             self.runner.command("android init", "android", ["init"]);
-            let mut args = vec!["sdk".to_owned(), "install".to_owned()];
-            args.extend(self.config.android_sdk_packages.clone());
-            self.runner.command("android sdk install", "android", args);
+            if !self.config.android_sdk_packages.is_empty() {
+                let mut args = vec!["sdk".to_owned(), "install".to_owned()];
+                args.extend(self.config.android_sdk_packages.clone());
+                self.runner.command("android sdk install", "android", args);
+            }
         }
         let formulas = self.config.init_brew_formulas.clone();
         let casks = self.config.init_brew_casks.clone();

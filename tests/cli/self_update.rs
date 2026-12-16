@@ -679,6 +679,8 @@ fn self_update_builds_when_rustc_meets_msrv() {
 fn platform_asset_name() -> Option<&'static str> {
     if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         Some("manul-aarch64-apple-darwin")
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        Some("manul-x86_64-apple-darwin")
     } else if cfg!(all(
         target_os = "linux",
         target_arch = "x86_64",

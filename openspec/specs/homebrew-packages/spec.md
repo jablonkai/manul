@@ -104,6 +104,16 @@ when it is `"configured"`. Greedy upgrades SHALL be marked as greedy.
 - **WHEN** no configured extension is installed
 - **THEN** no `code` process runs and each is skipped as not installed
 
+### Requirement: Pinned VS Code extensions need their exact version
+`brew-install` and `manul brew install vscode ID@VERSION` SHALL treat an
+extension pinned as `ID@VERSION` as installed only when that version is
+installed. An unpinned entry, or the `@prerelease` channel, SHALL match any
+installed version, as SHALL updates and uninstalls.
+
+#### Scenario: Other version installed
+- **WHEN** `pub.ext` 2.0.0 is installed and `[brew] vscode` lists `pub.ext@1.2.3`
+- **THEN** `brew-install` runs `code --install-extension pub.ext@1.2.3`
+
 ### Requirement: Whalebrew updates require a running Docker daemon
 `brew-whalebrew` SHALL check once that the Docker daemon is reachable
 (`docker info`) and, if not, record a single skip with that reason instead

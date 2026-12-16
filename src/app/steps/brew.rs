@@ -129,15 +129,35 @@ pub(crate) fn parse_vscode_extensions(stdout: &str) -> HashSet<String> {
         .collect()
 }
 
+/// Lower-cased `publisher.name@version` entries of the installed extensions.
 fn vscode_installed_extensions() -> Option<HashSet<String>> {
-    list_stdout("code", &["--list-extensions"]).map(|stdout| parse_vscode_extensions(&stdout))
+    list_stdout("code", &["--list-extensions", "--show-versions"])
+        .map(|stdout| parse_vscode_extensions(&stdout))
 }
 
-/// Configured extensions may pin a version (`publisher.name@1.2.3`); the
-/// listing only has the id.
+/// A VS Code extension spec without its optional `@version` pin.
+pub(crate) fn vscode_extension_id(extension: &str) -> &str {
+    extension.split_once('@').map_or(extension, |(id, _)| id)
+}
+
+/// Whether any version of `extension` is in the `id@version` listing.
 fn vscode_extension_listed(installed: &HashSet<String>, extension: &str) -> bool {
-    let extension = extension.split_once('@').map_or(extension, |(id, _)| id);
-    installed.contains(&extension.to_ascii_lowercase())
+    let id = vscode_extension_id(extension);
+    installed
+        .iter()
+        .any(|entry| vscode_extension_id(entry).eq_ignore_ascii_case(id))
+}
+
+/// Like [`vscode_extension_listed`], but an entry pinned to a version
+/// (`publisher.name@1.2.3`) needs exactly that version. `@prerelease` names a
+/// channel the listing does not show, so it matches any version.
+fn vscode_extension_satisfied(installed: &HashSet<String>, extension: &str) -> bool {
+    match extension.split_once('@') {
+        Some((_, version)) if !version.eq_ignore_ascii_case("prerelease") => {
+            installed.contains(&extension.to_ascii_lowercase())
+        }
+        _ => vscode_extension_listed(installed, extension),
+    }
 }
 
 /// `(command, image)` pairs from `whalebrew list`.
@@ -193,6 +213,15 @@ impl ExtraInventory {
             Self::Unavailable => false,
         }
     }
+
+    /// Whether `brew-install` has nothing to do for `package`: like
+    /// `installed`, but a pinned VS Code extension needs its exact version.
+    fn satisfied(&self, package: &str) -> bool {
+        match self {
+            Self::Vscode(extensions) => vscode_extension_satisfied(extensions, package),
+            _ => self.installed(package),
+        }
+    }
 }
 
 /// `None` when `mas list` cannot run or fails, so callers can tell an unknown
@@ -201,9 +230,16 @@ pub(crate) fn mas_app_installed(package: &str) -> Option<bool> {
     mas_installed_ids().map(|ids| ids.contains(package))
 }
 
-/// `None` when `code --list-extensions` cannot run or fails.
-pub(crate) fn vscode_extension_installed(extension: &str) -> Option<bool> {
-    vscode_installed_extensions().map(|installed| vscode_extension_listed(&installed, extension))
+/// Whether `extension` is installed, in exactly its pinned version when
+/// `exact` is set. `None` when `code --list-extensions` cannot run or fails.
+pub(crate) fn vscode_extension_installed(extension: &str, exact: bool) -> Option<bool> {
+    vscode_installed_extensions().map(|installed| {
+        if exact {
+            vscode_extension_satisfied(&installed, extension)
+        } else {
+            vscode_extension_listed(&installed, extension)
+        }
+    })
 }
 
 /// The installed command name of `image`, `Ok(None)` when it is not
@@ -527,7 +563,7 @@ impl App {
         }
         let inventory = ExtraInventory::load("vscode");
         for extension in self.config.brew_vscode.clone() {
-            self.install_extra_item("vscode", &extension, inventory.installed(&extension));
+            self.install_extra_item("vscode", &extension, inventory.satisfied(&extension));
         }
     }
     fn install_whalebrew_images(&mut self) {
@@ -1279,13 +1315,34 @@ esac
             HashSet::from(["497799835".to_owned(), "409183694".to_owned()])
         );
 
-        let vscode = parse_vscode_extensions("Rust-Lang.rust-analyzer\n\nesbenp.prettier-vscode\n");
+        let vscode = parse_vscode_extensions(
+            "Rust-Lang.rust-analyzer@0.3.1\n\nesbenp.prettier-vscode@10.1.0\n",
+        );
         assert!(vscode_extension_listed(&vscode, "rust-lang.rust-analyzer"));
         assert!(vscode_extension_listed(
             &vscode,
             "esbenp.prettier-vscode@10.1.0"
         ));
         assert!(!vscode_extension_listed(&vscode, "ms-python.python"));
+        // GitHub issue #405: a pin needs exactly that installed version.
+        for (extension, satisfied) in [
+            ("Esbenp.prettier-vscode", true),
+            ("Esbenp.prettier-vscode@10.1.0", true),
+            ("esbenp.prettier-vscode@prerelease", true),
+            ("esbenp.prettier-vscode@10.1", false),
+            ("esbenp.prettier-vscode@9.0.0", false),
+            ("ms-python.python", false),
+        ] {
+            assert_eq!(
+                vscode_extension_satisfied(&vscode, extension),
+                satisfied,
+                "{extension}"
+            );
+        }
+        assert!(vscode_extension_listed(
+            &vscode,
+            "esbenp.prettier-vscode@9.0.0"
+        ));
 
         let whalebrew = parse_whalebrew_list("COMMAND  IMAGE\nwget  whalebrew/wget\n");
         assert_eq!(
@@ -1313,7 +1370,7 @@ esac
         let dir = tempfile::tempdir().unwrap();
         let bin_dir = dir.path().join("bin");
         write_fake_lister(&bin_dir, "mas", "111  One  (1.0)\\n222  Two  (2.0)\\n");
-        write_fake_lister(&bin_dir, "code", "pub.one\\npub.two\\n");
+        write_fake_lister(&bin_dir, "code", "pub.one@2.0\\npub.two@1.0\\n");
         write_fake_lister(&bin_dir, "whalebrew", "COMMAND  IMAGE\\none  img/one\\n");
         write_fake_lister(&bin_dir, "docker", "");
         let log_path = dir.path().join("extra.log");
@@ -1351,10 +1408,10 @@ esac
             log.lines().collect::<Vec<_>>(),
             [
                 "mas list",
-                "code --list-extensions",
+                "code --list-extensions --show-versions",
                 "whalebrew list",
                 "mas list",
-                "code --list-extensions",
+                "code --list-extensions --show-versions",
                 "docker info",
                 "whalebrew list",
             ],

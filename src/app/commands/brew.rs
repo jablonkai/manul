@@ -2,7 +2,7 @@ use crate::app::commands::drift::drift_command;
 use crate::app::paths::write_atomic;
 use crate::app::steps::brew::{
     BrewInventory, PackageAction, brew_item_installed, list_stdout, mas_app_installed,
-    package_argv, short_lower, tap_installed, vscode_extension_installed,
+    package_argv, short_lower, tap_installed, vscode_extension_id, vscode_extension_installed,
     whalebrew_installed_command,
 };
 use crate::config::{
@@ -78,24 +78,13 @@ pub(crate) fn brew_command(config: &mut Config, args: &[String]) -> Result<i32, 
     // runs the native command), but blocks an uninstall so the config entry of
     // a still-installed item is never dropped (issue #348), and an update so
     // the broken tool is reported instead of "not installed" (issue #403).
-    let installed = match managed_item_installed(kind, package) {
+    let installed = match managed_item_installed(action, kind, package) {
         Ok(installed) => installed,
         Err(error) if action != "install" => return Err(error),
         Err(_) => false,
     };
     if action == "install" {
-        // A VS Code version pin (`publisher.ext@1.2.3`) that is not already
-        // the configured entry must be installed even when some version of
-        // the extension is present (issue #349).
-        let new_pin = kind == "vscode"
-            && package.contains('@')
-            && !config
-                .brew_vscode
-                .iter()
-                .any(|item| item.eq_ignore_ascii_case(package));
-        if (!installed || new_pin)
-            && !managed_item_command("install", kind, package, config.brew_cask_greedy)?
-        {
+        if !installed && !managed_item_command("install", kind, package, config.brew_cask_greedy)? {
             return Ok(1);
         }
         let saved_kind = if kind == "auto" {
@@ -140,15 +129,16 @@ pub(crate) fn brew_command(config: &mut Config, args: &[String]) -> Result<i32, 
 
 /// Whether `package` is installed; a failed `brew tap`, `mas list`,
 /// `code --list-extensions` or `whalebrew list` probe is an error rather than
-/// "not installed".
-fn managed_item_installed(kind: &str, package: &str) -> Result<bool, String> {
+/// "not installed". For an install, a pinned VS Code extension
+/// (`publisher.ext@1.2.3`) counts only in that version (issues #349, #405).
+fn managed_item_installed(action: &str, kind: &str, package: &str) -> Result<bool, String> {
     let probe = match kind {
         "auto" => return Ok(brew_item_installed("package", package)),
         "brew" | "cask" => return Ok(brew_item_installed(kind, package)),
         "tap" => (tap_installed(package), "brew tap"),
         "mas" => (mas_app_installed(package), "mas list"),
         "vscode" => (
-            vscode_extension_installed(package),
+            vscode_extension_installed(package, action == "install"),
             "code --list-extensions",
         ),
         "whalebrew" => (
@@ -219,11 +209,6 @@ fn same_package(kind: &str, item: &str, package: &str) -> bool {
         "vscode" => vscode_extension_id(item).eq_ignore_ascii_case(vscode_extension_id(package)),
         _ => item == package,
     }
-}
-
-/// A VS Code extension spec without its optional `@version` pin.
-fn vscode_extension_id(extension: &str) -> &str {
-    extension.split_once('@').map_or(extension, |(id, _)| id)
 }
 
 /// Replaces the configured entry for the same VS Code extension id with

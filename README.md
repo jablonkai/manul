@@ -206,7 +206,9 @@ are kept, and only the changed list is written. Each list replaces its
 built-in default, so the first change to a list that has defaults (`taps`,
 `brews`) records the defaults plus your change. Config entries are matched by name: a short formula or cask name
 matches its tap-qualified entry (`mole` matches `tw93/tap/mole`), and taps and
-VS Code extension ids match case-insensitively.
+VS Code extension ids match case-insensitively. A VS Code entry may pin a
+version (`publisher.name@1.2.3`); it is installed whenever another version is
+present.
 Every explicit package type accepts both `TYPE` and `--TYPE` (for example,
 `cask`/`--cask`, `tap`/`--tap`, `mas`/`--mas`, `vscode`/`--vscode`, and
 `whalebrew`/`--whalebrew`). The type is optional for formulae and casks, and

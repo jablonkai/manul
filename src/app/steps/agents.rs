@@ -1,5 +1,5 @@
 use crate::app::App;
-use crate::app::download::sha256_hex;
+use crate::app::download::{fetch_all, sha256_hex};
 use crate::app::paths::{resolve_write_target, write_atomic};
 use crate::app::steps::prune::{PruneCandidate, prune};
 use crate::app::steps::skill_records;
@@ -839,13 +839,16 @@ impl App {
             }
         };
         let agents_dir = home.join(AGENTS_DIR);
-        for name in self.config.agents.clone() {
-            let api = format!(
+        let names = self.config.agents.clone();
+        let fetched = fetch_all(&names, |name| {
+            gh_raw(&format!(
                 "repos/{}/contents/{}/{}.agent.md",
                 self.config.source_repo, self.config.agents_path, name
-            );
-            self.fetch_raw(
-                &api,
+            ))
+        });
+        for (name, content) in names.iter().zip(fetched) {
+            self.sync_raw(
+                content,
                 &agents_dir.join(format!("{name}.md")),
                 format!("agent {name}"),
             );
@@ -885,33 +888,22 @@ impl App {
             "repos/{}/contents/{}",
             self.config.source_repo, self.config.claude_md_path
         );
-        self.fetch_raw(
-            &api,
+        self.sync_raw(
+            gh_raw(&api),
             &home.join(".claude/CLAUDE.md"),
             "global CLAUDE.md".into(),
         );
     }
-    /// Fetches `api` completely before touching `dest`; a failed fetch leaves
-    /// the destination untouched. Existing files that differ are replaced
-    /// atomically, after a backup to `<dest>.bak` when locally edited. Sync is additive: nothing is
-    /// ever deleted. Dry-run fetches (read-only) to report what would change.
-    fn fetch_raw(&mut self, api: &str, dest: &Path, label: String) {
-        let output = Command::new("gh")
-            .args(["api", api, "-H", "Accept: application/vnd.github.raw+json"])
-            .output();
-        let content = match output {
-            Ok(o) if o.status.success() && !o.stdout.is_empty() => o.stdout,
-            Ok(o) if o.status.success() => {
-                self.runner.fail(label, "empty response");
-                return;
-            }
-            Ok(o) => {
-                self.runner
-                    .fail(label, String::from_utf8_lossy(&o.stderr).trim().to_owned());
-                return;
-            }
+    /// Syncs completely fetched `content` (see [`gh_raw`]) to `dest`; a failed
+    /// fetch leaves the destination untouched. Existing files that differ are
+    /// replaced atomically, after a backup to `<dest>.bak` when locally
+    /// edited. Sync is additive: nothing is ever deleted. Dry-run only reports
+    /// what would change.
+    fn sync_raw(&mut self, content: Result<Vec<u8>, String>, dest: &Path, label: String) {
+        let content = match content {
+            Ok(content) => content,
             Err(e) => {
-                self.runner.fail(label, e.to_string());
+                self.runner.fail(label, e);
                 return;
             }
         };
@@ -937,6 +929,21 @@ impl App {
             Err(e) => self.runner.fail(label, format!("{}: {e}", dest.display())),
         }
     }
+}
+
+/// Fetches the raw file at the API path `api` (read-only, prints nothing).
+fn gh_raw(api: &str) -> Result<Vec<u8>, String> {
+    let output = Command::new("gh")
+        .args(["api", api, "-H", "Accept: application/vnd.github.raw+json"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    if output.stdout.is_empty() {
+        return Err("empty response".to_owned());
+    }
+    Ok(output.stdout)
 }
 
 /// What syncing `content` into a destination would do.

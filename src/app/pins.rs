@@ -5,7 +5,7 @@
 //! entries and `pin_sha256` accepts exactly their labels, so the documented
 //! labels, the call sites and `manul pins` cannot drift apart.
 
-use crate::app::download::{configured_pin, fetch_bytes, fetch_text, sha256_hex};
+use crate::app::download::{configured_pin, fetch_all, fetch_bytes, fetch_text, sha256_hex};
 use crate::app::steps::flutter::{flutter_arch, flutter_platform, select_flutter_release};
 use crate::config::Config;
 use std::env;
@@ -143,8 +143,8 @@ pub(crate) fn pins_command(config: &Config, args: &[String]) -> Result<i32, Stri
     }
     let mut failed = false;
     println!("pin_sha256 = [");
-    for installer in &INSTALLERS {
-        let result = current_sha256(installer, config);
+    let results = fetch_all(&INSTALLERS, |installer| current_sha256(installer, config));
+    for (installer, result) in INSTALLERS.iter().zip(results) {
         if let Err(e) = &result {
             eprintln!("error: {}: {e}", installer.pin);
             failed = true;

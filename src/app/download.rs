@@ -25,6 +25,30 @@ pub(crate) fn curl_shell_args() -> String {
     CURL_ARGS.join(" ")
 }
 
+/// Requests [`fetch_all`] runs at the same time.
+const MAX_PARALLEL_FETCHES: usize = 8;
+
+/// Runs `fetch` for every item on its own thread, a limited number at a time,
+/// and returns the results in the order of `items`. `fetch` must not print,
+/// so the caller's output stays deterministic.
+pub(crate) fn fetch_all<T: Sync, R: Send>(items: &[T], fetch: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let fetch = &fetch;
+    let mut results = Vec::with_capacity(items.len());
+    for chunk in items.chunks(MAX_PARALLEL_FETCHES) {
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = chunk
+                .iter()
+                .map(|item| scope.spawn(move || fetch(item)))
+                .collect();
+            results.extend(workers.into_iter().map(|worker| match worker.join() {
+                Ok(result) => result,
+                Err(panic) => std::panic::resume_unwind(panic),
+            }));
+        });
+    }
+    results
+}
+
 /// Downloads `url` into memory; `what` names it in error messages.
 pub(crate) fn fetch_bytes(url: &str, what: &str, headers: &[&str]) -> Result<Vec<u8>, String> {
     let mut command = Command::new("curl");
@@ -243,6 +267,29 @@ mod tests {
         for bad in ["a\"b", "a\\b", "a\nb", "a\rb", "\u{e9}"] {
             assert!(!is_config_safe(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn fetch_all_runs_in_parallel_and_keeps_the_order() {
+        use std::sync::{Condvar, Mutex};
+        let started = Mutex::new(0);
+        let changed = Condvar::new();
+        let results = fetch_all(&[1, 2], |n| {
+            let mut count = started.lock().unwrap();
+            *count += 1;
+            changed.notify_all();
+            // Only returns early when the other fetch starts meanwhile.
+            let timeout = std::time::Duration::from_secs(20);
+            let (_count, wait) = changed
+                .wait_timeout_while(count, timeout, |count| *count < 2)
+                .unwrap();
+            (*n, wait.timed_out())
+        });
+        assert_eq!(results, [(1, false), (2, false)]);
+
+        let items: Vec<usize> = (0..MAX_PARALLEL_FETCHES * 2 + 1).collect();
+        assert_eq!(fetch_all(&items, |n| *n), items);
+        assert!(fetch_all(&[] as &[u8], |n| *n).is_empty());
     }
 
     #[test]

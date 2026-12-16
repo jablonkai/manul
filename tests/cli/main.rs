@@ -69,7 +69,8 @@ impl DerefMut for Sandbox {
 /// dir, so it is never the real home), runs from inside it, has a `PATH` that
 /// is a single empty tools directory (so a test that forgets a fake cannot
 /// reach a real tool such as `curl` or `git`), and has the variables that
-/// could redirect config or data lookups removed. As a result the default
+/// could redirect config or data lookups, pick an editor or change the output
+/// styling removed. As a result the default
 /// config dir is `$HOME/.config/manul` inside that sandbox and `.manul.conf`
 /// auto-discovery never walks the real home. Tests override any of this with
 /// later `.env(...)`, `.env_remove(...)` or `.current_dir(...)` calls, e.g.
@@ -106,6 +107,12 @@ pub fn sandboxed(program: impl AsRef<std::ffi::OsStr>) -> Sandbox {
         "CARGO_HOME",
         "GH_TOKEN",
         "GITHUB_TOKEN",
+        "VISUAL",
+        "EDITOR",
+        "MANUL_INIT_SYSTEM_PATH",
+        "PIPX_HOME",
+        "NO_COLOR",
+        "COLORTERM",
     ] {
         command.env_remove(var);
     }

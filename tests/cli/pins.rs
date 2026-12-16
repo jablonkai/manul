@@ -57,7 +57,7 @@ fn pins_prints_installer_checksums_and_marks_changes() {
         .env("HOME", dir.path())
         .env("MANUL_CONFIG_DIR", &config)
         .env("MANUL_TEST_FLUTTER_SHA", &flutter)
-        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("PATH", &bin)
         .arg("pins")
         .output()
         .unwrap();

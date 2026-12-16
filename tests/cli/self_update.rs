@@ -116,15 +116,11 @@ fn run_self_step_env(
     );
     let child = root.join("fake-child.sh");
     fs::write(&child, FAKE_CHILD).unwrap();
-    let mut cmd = Command::new(&installed);
+    let mut cmd = sandboxed(&installed);
     cmd.env("MANUL_CONFIG_DIR", &config)
         .env("MANUL_TEST_LOG", &log)
         .env("FAKE_CHILD_SCRIPT", &child)
         .env("PATH", &bin)
-        .env_remove("MANUL_SELF_UPDATE_GUARD")
-        .env_remove("MANUL_SELF_UPDATE_MARKER")
-        .env_remove("GH_TOKEN")
-        .env_remove("GITHUB_TOKEN")
         .args(["--only", "self"])
         .args(extra_args)
         .envs(envs.iter().copied());

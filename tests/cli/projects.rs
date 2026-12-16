@@ -1258,6 +1258,12 @@ fn skill_targets_are_passed_to_gh_verbatim() {
             .output()
             .unwrap();
         assert!(output.status.success(), "{}", summary(&output));
+        // This gh creates no skill directory, so there is nothing to record.
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            !stdout.contains("could not record installed skill"),
+            "{stdout}"
+        );
         fs::read_to_string(&log).unwrap_or_default()
     };
 

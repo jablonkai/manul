@@ -6,6 +6,14 @@ user-facing change bumps the patch version and adds its entry under that
 version's own heading. Entries reference the pull request that introduced them. Earlier history is in the git log and the
 [GitHub releases](https://github.com/jablonkai/manul/releases).
 
+## 0.3.138
+
+### Fixed
+
+- No more "could not record installed skill" warning when gh created no
+  directory under the expected name, and single-quoted source metadata in
+  `SKILL.md` no longer causes needless reinstalls (#477).
+
 ## 0.3.137
 
 ### Changed

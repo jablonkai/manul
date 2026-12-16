@@ -189,10 +189,19 @@ fn yaml_key(line: &str) -> Option<(&str, &str)> {
     (!key.contains('\\')).then_some((key, value.trim()))
 }
 
+/// `value` without the matching quotes around it, if any.
+fn unquote(value: &str) -> &str {
+    ['"', '\'']
+        .iter()
+        .find_map(|&quote| value.strip_prefix(quote)?.strip_suffix(quote))
+        .unwrap_or(value)
+}
+
 /// Reads the `github-*` fields from the block gh writes. This is not a YAML
 /// parser: whatever could make gh's parser see another value than this one
 /// (a repeated key, a key hidden by quoting or flow style, or text that only
-/// looks like the `metadata` map) yields `None`, i.e. an unknown origin.
+/// looks like the `metadata` map) yields `None`, i.e. an unknown origin. So
+/// does frontmatter without a closing `---`, which gh ignores too.
 fn origin_in(skill_md: &str) -> Option<SkillOrigin> {
     let mut lines = skill_md.lines();
     if lines.next()?.trim_end() != "---" {
@@ -201,7 +210,12 @@ fn origin_in(skill_md: &str) -> Option<SkillOrigin> {
     let mut origin = SkillOrigin::default();
     let (mut seen_metadata, mut in_metadata) = (false, false);
     let mut key_indent = None;
-    for line in lines.take_while(|l| l.trim_end() != "---") {
+    let mut closed = false;
+    for line in lines {
+        if line.trim_end() == "---" {
+            closed = true;
+            break;
+        }
         // Line breaks to YAML, but not to `lines`.
         if line.contains(['\r', '\u{85}', '\u{2028}', '\u{2029}']) {
             return None;
@@ -240,11 +254,11 @@ fn origin_in(skill_md: &str) -> Option<SkillOrigin> {
             "github-tree-sha" => &mut origin.tree_sha,
             _ => continue,
         };
-        if field.replace(value.trim_matches('"').to_owned()).is_some() {
+        if field.replace(unquote(value).to_owned()).is_some() {
             return None;
         }
     }
-    Some(origin)
+    closed.then_some(origin)
 }
 
 /// Parses `gh api repos/{repo}/git/trees/{ref}?recursive=1` output into the
@@ -649,7 +663,7 @@ impl App {
                     ),
                 );
             }
-            if root.is_none() {
+            if root.is_none() && skill_dir.is_dir() {
                 self.record_skill(&skill_dir, None);
             }
         }
@@ -1297,6 +1311,24 @@ mod tests {
             assert!(!origin(url, "skills/a").is_from("o/r", "skills/a"), "{url}");
         }
         assert!(!SkillOrigin::default().is_from("o/r", "skills/a"));
+    }
+
+    #[test]
+    fn origin_accepts_quoted_values_and_needs_closed_frontmatter() {
+        let fields = |quote: &str| {
+            format!(
+                "---\nmetadata:\n    github-path: {quote}skills/a{quote}\n    github-repo: {quote}https://github.com/o/r{quote}\n    github-tree-sha: {quote}12e4{quote}\n"
+            )
+        };
+        for quote in ["", "\"", "'"] {
+            let md = fields(quote);
+            let sha = origin_in(&format!("{md}---\nbody\n"))
+                .and_then(|origin| origin.tree_sha_of("o/r", "skills/a"));
+            assert_eq!(sha.as_deref(), Some("12e4"), "{quote}");
+            assert_eq!(origin_in(&md), None, "unclosed frontmatter");
+        }
+        assert_eq!(unquote("'a\""), "'a\"");
+        assert_eq!(unquote("'"), "'");
     }
 
     #[test]

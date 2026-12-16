@@ -401,8 +401,14 @@ impl Runner {
                     .brew_summary
                     .iter()
                     .filter(|entry| {
-                        entry.kind == category
-                            && self.results[entry.result_index].kind == result_kind
+                        // Pinned packages are skipped by design, whatever the
+                        // status of the upgrade they were reported with.
+                        let shown_kind = if category == BrewSummaryKind::Pinned {
+                            ResultKind::Skipped
+                        } else {
+                            self.results[entry.result_index].kind
+                        };
+                        entry.kind == category && shown_kind == result_kind
                     })
                     .flat_map(|entry| entry.items.iter().map(String::as_str))
                     .collect();
@@ -441,8 +447,12 @@ impl Runner {
             println!("  {} {note}", self.style("33", "⚠"));
         }
         let count = |k| self.results.iter().filter(|r| r.kind == k).count();
+        let dry_run = match count(ResultKind::DryRun) {
+            0 => String::new(),
+            n => format!(" · {n} dry-run"),
+        };
         println!(
-            "────────────────────────────────────────────────────────────────────────\n  {} ok · {} failed · {} skipped\n────────────────────────────────────────────────────────────────────────",
+            "────────────────────────────────────────────────────────────────────────\n  {} ok · {} failed · {} skipped{dry_run}\n────────────────────────────────────────────────────────────────────────",
             count(ResultKind::Ok),
             count(ResultKind::Failed),
             count(ResultKind::Skipped)

@@ -96,7 +96,8 @@ that kind in between or the earlier listing failed.
 
 ### Requirement: Pinned formulae are reported as pinned
 Outdated pinned formulae SHALL appear in the final summary as pinned and not
-upgraded, and SHALL NOT be listed as upgraded.
+upgraded, and SHALL NOT be listed as upgraded. They SHALL be marked as
+skipped, not failed, when the upgrade of other packages fails.
 
 #### Scenario: One pinned, one outdated
 - **WHEN** `jq` is outdated and pinned and `ffmpeg` is outdated

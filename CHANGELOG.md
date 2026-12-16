@@ -6,6 +6,13 @@ user-facing change bumps the patch version and adds its entry under that
 version's own heading. Entries reference the pull request that introduced them. Earlier history is in the git log and the
 [GitHub releases](https://github.com/jablonkai/manul/releases).
 
+## 0.3.143
+
+### Fixed
+
+- The summary no longer marks pinned Homebrew packages as failed when another
+  upgrade fails, and its last line counts dry-run results (#482).
+
 ## 0.3.142
 
 ### Security

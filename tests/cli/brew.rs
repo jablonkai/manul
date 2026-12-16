@@ -1244,6 +1244,45 @@ fn dry_run_does_not_query_outdated_and_labels_all_installed_casks() {
         "{summary}"
     );
     assert!(!summary.contains("configured casks"));
+    assert!(
+        summary.contains("0 ok · 0 failed · 0 skipped · 4 dry-run\n"),
+        "{summary}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn pinned_formulae_are_not_marked_failed_when_the_upgrade_fails() {
+    // GitHub issue #430.
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(
+        &bin.join("brew"),
+        r#"#!/bin/sh
+if [ "$1" = outdated ]; then
+  printf '%s' '{"formulae":[{"name":"old","installed_versions":["1"],"current_version":"2","pinned":false},{"name":"held","installed_versions":["1"],"current_version":"2","pinned":true}],"casks":[]}'
+  exit 0
+fi
+exit 1
+"#,
+    );
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("PATH", &bin)
+        .args(["--only", "brew-upgrade"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("✗ Brew upgrade failed: old"), "{stdout}");
+    assert!(
+        stdout.contains("⊘ Brew pinned (not upgraded): held"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("0 ok · 1 failed · 0 skipped\n"), "{stdout}");
 }
 
 #[cfg(unix)]

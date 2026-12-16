@@ -2,7 +2,8 @@ use super::*;
 
 /// Runs the `sdk` step with HOME pointing at a temp dir holding a fake SDKMAN
 /// whose `sdk` function logs its argv and the first line of stdin (the `yes`
-/// answer). `installed` candidates get a `candidates/<name>` directory;
+/// answer). `installed` candidates get a `candidates/<name>/current` directory;
+/// a name ending in `/` gets only the empty directory `sdk uninstall` leaves.
 /// `sdk <action> broken` exits non-zero.
 #[cfg(unix)]
 fn run_sdk_step(
@@ -18,7 +19,12 @@ fn run_sdk_step(
     fs::create_dir_all(sdkman.join("bin")).unwrap();
     fs::create_dir_all(&config).unwrap();
     for name in installed {
-        fs::create_dir_all(sdkman.join("candidates").join(name)).unwrap();
+        let candidate = sdkman.join("candidates").join(name);
+        if name.ends_with('/') {
+            fs::create_dir_all(candidate).unwrap();
+        } else {
+            fs::create_dir_all(candidate.join("current")).unwrap();
+        }
     }
     fs::write(
         sdkman.join("bin/sdkman-init.sh"),
@@ -60,6 +66,21 @@ fn sdk_updates_only_configured_candidates_and_continues_after_failure() {
         ]
     );
     assert!(!stdout.contains("kotlin toolchain warm-up"), "{stdout}");
+}
+
+#[cfg(unix)]
+#[test]
+fn sdk_installs_a_candidate_whose_versions_were_all_uninstalled() {
+    let (output, log) = run_sdk_step(
+        "[sdkman]\ncandidates = [\"java\", \"gradle\"]\n",
+        &[],
+        &["java/", "gradle"],
+    );
+    assert!(output.status.success());
+    assert_eq!(
+        log.lines().skip(2).collect::<Vec<_>>(),
+        ["install java|y", "upgrade gradle|y"]
+    );
 }
 
 #[cfg(unix)]

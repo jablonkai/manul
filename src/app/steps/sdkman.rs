@@ -74,7 +74,10 @@ impl App {
         }
         let candidates = self.config.sdkman_candidates.clone();
         let candidates_dir = sdkman.join("candidates");
-        for (label, args) in sdk_invocations(&candidates, |c| candidates_dir.join(c).is_dir()) {
+        // `sdk uninstall` of the last version leaves an empty candidate
+        // directory behind; only `current` means a version is in use.
+        let installed = |c: &str| candidates_dir.join(c).join("current").is_dir();
+        for (label, args) in sdk_invocations(&candidates, installed) {
             self.runner.command(label, "bash", bash_args(&init, args));
         }
         if wants_kotlin_warmup(&candidates) {

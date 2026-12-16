@@ -75,7 +75,7 @@ when the config disables them.
 | Subcommand | Effect |
 |---|---|
 | `init [--chezmoi-repo REPO]` | Bootstrap missing tools, then run the normal update. |
-| `config [--path]` | Create and edit the user config, or print its path. |
+| `config [--path \| --check]` | Create and edit the user config, print its path, or validate it. |
 | `brew install\|update\|uninstall [--]TYPE PACKAGE` | Manage a configured Homebrew/companion package. |
 | `brew drift` | Report installed packages missing from `[brew]`. |
 | `project add\|remove\|init [PATH]` | Manage the project registry. |
@@ -109,6 +109,13 @@ Defaults are compiled into the binary from `config.local.toml`. User overrides
 live at `~/.config/manul/config.toml`; run `manul config` to create and edit it,
 or `manul config --path` to print the path. Unknown keys, sections, and wrong
 value types are errors.
+
+`manul config --check` validates without opening an editor or running steps,
+for example in a dotfiles CI job: the config file (or the built-in defaults
+when there is none), step ids, unknown groups and conflicting entries among the
+global skills, and the `.manul.conf` of every registered project. It prints
+each problem to stderr and exits 1 if there is any; registered projects whose
+directory is missing are only warned about. It never writes anything.
 
 ```toml
 steps = [

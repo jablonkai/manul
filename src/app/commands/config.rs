@@ -1,6 +1,8 @@
 use crate::app::paths::create_new_file;
 use crate::app::steps::validate_step_config;
 use crate::config::{Config, USER_CONFIG_TEMPLATE};
+use crate::projects::{self, Registry};
+use crate::skills::{self, ResolvedSkills};
 use std::path::Path;
 use std::process::Command;
 use std::{env, fs};
@@ -29,12 +31,14 @@ fn warn_invalid(error: &str) {
 /// (via `resolve_config_dir`) instead of going through `Config::load`'s
 /// strict validation, and `manul config` only warns — never fails — when an
 /// existing file has invalid TOML, an unknown key or bad `steps`, so a broken
-/// config remains editable. Any other argument is a usage error.
+/// config remains editable. `manul config --check` only validates (see
+/// [`check_config`]). Any other argument is a usage error.
 pub(crate) fn config_command(args: &[String]) -> Result<i32, String> {
     let print_path = match args {
         [] => false,
         [flag] if flag == "--path" => true,
-        _ => return Err("usage: manul config [--path]".to_owned()),
+        [flag] if flag == "--check" => return Ok(check_config()),
+        _ => return Err("usage: manul config [--path | --check]".to_owned()),
     };
     let config_dir = Config::resolve_config_dir()?;
     let path = config_dir.join("config.toml");
@@ -76,6 +80,78 @@ pub(crate) fn config_command(args: &[String]) -> Result<i32, String> {
         .map_err(|e| e.to_string())?
         .code()
         .unwrap_or(1))
+}
+
+/// `manul config --check`: validates the user config, its step ids, the global
+/// skill selection and every registered project's `.manul.conf`, printing each
+/// problem. Strictly read-only: creates, locks and writes nothing, and only
+/// parses `.manul.conf` files. Returns 1 when anything is invalid.
+fn check_config() -> i32 {
+    let mut errors = Vec::new();
+    let mut checked = 0;
+    match Config::load() {
+        Ok(config) => {
+            errors.extend(validate_step_config(&config).err());
+            errors.extend(skill_problems(skills::resolve(
+                &config.groups,
+                &config.enabled_groups,
+                &config.extra_skills,
+            )));
+            match Registry::new(&config).entries() {
+                Ok(roots) => {
+                    for root in roots {
+                        // Normal runs ignore missing projects, so they are
+                        // not an error here either.
+                        if !root.is_dir() {
+                            eprintln!(
+                                "warning: {}: missing directory (run 'manul project prune')",
+                                skills::escape_control(&root.display().to_string())
+                            );
+                            continue;
+                        }
+                        checked += 1;
+                        errors.extend(check_project(&config, &root));
+                    }
+                }
+                Err(e) => errors.push(e),
+            }
+            if errors.is_empty() {
+                println!("config ok ({checked} registered projects checked)");
+            }
+        }
+        Err(e) => errors.push(format!("{e} (skills and projects not checked)")),
+    }
+    for error in &errors {
+        eprintln!("error: {}", error.strip_prefix("error: ").unwrap_or(error));
+    }
+    i32::from(!errors.is_empty())
+}
+
+/// Problems the `projects` step would record for the `.manul.conf` in `root`.
+/// The file is untrusted, so its text is escaped before it is printed.
+fn check_project(config: &Config, root: &Path) -> Vec<String> {
+    let project = match projects::load(root) {
+        Ok(project) => project,
+        Err(e) => return vec![skills::escape_control(&e)],
+    };
+    let mut problems = skill_problems(skills::resolve_project(
+        &config.groups,
+        &project.groups,
+        &project.skills,
+    ));
+    problems.extend(skills::skill_targets(&project.targets, root, true).1);
+    let conf = skills::escape_control(&root.join(".manul.conf").display().to_string());
+    problems.iter().map(|p| format!("{conf}: {p}")).collect()
+}
+
+fn skill_problems(resolved: ResolvedSkills) -> Vec<String> {
+    resolved
+        .unknown_groups
+        .iter()
+        .map(|group| format!("unknown skill group: {}", skills::escape_control(group)))
+        .chain(resolved.conflicts)
+        .chain(resolved.warnings)
+        .collect()
 }
 
 /// Picks the editor command to use: `VISUAL`, then `EDITOR`, then `vi`. A

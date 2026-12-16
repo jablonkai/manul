@@ -42,8 +42,8 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
     // (and before any thread exists), so nothing this process spawns inherits
     // them.
     let handoff = take_handoff_env();
-    // `--version`, `config` (in both its `--path` and editor-opening forms),
-    // and `--help` must stay usable even when the user's config.toml is
+    // `--version`, `config` (with `--path`, `--check` or opening the
+    // editor) and `--help` must stay usable even when the user's config.toml is
     // malformed, since they're precisely how a user diagnoses and fixes a
     // broken config. So they're dispatched here, before `Config::load()`'s
     // strict validation of the user file — everything else still goes

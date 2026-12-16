@@ -240,7 +240,7 @@ split into independent steps:
 | Step | Default | Behavior |
 |---|---|---|
 | `brew-install` | yes | Installs all missing configured package types. |
-| `brew-update` | yes | Runs `brew update --verbose` and lists outdated packages (pinned ones marked) from one `brew outdated --json=v2` query that the upgrade steps reuse. |
+| `brew-update` | yes | Runs `brew update --verbose` and lists outdated packages (pinned ones marked) from one `brew outdated --json=v2` query that the upgrade steps reuse; with nothing outdated they run no `brew upgrade`. |
 | `brew-upgrade` | yes | Upgrades formulae and suppresses implicit cleanup; the summary lists pinned formulae separately. |
 | `brew-casks` | opt-in | Upgrades casks without quitting apps: every installed cask, or only configured ones with `[brew].cask_upgrade = "configured"`; self-updating casks only with `[brew].cask_greedy = true`. |
 | `brew-mas` | yes | Updates configured Mac App Store apps with `mas`. |

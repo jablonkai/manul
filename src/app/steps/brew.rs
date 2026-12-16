@@ -183,26 +183,23 @@ fn whalebrew_command_for(installed: &[(String, String)], image: &str) -> Option<
 }
 
 /// What one `mas list`, `code --list-extensions` or `whalebrew list` reports
-/// as installed, so a step checks all of its configured items with a single
-/// listing instead of one subprocess per item (issue #266). For `brew-install`
-/// a failed listing counts every item as not installed, as the per-item checks
-/// always did; the update steps report it as a failure (issue #403).
-enum ExtraInventory {
+/// as installed, so all configured items are checked with a single listing
+/// instead of one subprocess per item (issue #266).
+pub(crate) enum ExtraInventory {
     Mas(HashSet<String>),
     Vscode(HashSet<String>),
     Whalebrew(Vec<(String, String)>),
-    Unavailable,
 }
 
 impl ExtraInventory {
-    fn load(kind: &str) -> Self {
-        let loaded = match kind {
+    /// `None` when the listing cannot run or fails.
+    fn load(kind: &str) -> Option<Self> {
+        match kind {
             "mas" => mas_installed_ids().map(Self::Mas),
             "vscode" => vscode_installed_extensions().map(Self::Vscode),
             "whalebrew" => whalebrew_installed_images().map(Self::Whalebrew),
             _ => None,
-        };
-        loaded.unwrap_or(Self::Unavailable)
+        }
     }
 
     fn installed(&self, package: &str) -> bool {
@@ -210,7 +207,6 @@ impl ExtraInventory {
             Self::Mas(ids) => ids.contains(package),
             Self::Vscode(extensions) => vscode_extension_listed(extensions, package),
             Self::Whalebrew(images) => whalebrew_command_for(images, package).is_some(),
-            Self::Unavailable => false,
         }
     }
 
@@ -547,10 +543,7 @@ impl App {
             self.runner.skip("mas apps", "mas CLI not installed");
             return;
         }
-        let inventory = ExtraInventory::load("mas");
-        for app in self.config.brew_mas.clone() {
-            self.install_extra_item("mas", &app, inventory.installed(&app));
-        }
+        self.install_extra_items("mas", self.config.brew_mas.clone());
     }
     fn install_vscode_extensions(&mut self) {
         if self.config.brew_vscode.is_empty() {
@@ -561,10 +554,7 @@ impl App {
                 .skip("VS Code extensions", "code CLI not installed");
             return;
         }
-        let inventory = ExtraInventory::load("vscode");
-        for extension in self.config.brew_vscode.clone() {
-            self.install_extra_item("vscode", &extension, inventory.satisfied(&extension));
-        }
+        self.install_extra_items("vscode", self.config.brew_vscode.clone());
     }
     fn install_whalebrew_images(&mut self) {
         if self.config.brew_whalebrew.is_empty() {
@@ -575,9 +565,25 @@ impl App {
                 .skip("Whalebrew images", "whalebrew CLI not installed");
             return;
         }
-        let inventory = ExtraInventory::load("whalebrew");
-        for image in self.config.brew_whalebrew.clone() {
-            self.install_extra_item("whalebrew", &image, inventory.installed(&image));
+        self.install_extra_items("whalebrew", self.config.brew_whalebrew.clone());
+    }
+    /// The listing of `kind`, loaded once per run. A failed listing is not
+    /// kept, so the next step asks again.
+    fn brew_extra_inventory(&mut self, kind: &str) -> Option<&ExtraInventory> {
+        if !self.brew_extras.contains_key(kind) {
+            let inventory = ExtraInventory::load(kind)?;
+            self.brew_extras.insert(kind.to_owned(), inventory);
+        }
+        self.brew_extras.get(kind)
+    }
+    fn install_extra_items(&mut self, kind: &str, packages: Vec<String>) {
+        // A failed listing counts every item as not installed.
+        let installed: Vec<bool> = match self.brew_extra_inventory(kind) {
+            Some(inventory) => packages.iter().map(|p| inventory.satisfied(p)).collect(),
+            None => vec![false; packages.len()],
+        };
+        for (package, installed) in packages.iter().zip(installed) {
+            self.install_extra_item(kind, package, installed);
         }
     }
     fn install_extra_item(&mut self, kind: &str, package: &str, installed: bool) {
@@ -593,6 +599,9 @@ impl App {
                 .expect("extra install kinds are in the package table");
             self.runner
                 .command(format!("{kind} {package}"), program, args);
+            if !self.runner.dry_run {
+                self.brew_extras.remove(kind);
+            }
             self.runner.group_last_brew_result(
                 BrewSummaryKind::Installed,
                 [brew_summary_item(kind, package)],
@@ -612,7 +621,7 @@ impl App {
         let greedy = casks && self.config.brew_cask_greedy;
         let mut args = brew_upgrade_args(casks, greedy);
         args.push("--verbose");
-        let (mut outdated, pinned) = if self.runner.dry_run {
+        let (outdated, pinned) = if self.runner.dry_run {
             let scope = match (casks, configured_only) {
                 (false, _) => "installed formulae",
                 (true, false) => "installed casks",
@@ -676,11 +685,21 @@ impl App {
             return;
         }
         if outdated.is_empty() {
-            outdated.push(if casks {
-                "no outdated casks".to_owned()
+            // The snapshot reports nothing to do: skip the slow no-op
+            // `brew upgrade` (issue #415).
+            let (label, detail) = if casks {
+                ("brew casks", "no outdated casks")
             } else {
-                "no outdated formulae".to_owned()
-            });
+                ("brew upgrade", "no outdated formulae")
+            };
+            self.runner.ok(label, detail);
+            self.runner
+                .group_last_brew_result(BrewSummaryKind::Upgraded, [detail]);
+            if !pinned.is_empty() {
+                self.runner
+                    .group_last_brew_result(BrewSummaryKind::Pinned, pinned);
+            }
+            return;
         }
         let mut args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
         if configured_only {
@@ -788,8 +807,7 @@ impl App {
                 .skip("whalebrew update", "Docker daemon not running");
             return;
         }
-        let inventory = ExtraInventory::load(kind);
-        if matches!(inventory, ExtraInventory::Unavailable) {
+        let Some(inventory) = self.brew_extra_inventory(kind) else {
             let listing = match kind {
                 "vscode" => "code --list-extensions",
                 "whalebrew" => "whalebrew list",
@@ -800,17 +818,14 @@ impl App {
                 format!("could not list installed packages (`{listing}` failed)"),
             );
             return;
-        }
-        let mut installed = Vec::new();
-        for package in packages {
-            if inventory.installed(&package) {
-                installed.push(package);
-            } else {
-                self.runner.skip(
-                    format!("{kind} {package}"),
-                    "not installed (run brew-install)",
-                );
-            }
+        };
+        let (installed, missing): (Vec<String>, Vec<String>) =
+            packages.into_iter().partition(|p| inventory.installed(p));
+        for package in missing {
+            self.runner.skip(
+                format!("{kind} {package}"),
+                "not installed (run brew-install)",
+            );
         }
         if kind == "vscode" {
             // One `code` process for every extension instead of one each.
@@ -1134,6 +1149,7 @@ esac
             chezmoi_done: false,
             global_skill_issues_reported: false,
             brew_outdated: None,
+            brew_extras: Default::default(),
             remote_skill_trees: Default::default(),
         };
         app.brew_install();
@@ -1216,6 +1232,7 @@ esac
             chezmoi_done: false,
             global_skill_issues_reported: false,
             brew_outdated: None,
+            brew_extras: Default::default(),
             remote_skill_trees: Default::default(),
         };
         app.brew_install();
@@ -1285,6 +1302,7 @@ esac
             chezmoi_done: false,
             global_skill_issues_reported: false,
             brew_outdated: None,
+            brew_extras: Default::default(),
             remote_skill_trees: Default::default(),
         };
         app.brew_install();
@@ -1364,8 +1382,8 @@ esac
 
     #[cfg(unix)]
     #[test]
-    fn extra_items_are_listed_once_per_step() {
-        // GitHub issue #266: one listing per step, however many items.
+    fn extra_items_are_listed_once_per_run() {
+        // GitHub issues #266, #415: one listing per run, however many items.
         let _lock = lock_path_env();
         let dir = tempfile::tempdir().unwrap();
         let bin_dir = dir.path().join("bin");
@@ -1396,6 +1414,7 @@ esac
             chezmoi_done: false,
             global_skill_issues_reported: false,
             brew_outdated: None,
+            brew_extras: Default::default(),
             remote_skill_trees: Default::default(),
         };
         app.brew_install();
@@ -1410,10 +1429,7 @@ esac
                 "mas list",
                 "code --list-extensions --show-versions",
                 "whalebrew list",
-                "mas list",
-                "code --list-extensions --show-versions",
                 "docker info",
-                "whalebrew list",
             ],
             "unexpected invocations:\n{log}"
         );

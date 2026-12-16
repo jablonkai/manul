@@ -1048,6 +1048,87 @@ fn upgrade_steps_without_brew_update_query_outdated_once() {
 
 #[cfg(unix)]
 #[test]
+fn up_to_date_run_skips_brew_upgrade_and_keeps_reporting_pinned() {
+    // GitHub issue #415.
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let log = dir.path().join("brew.log");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(
+        &bin.join("brew"),
+        r#"#!/bin/sh
+echo "$*" >> "$MANUL_TEST_LOG"
+if [ "$1" = outdated ]; then printf '%s' '{"formulae":[{"name":"held","installed_versions":["1"],"current_version":"2","pinned":true}],"casks":[]}'; fi
+exit 0
+"#,
+    );
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("PATH", &bin)
+        .args(["--only", "brew-upgrade,brew-casks"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(fs::read_to_string(&log).unwrap(), "outdated --json=v2\n");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("Brew upgraded: no outdated formulae, no outdated casks"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("Brew pinned (not upgraded): held"),
+        "{stdout}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn companion_listing_is_refreshed_only_after_an_install() {
+    // GitHub issue #415.
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let log = dir.path().join("commands.log");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(
+        &bin.join("mas"),
+        r#"#!/bin/sh
+echo "$*" >> "$MANUL_TEST_LOG"
+case "$1" in
+  list) echo '111  One  (1.0)'; [ -e "$MANUL_TEST_LOG.222" ] && echo '222  Two  (1.0)' ;;
+  install) : > "$MANUL_TEST_LOG.$2" ;;
+esac
+exit 0
+"#,
+    );
+    fs::write(
+        config.join("config.toml"),
+        "[brew]\ntaps=[]\nbrews=[]\ncasks=[]\nmas=[\"111\", \"222\"]\n",
+    )
+    .unwrap();
+    for expected in [
+        "list\ninstall 222\nlist\nupdate 111\nupdate 222\n",
+        "list\nupdate 111\nupdate 222\n",
+    ] {
+        let _ = fs::remove_file(&log);
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("MANUL_TEST_LOG", &log)
+            .env("PATH", &bin)
+            .args(["--only", "brew-install,brew-mas"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(fs::read_to_string(&log).unwrap(), expected);
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn dry_run_does_not_query_outdated_and_labels_all_installed_casks() {
     let dir = tempfile::tempdir().unwrap();
     let bin = dir.path().join("bin");
@@ -1154,7 +1235,7 @@ fn configured_cask_scope_runs_nothing_when_no_configured_cask_is_outdated() {
 fn greedy_cask_upgrades_pass_greedy() {
     let (log, _) = run_brew_casks(
         "[brew]\ncask_greedy = true\n",
-        r#"{"formulae":[],"casks":[]}"#,
+        r#"{"formulae":[],"casks":[{"name":"iterm2","installed_versions":"3.4","current_version":"3.5"}]}"#,
         &[],
     );
     assert!(

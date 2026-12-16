@@ -6,6 +6,14 @@ user-facing change bumps the patch version and adds its entry under that
 version's own heading. Entries reference the pull request that introduced them. Earlier history is in the git log and the
 [GitHub releases](https://github.com/jablonkai/manul/releases).
 
+## 0.3.137
+
+### Changed
+
+- Up-to-date runs are faster: `mas`, `code` and `whalebrew` listings are reused
+  by the later steps of a run, and `brew-upgrade` and `brew-casks` no longer
+  run `brew upgrade` when `brew outdated` lists nothing to upgrade (#476).
+
 ## 0.3.136
 
 ### Fixed

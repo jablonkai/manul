@@ -313,6 +313,7 @@ mod tests {
                 chezmoi_done: false,
                 global_skill_issues_reported: false,
                 brew_outdated: None,
+                brew_extras: Default::default(),
                 remote_skill_trees: Default::default(),
             }
         }

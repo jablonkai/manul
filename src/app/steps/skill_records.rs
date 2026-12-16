@@ -218,7 +218,10 @@ pub(crate) fn prune_skills(
         && let Ok(all) = records(state_dir)
     {
         for record in all {
-            if fs::symlink_metadata(&record.dir).is_err() {
+            // Any other error (e.g. permission denied, an unmounted volume)
+            // says nothing about the directory: keep its record.
+            if matches!(fs::symlink_metadata(&record.dir), Err(e) if e.kind() == io::ErrorKind::NotFound)
+            {
                 let _ = fs::remove_file(&record.file);
             }
         }
@@ -365,6 +368,26 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["edited".to_owned(), "outside".to_owned()]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn prune_drops_records_only_of_directories_that_are_gone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path().join("state");
+        let gone = skill(tmp.path(), "gone");
+        record_skill(&gone, None, &state).unwrap();
+        fs::remove_dir_all(&gone).unwrap();
+        // Looking up a path below a regular file fails, but not with NotFound.
+        let unreadable = skill(&tmp.path().join("parent"), "s");
+        record_skill(&unreadable, None, &state).unwrap();
+        fs::remove_dir_all(tmp.path().join("parent")).unwrap();
+        fs::write(tmp.path().join("parent"), "file").unwrap();
+
+        let mut runner = Runner::new(false);
+        prune_skills(&mut runner, tmp.path(), &HashSet::new(), &state);
+        assert!(!record_path(&gone, &state).exists());
+        assert!(record_path(&unreadable, &state).is_file());
     }
 
     #[cfg(unix)]

@@ -248,6 +248,12 @@ pub fn valid_cargo_crate(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
+/// Normalizes a Cargo crate name for comparison: crates.io treats names that
+/// differ only in case or in `-` versus `_` as the same crate.
+pub fn normalize_cargo_name(name: &str) -> String {
+    name.to_ascii_lowercase().replace('_', "-")
+}
+
 /// Splits a `[cargo].tools` entry into its crate name and optional exact
 /// version pin: `name` or `name@MAJOR.MINOR.PATCH[-pre]`. The name must pass
 /// [`valid_cargo_crate`] and the pin must be an exact semver version (digits,

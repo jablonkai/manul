@@ -1,23 +1,30 @@
 use crate::app::App;
 use crate::app::steps::reinstall_needed;
-use crate::config::cargo_tool_spec;
+use crate::config::{cargo_tool_spec, normalize_cargo_name};
 use crate::runner::{have, query};
 use std::collections::HashMap;
 
+/// A crate recorded by `cargo install`, with its name as published.
+#[derive(Debug, PartialEq)]
+struct InstalledCrate {
+    name: String,
+    version: String,
+}
+
 /// Runs the read-only `cargo install --list` query (also during dry-run) and
-/// returns the installed crate names with their versions.
-fn cargo_install_list() -> Result<HashMap<String, String>, String> {
+/// returns the installed crates keyed by normalized name.
+fn cargo_install_list() -> Result<HashMap<String, InstalledCrate>, String> {
     Ok(parse_cargo_install_list(&query(
         "cargo",
         &["install", "--list"],
     )?))
 }
 
-/// Parses `cargo install --list` output into installed crate names mapped to
-/// their versions (without the `v` prefix and build metadata). Crate lines
-/// look like `name v1.2.3:` or `name v1.2.3 (source):`; the indented lines
+/// Parses `cargo install --list` output into installed crates keyed by
+/// [`normalize_cargo_name`], with their versions (without the `v` prefix and
+/// build metadata). Crate lines look like `name v1.2.3:` or `name v1.2.3 (source):`; the indented lines
 /// below them list binaries and are ignored.
-fn parse_cargo_install_list(text: &str) -> HashMap<String, String> {
+fn parse_cargo_install_list(text: &str) -> HashMap<String, InstalledCrate> {
     text.lines()
         .filter(|line| !line.starts_with(char::is_whitespace) && line.trim_end().ends_with(':'))
         .filter_map(|line| {
@@ -25,7 +32,13 @@ fn parse_cargo_install_list(text: &str) -> HashMap<String, String> {
             let name = parts.next()?;
             let version = parts.next()?.trim_end_matches(':').strip_prefix('v')?;
             let version = version.split_once('+').map_or(version, |(v, _)| v);
-            Some((name.to_owned(), version.to_owned()))
+            Some((
+                normalize_cargo_name(name),
+                InstalledCrate {
+                    name: name.to_owned(),
+                    version: version.to_owned(),
+                },
+            ))
         })
         .collect()
 }
@@ -68,7 +81,10 @@ impl App {
                     continue;
                 };
                 let mut args = vec!["install"];
-                let installed_version = installed.get(tool).map(String::as_str);
+                let current = installed.get(&normalize_cargo_name(tool));
+                // cargo and cargo-update match the recorded spelling.
+                let tool = current.map_or(tool, |c| c.name.as_str());
+                let installed_version = current.map(|c| c.version.as_str());
                 match (installed_version, pin) {
                     (None, _) => {}
                     (Some(current), Some(pin)) => {
@@ -145,7 +161,7 @@ mod tests {
         let installed = parse_cargo_install_list(text);
         let mut entries: Vec<_> = installed
             .iter()
-            .map(|(name, version)| (name.as_str(), version.as_str()))
+            .map(|(name, installed)| (name.as_str(), installed.version.as_str()))
             .collect();
         entries.sort_unstable();
         assert_eq!(
@@ -159,9 +175,16 @@ mod tests {
         assert_eq!(
             parse_cargo_install_list("x v1.0.0-rc.1+abc:\n")
                 .get("x")
-                .map(String::as_str),
+                .map(|c| c.version.as_str()),
             Some("1.0.0-rc.1")
         );
         assert!(parse_cargo_install_list("").is_empty());
+        assert_eq!(
+            parse_cargo_install_list("Some_Tool v1.0.0:\n").get("some-tool"),
+            Some(&InstalledCrate {
+                name: "Some_Tool".into(),
+                version: "1.0.0".into(),
+            })
+        );
     }
 }

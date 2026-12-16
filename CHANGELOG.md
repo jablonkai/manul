@@ -6,6 +6,14 @@ user-facing change bumps the patch version and adds its entry under that
 version's own heading. Entries reference the pull request that introduced them. Earlier history is in the git log and the
 [GitHub releases](https://github.com/jablonkai/manul/releases).
 
+## 0.3.118
+
+### Fixed
+
+- `cargo-tools` recognizes an installed crate when `[cargo].tools` spells it
+  with `_` instead of `-` or in a different case, instead of reinstalling it on
+  every run, and rejects two spellings of the same crate as duplicates (#453).
+
 ## 0.3.117
 
 ### Fixed

@@ -1,9 +1,9 @@
 use crate::app::commands::drift::drift_command;
 use crate::app::paths::write_atomic;
 use crate::app::steps::brew::{
-    BrewInventory, PackageAction, brew_item_installed, list_stdout, mas_app_installed,
-    package_argv, short_lower, tap_installed, valid_whalebrew_command, vscode_extension_id,
-    vscode_extension_installed, whalebrew_installed_command,
+    BrewInfoNames, BrewInventory, PackageAction, brew_info_names, brew_item_installed, list_stdout,
+    mas_app_installed, package_argv, short_lower, tap_installed, valid_whalebrew_command,
+    vscode_extension_id, vscode_extension_installed, whalebrew_installed_command,
 };
 use crate::config::{
     Config, USER_CONFIG_TEMPLATE, is_root_key, normalize_legacy_brew_toml, valid_brew_package,
@@ -377,42 +377,18 @@ fn brew_lookup_kind(package: &str) -> BrewKind {
 /// `None` when it matches neither or both, so the caller can confirm it
 /// individually. Returns `None` for JSON that is not the expected shape.
 fn brew_info_batch_kinds(json: &str, packages: &[&str]) -> Option<Vec<Option<BrewKind>>> {
-    let value: serde_json::Value = serde_json::from_str(json).ok()?;
-    let names = |list: &str, keys: &[&str]| -> Option<Vec<Vec<String>>> {
-        Some(
-            value
-                .get(list)?
-                .as_array()?
-                .iter()
-                .map(|entry| {
-                    keys.iter()
-                        .flat_map(|key| match entry.get(*key) {
-                            Some(serde_json::Value::String(s)) => vec![s.as_str()],
-                            Some(serde_json::Value::Array(items)) => {
-                                items.iter().filter_map(serde_json::Value::as_str).collect()
-                            }
-                            _ => Vec::new(),
-                        })
-                        .map(short_lower)
-                        .collect()
-                })
-                .collect(),
-        )
-    };
-    let formulae = names(
-        "formulae",
-        &["name", "full_name", "aliases", "oldnames", "oldname"],
-    )?;
-    let casks = names("casks", &["token", "full_token", "old_tokens"])?;
-    let matches = |entries: &[Vec<String>], key: &str| {
-        entries.iter().any(|all| all.iter().any(|name| name == key))
+    let info = brew_info_names(json)?;
+    let matches = |entries: &[BrewInfoNames], key: &str| {
+        entries
+            .iter()
+            .any(|entry| entry.all.iter().any(|name| name == key))
     };
     Some(
         packages
             .iter()
             .map(|package| {
                 let key = short_lower(package);
-                match (matches(&formulae, &key), matches(&casks, &key)) {
+                match (matches(&info.formulae, &key), matches(&info.casks, &key)) {
                     (true, false) => Some(BrewKind::Formula),
                     (false, true) => Some(BrewKind::Cask),
                     _ => None,

@@ -644,14 +644,20 @@ fn stage_copy(source: &Path, dir: &Path, prefix: &str) -> Result<tempfile::TempP
 /// still open for writing can briefly hold that descriptor, making exec fail
 /// with ETXTBSY, so that is retried briefly.
 fn version_output(binary: &Path) -> std::io::Result<std::process::Output> {
-    let mut attempts = 0;
-    loop {
-        match Command::new(binary)
+    retry_busy(|| {
+        Command::new(binary)
             .arg("--version")
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()
-        {
+    })
+}
+
+/// Repeats `run` for up to a second while it fails with ETXTBSY.
+fn retry_busy<T>(mut run: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    let mut attempts = 0;
+    loop {
+        match run() {
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 20 => {
                 attempts += 1;
                 std::thread::sleep(std::time::Duration::from_millis(50));
@@ -758,16 +764,7 @@ fn handoff_outcome(started: bool, code: Option<i32>) -> HandoffOutcome {
 /// Runs `command` to completion, retrying briefly while a freshly written
 /// executable is still busy (ETXTBSY) from a concurrently forked descriptor.
 fn status_retrying_busy(command: &mut Command) -> std::io::Result<std::process::ExitStatus> {
-    let mut attempts = 0;
-    loop {
-        match command.status() {
-            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 20 => {
-                attempts += 1;
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            result => return result,
-        }
-    }
+    retry_busy(|| command.status())
 }
 
 /// Continues this invocation under the freshly installed binary with the same

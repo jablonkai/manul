@@ -446,6 +446,43 @@ fn project_remove_normalizes_relative_paths_to_deleted_projects() {
 
 #[cfg(unix)]
 #[test]
+fn project_remove_resolves_symlinked_parents_of_deleted_projects() {
+    // GitHub issue #409: entries are stored canonicalized, but a deleted
+    // project was looked up as typed, so a symlinked parent never matched.
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let config = base.join("config");
+    let work = base.join("volume/work");
+    let link = base.join("work");
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    std::os::unix::fs::symlink(&work, &link).unwrap();
+    let registry = config.join("projects");
+
+    // The second entry is not canonical and only matches as written.
+    for entry in [work.join("old"), link.join("old")] {
+        for path in [link.join("old"), "work/old".into()] {
+            fs::write(&registry, format!("{}\n", entry.display())).unwrap();
+            let output = manul()
+                .current_dir(&base)
+                .env("MANUL_CONFIG_DIR", &config)
+                .args(["project", "remove"])
+                .arg(&path)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stdout)
+                    .contains(&format!("removed: {}", entry.display())),
+                "{output:?}"
+            );
+            assert_eq!(fs::read_to_string(&registry).unwrap(), "");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn project_remove_reports_an_unregistered_path() {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();

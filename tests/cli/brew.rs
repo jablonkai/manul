@@ -826,6 +826,36 @@ echo "$*" >> "$MANUL_TEST_LOG"
 
 #[cfg(unix)]
 #[test]
+fn whalebrew_uninstall_rejects_an_option_like_command_name() {
+    // GitHub issue #423: the name comes from `whalebrew list` output.
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let log = dir.path().join("commands.log");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(
+        &bin.join("whalebrew"),
+        "#!/bin/sh\nif [ \"$1\" = list ]; then printf 'COMMAND IMAGE\\n--all whalebrew/one\\n'; exit 0; fi\necho \"$*\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+    let path = config.join("config.toml");
+    let original = "[brew]\nwhalebrew=[\"whalebrew/one\"]\n";
+    fs::write(&path, original).unwrap();
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("PATH", &bin)
+        .args(["brew", "uninstall", "whalebrew", "whalebrew/one"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unexpected command name"));
+    assert!(!log.exists(), "whalebrew uninstall ran");
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+}
+
+#[cfg(unix)]
+#[test]
 fn brew_install_saves_only_user_entries_and_keeps_comments() {
     // GitHub issue #247: saving copied every embedded default into the user
     // file, dropped comments under [brew], and failed on a dotted brew key.

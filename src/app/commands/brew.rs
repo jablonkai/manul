@@ -2,8 +2,8 @@ use crate::app::commands::drift::drift_command;
 use crate::app::paths::write_atomic;
 use crate::app::steps::brew::{
     BrewInventory, PackageAction, brew_item_installed, list_stdout, mas_app_installed,
-    package_argv, short_lower, tap_installed, vscode_extension_id, vscode_extension_installed,
-    whalebrew_installed_command,
+    package_argv, short_lower, tap_installed, valid_whalebrew_command, vscode_extension_id,
+    vscode_extension_installed, whalebrew_installed_command,
 };
 use crate::config::{
     Config, USER_CONFIG_TEMPLATE, is_root_key, normalize_legacy_brew_toml, valid_brew_package,
@@ -174,6 +174,11 @@ fn managed_item_command(
         whalebrew_command = whalebrew_installed_command(package)
             .map_err(|error| format!("error: {error}"))?
             .ok_or_else(|| format!("error: Whalebrew image is not installed: {package}"))?;
+        if !valid_whalebrew_command(&whalebrew_command) {
+            return Err(format!(
+                "error: unexpected command name in `whalebrew list`: {whalebrew_command:?}"
+            ));
+        }
         whalebrew_command.as_str()
     } else if action == PackageAction::Uninstall && kind == "vscode" {
         vscode_extension_id(package)

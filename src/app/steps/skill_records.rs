@@ -67,16 +67,27 @@ pub(crate) fn tree_hash(dir: &Path) -> io::Result<String> {
 }
 
 /// Records the current content of `skill_dir` as what manul last installed.
-pub(crate) fn record_skill(skill_dir: &Path, state_dir: &Path) -> io::Result<()> {
+/// `hash` is its [`tree_hash`] when the caller already has it. A record that
+/// is already up to date is not rewritten.
+pub(crate) fn record_skill(
+    skill_dir: &Path,
+    hash: Option<String>,
+    state_dir: &Path,
+) -> io::Result<()> {
     let Some(shown) = skill_dir.to_str() else {
         return Err(io::Error::other("path is not valid UTF-8"));
     };
-    let hash = tree_hash(skill_dir)?;
+    let hash = match hash {
+        Some(hash) => hash,
+        None => tree_hash(skill_dir)?,
+    };
+    let file = record_path(skill_dir, state_dir);
+    let record = format!("{hash}\n{shown}");
+    if fs::read_to_string(&file).is_ok_and(|current| current == record) {
+        return Ok(());
+    }
     fs::create_dir_all(state_dir)?;
-    fs::write(
-        record_path(skill_dir, state_dir),
-        format!("{hash}\n{shown}"),
-    )
+    fs::write(file, record)
 }
 
 /// One recorded skill directory.
@@ -268,6 +279,30 @@ mod tests {
     }
 
     #[test]
+    fn unchanged_record_is_not_rewritten() {
+        use std::time::{Duration, SystemTime};
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path().join("state");
+        let dir = skill(tmp.path(), "s");
+        record_skill(&dir, None, &state).unwrap();
+        let file = record_path(&dir, &state);
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let handle = fs::OpenOptions::new().write(true).open(&file).unwrap();
+        handle.set_modified(old).unwrap();
+        let modified = || fs::metadata(&file).unwrap().modified().unwrap();
+
+        record_skill(&dir, Some(tree_hash(&dir).unwrap()), &state).unwrap();
+        assert_eq!(modified(), old);
+        // A known hash is used as is; a changed or missing record is written.
+        record_skill(&dir, Some("other".into()), &state).unwrap();
+        assert!(fs::read_to_string(&file).unwrap().starts_with("other\n"));
+        assert_ne!(modified(), old);
+        fs::remove_file(&file).unwrap();
+        record_skill(&dir, None, &state).unwrap();
+        assert!(file.is_file());
+    }
+
+    #[test]
     fn reports_only_recorded_unconfigured_skills() {
         let tmp = tempfile::tempdir().unwrap();
         let state = tmp.path().join("state");
@@ -277,11 +312,11 @@ mod tests {
         let _unrecorded = skill(tmp.path(), "manual");
         let gone = tmp.path().join("gone");
         for dir in [&kept, &dropped, &edited] {
-            record_skill(dir, &state).unwrap();
+            record_skill(dir, None, &state).unwrap();
         }
         fs::create_dir_all(&gone).unwrap();
         fs::write(gone.join("SKILL.md"), "x").unwrap();
-        record_skill(&gone, &state).unwrap();
+        record_skill(&gone, None, &state).unwrap();
         fs::remove_dir_all(&gone).unwrap();
         fs::write(edited.join("SKILL.md"), "local edit").unwrap();
 
@@ -304,7 +339,7 @@ mod tests {
         let edited = skill(&skills, "edited");
         let outside = skill(tmp.path(), "outside");
         for dir in [&dropped, &edited, &outside] {
-            record_skill(dir, &state).unwrap();
+            record_skill(dir, None, &state).unwrap();
         }
         fs::write(edited.join("refs/a.md"), "local edit").unwrap();
 

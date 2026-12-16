@@ -1,4 +1,5 @@
 use crate::app::paths::create_new_file;
+use crate::app::steps::validate_step_config;
 use crate::config::{Config, USER_CONFIG_TEMPLATE};
 use std::path::Path;
 use std::process::Command;
@@ -9,9 +10,17 @@ use std::{env, fs};
 /// which must render from embedded defaults regardless of user config
 /// validity — see `run`).
 pub(crate) fn warn_on_invalid_user_config() {
-    if let Err(e) = Config::load() {
-        eprintln!("warning: {e}");
+    if let Err(e) = Config::load().and_then(|config| validate_step_config(&config)) {
+        warn_invalid(&e);
     }
+}
+
+/// Prints a validation error as a warning, without its own `error: ` prefix.
+fn warn_invalid(error: &str) {
+    eprintln!(
+        "warning: {}",
+        error.strip_prefix("error: ").unwrap_or(error)
+    );
 }
 
 /// Handles the `config` subcommand: `manul config --path` prints the config
@@ -19,8 +28,8 @@ pub(crate) fn warn_on_invalid_user_config() {
 /// template first if missing). Both resolve the config directory directly
 /// (via `resolve_config_dir`) instead of going through `Config::load`'s
 /// strict validation, and `manul config` only warns — never fails — when an
-/// existing file has invalid TOML or an unknown key, so a broken config
-/// remains editable. Any other argument is a usage error.
+/// existing file has invalid TOML, an unknown key or bad `steps`, so a broken
+/// config remains editable. Any other argument is a usage error.
 pub(crate) fn config_command(args: &[String]) -> Result<i32, String> {
     let print_path = match args {
         [] => false,
@@ -46,11 +55,17 @@ pub(crate) fn config_command(args: &[String]) -> Result<i32, String> {
             "error: {} exists but is not a regular file",
             path.display()
         ));
-    } else if let Err(e) = Config::default().apply_file(&path) {
-        eprintln!("warning: {e}");
-        eprintln!(
-            "warning: opening it anyway — fix the error above, or delete the file to regenerate the template"
-        );
+    } else {
+        let mut config = Config::default();
+        if let Err(e) = config
+            .apply_file(&path)
+            .and_then(|()| validate_step_config(&config))
+        {
+            warn_invalid(&e);
+            eprintln!(
+                "warning: opening it anyway — fix the error above, or delete the file to regenerate the template"
+            );
+        }
     }
     let editor = resolve_editor(env::var("VISUAL").ok(), env::var("EDITOR").ok());
     let argv = editor_argv(&editor, &path);

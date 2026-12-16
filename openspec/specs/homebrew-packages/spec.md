@@ -159,12 +159,17 @@ SHALL upgrade only outdated casks listed in `[brew] casks`.
 ### Requirement: Greedy cask upgrades are opt-in
 `[brew] cask_greedy` SHALL be a bool, default `false`. When `true`,
 `brew-casks` and `manul brew update cask PACKAGE` SHALL pass `--greedy` so
-casks that update themselves are upgraded too. A non-bool value SHALL be
+casks that update themselves are upgraded too, and the run's `brew outdated`
+query SHALL pass it so those casks are listed. A non-bool value SHALL be
 rejected when the config loads.
 
 #### Scenario: Greedy enabled
 - **WHEN** `cask_greedy = true` and `brew-casks` runs
 - **THEN** the `brew upgrade --cask` invocation includes `--greedy`
+
+#### Scenario: Greedy with configured scope
+- **WHEN** `cask_greedy = true`, `cask_upgrade = "configured"` and a configured self-updating cask is outdated
+- **THEN** `brew outdated` runs with `--greedy` and `brew-casks` upgrades that cask
 
 #### Scenario: Default
 - **WHEN** `cask_greedy` is unset

@@ -120,6 +120,25 @@ fn cargo_tools_reinstalls_only_when_the_pin_changes() {
 
 #[cfg(unix)]
 #[test]
+fn cargo_tools_match_installed_crates_regardless_of_separator_and_case() {
+    let (output, log) =
+        run_cargo_tools_step("[cargo]\ntools = [\"cargo_edit\"]\n", &[], true, None);
+    assert!(output.status.success());
+    assert_eq!(log, "install --list\ninstall-update cargo-edit\n");
+
+    let (output, log) = run_cargo_tools_step(
+        "[cargo]\ntools = [\"Cargo_Edit@0.13.0\"]\n",
+        &[],
+        true,
+        None,
+    );
+    assert!(output.status.success());
+    assert_eq!(log, "install --list\n");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("already at pinned version"));
+}
+
+#[cfg(unix)]
+#[test]
 fn cargo_tools_update_all_is_opt_in() {
     let (output, log) = run_cargo_tools_step(
         "[cargo]\ntools = [\"cargo-edit\"]\nupdate_all = true\n",

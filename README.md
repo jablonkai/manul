@@ -415,8 +415,10 @@ alone unless `update_all = true`, which additionally runs
 `cargo install-update --all`. `manul init` installs
 [cargo-update](https://github.com/nabijaczleweli/cargo-update) when Cargo
 tools are configured; without it, updates are skipped. Crate names must start
-with an ASCII letter or digit and contain only `[A-Za-z0-9_-]`; unknown
-`[cargo]` keys are rejected. `--dry-run` only queries the installed list.
+with an ASCII letter or digit and contain only `[A-Za-z0-9_-]`; names that differ
+only in case or in `-` versus `_` count as the same crate, so listing both is
+rejected, as are unknown `[cargo]` keys. `--dry-run` only queries the installed
+list.
 
 ### Global npm tools
 

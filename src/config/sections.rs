@@ -1,8 +1,8 @@
 use crate::config::load::{string, strings};
 use crate::config::validate::{
-    XCODE_RUNTIME_PLATFORMS, cargo_tool_spec, normalize_python_name, npm_package_name,
-    uv_tool_name, valid_brew_package, valid_mas_id, valid_sdkman_candidate, validate_chezmoi_repo,
-    validate_xcode_version, xcode_runtime_key,
+    XCODE_RUNTIME_PLATFORMS, cargo_tool_spec, normalize_cargo_name, normalize_python_name,
+    npm_package_name, uv_tool_name, valid_brew_package, valid_mas_id, valid_sdkman_candidate,
+    validate_chezmoi_repo, validate_xcode_version, xcode_runtime_key,
 };
 use crate::config::{CaskUpgradeScope, Config};
 
@@ -107,7 +107,7 @@ impl Config {
                                 "manul: {source}: invalid Cargo crate name '{tool}' in [cargo].tools (must start with A-Z a-z 0-9; allowed characters: A-Z a-z 0-9 _ -; max 64; optionally pinned as name@MAJOR.MINOR.PATCH)"
                             ));
                         };
-                        if !seen.insert(name) {
+                        if !seen.insert(normalize_cargo_name(name)) {
                             return Err(format!(
                                 "manul: {source}: duplicate Cargo crate '{name}' in [cargo].tools"
                             ));
@@ -451,6 +451,8 @@ mod tests {
             "[cargo]\ntools = [\"a;rm\"]",
             "[cargo]\ntools = [\"é\"]",
             "[cargo]\ntools = [\"dup\", \"dup\"]",
+            "[cargo]\ntools = [\"cargo-nextest\", \"cargo_nextest\"]",
+            "[cargo]\ntools = [\"Cargo-Nextest@0.9.72\", \"cargo_nextest\"]",
             long.as_str(),
         ] {
             assert!(Config::default().apply_str(bad, "x").is_err(), "{bad}");

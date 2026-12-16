@@ -15,10 +15,11 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 pub use template::USER_CONFIG_TEMPLATE;
 pub use validate::{
-    XCODE_RUNTIME_PLATFORMS, cargo_tool_spec, normalize_python_name, npm_package_name,
-    parse_xcode_version_file, uv_tool_name, valid_brew_package, valid_cargo_crate, valid_mas_id,
-    valid_sdkman_candidate, validate_chezmoi_repo, validate_flutter_channel,
-    validate_flutter_version, validate_xcode_version, xcode_runtime_key, xcode_version_key,
+    XCODE_RUNTIME_PLATFORMS, cargo_tool_spec, normalize_cargo_name, normalize_python_name,
+    npm_package_name, parse_xcode_version_file, uv_tool_name, valid_brew_package,
+    valid_cargo_crate, valid_mas_id, valid_sdkman_candidate, validate_chezmoi_repo,
+    validate_flutter_channel, validate_flutter_version, validate_xcode_version, xcode_runtime_key,
+    xcode_version_key,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]

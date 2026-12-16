@@ -2,33 +2,45 @@
 
 All notable user-facing changes to `manul` are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and each
-user-facing change bumps the patch version. Entries reference the pull request
-that introduced them. Earlier history is in the git log and the
+user-facing change bumps the patch version and adds its entry under that
+version's own heading. Entries reference the pull request that introduced them. Earlier history is in the git log and the
 [GitHub releases](https://github.com/jablonkai/manul/releases).
 
-## Unreleased
+## 0.3.108
+
+### Fixed
+
+- Reinstall nested-path skills only when their upstream directory changed
+  (its tree SHA at the latest release differs from the installed one) instead
+  of on every run (#388).
+
+## 0.3.107
 
 ### Security
 
 - Update `serde_json` to 1.0.157 (RUSTSEC-2026-0649, -0650, -0659), `rustix`
-  to 1.1.6 (RUSTSEC-2026-0486) and `serde` off the yanked 1.0.229.
+  to 1.1.6 (RUSTSEC-2026-0486) and `serde` off the yanked 1.0.229 (#387).
+
+## 0.3.106
 
 ### Fixed
 
 - The run summary lists only the skills `gh skill update` actually changed
   instead of every installed skill it checked, and omits the update when
-  nothing changed.
-- Keep skills from nested repository paths current (e.g. android/skills'
-  `jetpack-compose/adaptive`): `gh skill update` cannot find them and skipped
-  them with "no skills found", so they are now reinstalled instead.
-- Reinstall such nested-path skills only when their upstream directory changed
-  (its tree SHA at the latest release differs from the installed one) instead
-  of on every run.
+  nothing changed (#386).
+
+## 0.3.105
 
 ### Added
 
 - Document `brew drift` in the README subcommand table and the `VISUAL` /
-  `EDITOR` variables used by `manul config`; add this changelog.
+  `EDITOR` variables used by `manul config`; add this changelog (#384).
+
+### Fixed
+
+- Keep skills from nested repository paths current (e.g. android/skills'
+  `jetpack-compose/adaptive`): `gh skill update` cannot find them and skipped
+  them with "no skills found", so they are now reinstalled instead (#385).
 
 ## 0.3.104
 

@@ -15,6 +15,7 @@ mod prune;
 mod sdkman;
 pub(crate) mod self_update;
 pub(crate) mod skill_records;
+pub(crate) mod skills;
 mod uv;
 mod xcode;
 

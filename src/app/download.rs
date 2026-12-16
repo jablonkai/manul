@@ -1,5 +1,6 @@
+use crate::skills::escape_control;
 use sha2::{Digest, Sha256};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 /// Arguments every `curl` download starts with: ignore the user's `.curlrc`
 /// (`-q`, which curl honours only as the very first argument, so an
@@ -55,6 +56,16 @@ pub(crate) fn fetch_text(url: &str, what: &str, headers: &[&str]) -> Result<Stri
 pub(crate) struct FetchError {
     pub(crate) status: Option<u16>,
     pub(crate) message: String,
+}
+
+/// The reason curl gave on stderr when no HTTP status explains a failure,
+/// escaped for the terminal, or its exit status when it printed nothing.
+fn curl_failure(output: &Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    match stderr.lines().map(str::trim).rfind(|l| !l.is_empty()) {
+        Some(reason) => escape_control(reason),
+        None => output.status.to_string(),
+    }
 }
 
 /// Whether `header` can be written as a quoted curl config value verbatim:
@@ -127,14 +138,21 @@ pub(crate) fn fetch_bytes_with_status(
             Stdio::null()
         })
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| failed(None, format!("could not download {what}: {e}")))?;
     if let (Some(header), Some(mut stdin)) = (secret_header, child.stdin.take()) {
         use std::io::Write;
         // The config is tiny, so writing it before reading the output cannot
         // block on a full pipe; dropping `stdin` closes it.
-        writeln!(stdin, "header = \"{header}\"")
-            .map_err(|e| failed(None, format!("could not download {what}: {e}")))?;
+        let written = writeln!(stdin, "header = \"{header}\"");
+        drop(stdin);
+        if let Err(e) = written {
+            // Reap curl, or it stays a zombie until manul exits.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(failed(None, format!("could not download {what}: {e}")));
+        }
     }
     let output = child
         .wait_with_output()
@@ -143,7 +161,7 @@ pub(crate) fn fetch_bytes_with_status(
     if !output.status.success() {
         let detail = match status {
             Some(code) => format!("HTTP {code}"),
-            None => output.status.to_string(),
+            None => curl_failure(&output),
         };
         return Err(failed(
             status,

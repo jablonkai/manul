@@ -21,6 +21,21 @@ rejected before any command runs.
 - **WHEN** the user config sets `[brew] mas = ["497799835"]`
 - **THEN** the config loads and `brew-install` checks that id against `mas list`
 
+### Requirement: Entries are validated by kind
+Every `[brew]` config entry and `manul brew` argument SHALL be checked for its
+kind before any command runs, and rejected otherwise: formulae and casks
+without `:`, `..` or empty path segments; taps as `USER/REPO`; VS Code
+extensions as `publisher.name[@version]` and never a `.vsix` file; Whalebrew
+images as image references without a URL scheme or `..`.
+
+#### Scenario: Local extension file
+- **WHEN** the config sets `[brew] vscode = ["../../evil.vsix"]`
+- **THEN** loading the config fails and `code` does not run
+
+#### Scenario: Registry with a port
+- **WHEN** the config sets `[brew] whalebrew = ["localhost:5000/tools/wget:1.0"]`
+- **THEN** the config loads
+
 ### Requirement: Tap installed-check is case-insensitive
 `brew-install` SHALL treat a configured tap as installed when `brew tap`
 lists it under any letter case.

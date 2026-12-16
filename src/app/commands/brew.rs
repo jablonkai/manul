@@ -7,7 +7,7 @@ use crate::app::steps::brew::{
 };
 use crate::config::{
     Config, USER_CONFIG_TEMPLATE, is_root_key, normalize_legacy_brew_toml, valid_brew_package,
-    valid_mas_id,
+    valid_brew_tap, valid_mas_id, valid_vscode_extension, valid_whalebrew_image,
 };
 use crate::projects::acquire_lock;
 use crate::runner::have;
@@ -48,10 +48,17 @@ pub(crate) fn brew_command(config: &mut Config, args: &[String]) -> Result<i32, 
     {
         return Err(usage.into());
     }
-    if !valid_brew_package(package) {
+    let valid = match kind {
+        // Reported with their own messages below.
+        "tap" | "mas" => true,
+        "vscode" => valid_vscode_extension(package),
+        "whalebrew" => valid_whalebrew_image(package),
+        _ => valid_brew_package(package),
+    };
+    if !valid {
         return Err(format!("error: invalid package name: {package}"));
     }
-    if kind == "tap" && package.matches('/').count() != 1 {
+    if kind == "tap" && !valid_brew_tap(package) {
         return Err(format!(
             "error: invalid tap name: {package} (use USER/REPO)"
         ));

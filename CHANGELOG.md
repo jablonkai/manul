@@ -6,6 +6,14 @@ user-facing change bumps the patch version and adds its entry under that
 version's own heading. Entries reference the pull request that introduced them. Earlier history is in the git log and the
 [GitHub releases](https://github.com/jablonkai/manul/releases).
 
+## 0.3.142
+
+### Security
+
+- `[brew]` entries and `manul brew` arguments are validated by kind: URLs, `..`
+  and local paths, `.vsix` files and malformed taps are rejected before any
+  tool runs. A config holding such an entry no longer loads (#481).
+
 ## 0.3.141
 
 ### Security

@@ -429,11 +429,51 @@ pub fn normalize_python_name(name: &str) -> String {
     out
 }
 
-pub fn valid_brew_package(s: &str) -> bool {
-    !s.is_empty()
-        && !s.starts_with('-')
+/// Characters and shape shared by every `[brew]` entry: option-safe, no
+/// `..`, and no empty or `.` path segment (so no URL or absolute path).
+pub(crate) fn valid_brew_entry(s: &str) -> bool {
+    !s.starts_with('-')
+        && !s.contains("..")
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || "@+._/:-".contains(c))
+        && s.split('/')
+            .all(|segment| !segment.is_empty() && segment != ".")
+}
+
+/// A formula or cask name, optionally tap-qualified (`python@3.12`,
+/// `user/tap/name`).
+pub fn valid_brew_package(s: &str) -> bool {
+    valid_brew_entry(s) && !s.contains(':')
+}
+
+/// A tap name: exactly `USER/REPO`.
+pub fn valid_brew_tap(s: &str) -> bool {
+    valid_brew_package(s) && s.matches('/').count() == 1
+}
+
+/// A VS Code extension id, optionally pinned: `publisher.name[@version]`. A
+/// `.vsix` suffix is rejected because `code` would install a local file.
+pub fn valid_vscode_extension(s: &str) -> bool {
+    fn identifier(s: &str, extra: &str) -> bool {
+        s.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || extra.contains(c))
+    }
+    let (id, version) = s
+        .split_once('@')
+        .map_or((s, None), |(id, version)| (id, Some(version)));
+    !s.contains("..")
+        && !s.to_ascii_lowercase().ends_with(".vsix")
+        && id
+            .split_once('.')
+            .is_some_and(|(publisher, name)| identifier(publisher, "_-") && identifier(name, "._-"))
+        && version.is_none_or(|version| identifier(version, "+._-"))
+}
+
+/// A Whalebrew Docker image reference such as `whalebrew/wget:1.0` or
+/// `localhost:5000/tools/wget@sha256:...`.
+pub fn valid_whalebrew_image(s: &str) -> bool {
+    valid_brew_entry(s)
 }
 
 /// A Mac App Store id as `mas` lists it: ASCII digits only. App names would
@@ -779,6 +819,85 @@ mod tests {
     fn validates_brew_names() {
         assert!(valid_brew_package("a/b@1"));
         assert!(!valid_brew_package("--oops"));
+        for ok in ["jq", "python@3.12", "gtk+3", "tw93/tap/mole", "font-x_y"] {
+            assert!(valid_brew_package(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "https://example.com/x.rb",
+            "../x",
+            "./x.rb",
+            "/abs/x",
+            "a//b",
+            "a/",
+            "a:b",
+        ] {
+            assert!(!valid_brew_package(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn validates_brew_taps() {
+        for ok in ["tw93/tap", "Homebrew/cask", "user-1/my_repo.x"] {
+            assert!(valid_brew_tap(ok), "{ok}");
+        }
+        for bad in [
+            "tw93",
+            "/repo",
+            "user/",
+            "/",
+            "a/b/c",
+            "../x",
+            "-u/repo",
+            "https://x/y",
+        ] {
+            assert!(!valid_brew_tap(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn validates_vscode_extensions() {
+        for ok in [
+            "editorconfig.editorconfig",
+            "MS-Python.python",
+            "ms-vscode-remote.remote-ssh@0.115.0",
+            "pub.ext@1.2.3-insider",
+            "pub.ext@prerelease",
+            "pub.ext_name.x",
+        ] {
+            assert!(valid_vscode_extension(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "noname",
+            ".name",
+            "pub.",
+            "pub.ext@",
+            "-pub.ext",
+            "../../evil.vsix",
+            "evil.vsix",
+            "evil.VSIX",
+            "pub.ext@1.vsix",
+            "dir/pub.ext",
+            "https://example.com/pub.ext",
+        ] {
+            assert!(!valid_vscode_extension(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn validates_whalebrew_images() {
+        for ok in [
+            "whalebrew/wget",
+            "wget:1.0",
+            "localhost:5000/tools/wget:latest",
+            "ghcr.io/user/tool@sha256:0123abcd",
+        ] {
+            assert!(valid_whalebrew_image(ok), "{ok}");
+        }
+        for bad in ["", "-x", "https://x/y", "../x", "a/../b", "/abs", "a/"] {
+            assert!(!valid_whalebrew_image(bad), "{bad}");
+        }
     }
 
     #[test]

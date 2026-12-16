@@ -2,7 +2,7 @@
 //! in the `[brew]` config. Read-only: nothing is installed, removed or saved.
 
 use crate::app::steps::brew::{list_stdout, parse_vscode_extensions, short_lower};
-use crate::config::{Config, valid_brew_package, valid_mas_id};
+use crate::config::{Config, valid_brew_package, valid_mas_id, valid_vscode_extension};
 use crate::runner::have;
 use std::collections::HashSet;
 
@@ -270,7 +270,8 @@ fn installed(kind: Kind) -> Result<Vec<Entry>, String> {
 fn adopt_command(kind: Kind, entry: &Entry) -> Option<String> {
     let valid = match kind {
         Kind::Mas => valid_mas_id(&entry.id),
-        _ => valid_brew_package(&entry.id),
+        Kind::Vscode => valid_vscode_extension(&entry.id),
+        Kind::Formula | Kind::Cask => valid_brew_package(&entry.id),
     };
     valid.then(|| format!("manul brew install {} {}", kind.install_type(), entry.id))
 }

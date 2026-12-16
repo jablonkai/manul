@@ -215,7 +215,9 @@ Every explicit package type accepts both `TYPE` and `--TYPE` (for example,
 required for taps, Mac App Store apps, VS Code extensions, and Whalebrew
 images. Taps support only `install` (`brew tap`) and `uninstall`
 (`brew untap`) and must be `USER/REPO`. Mac App Store entries must be the
-numeric App Store id shown by `mas list`; app names are rejected.
+numeric App Store id shown by `mas list`; app names are rejected. VS Code
+entries must be `publisher.name[@version]`, and no entry may be a URL or a
+local path.
 
 `manul brew drift` reports what is installed but missing from `[brew]`, so
 the config can catch up with packages installed by hand. It lists formulae

@@ -856,6 +856,58 @@ fn whalebrew_uninstall_rejects_an_option_like_command_name() {
 
 #[cfg(unix)]
 #[test]
+fn malformed_brew_entries_are_rejected_before_running_any_tool() {
+    // GitHub issue #425.
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let log = dir.path().join("commands.log");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    for tool in ["brew", "code", "whalebrew"] {
+        make_executable(
+            &bin.join(tool),
+            "#!/bin/sh\necho \"$0 $*\" >> \"$MANUL_TEST_LOG\"\n",
+        );
+    }
+    let path = config.join("config.toml");
+    let run = |args: &[&str]| {
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("MANUL_TEST_LOG", &log)
+            .env("PATH", &bin)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{args:?} succeeded");
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    for (kind, key, bad) in [
+        ("formula", "brews", "https://example.com/x.rb"),
+        ("cask", "casks", "../evil"),
+        ("tap", "taps", "/repo"),
+        ("tap", "taps", "user/"),
+        ("vscode", "vscode", "../../evil.vsix"),
+        ("whalebrew", "whalebrew", "https://example.com/x"),
+    ] {
+        let _ = fs::remove_file(&path);
+        let stderr = run(&["brew", "install", kind, bad]);
+        assert!(
+            stderr.contains("invalid") && stderr.contains(bad),
+            "{stderr}"
+        );
+        fs::write(&path, format!("[brew]\n{key} = [\"{bad}\"]\n")).unwrap();
+        let stderr = run(&["--only", "brew-install"]);
+        assert!(
+            stderr.contains("invalid") && stderr.contains(bad),
+            "{stderr}"
+        );
+    }
+    assert!(!log.exists(), "a tool ran for an invalid entry");
+}
+
+#[cfg(unix)]
+#[test]
 fn brew_install_saves_only_user_entries_and_keeps_comments() {
     // GitHub issue #247: saving copied every embedded default into the user
     // file, dropped comments under [brew], and failed on a dotted brew key.

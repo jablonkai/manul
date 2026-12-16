@@ -1,8 +1,9 @@
 use crate::config::load::{string, strings};
 use crate::config::validate::{
     XCODE_RUNTIME_PLATFORMS, cargo_tool_spec, normalize_cargo_name, normalize_python_name,
-    npm_package_name, uv_tool_name, valid_brew_package, valid_mas_id, valid_sdkman_candidate,
-    validate_chezmoi_repo, validate_xcode_version, xcode_runtime_key,
+    npm_package_name, uv_tool_name, valid_brew_package, valid_brew_tap, valid_mas_id,
+    valid_sdkman_candidate, valid_vscode_extension, valid_whalebrew_image, validate_chezmoi_repo,
+    validate_xcode_version, xcode_runtime_key,
 };
 use crate::config::{CaskUpgradeScope, Config};
 
@@ -45,18 +46,19 @@ impl Config {
                 _ => {}
             }
             let values = strings(value.clone(), source, key)?;
-            if values.iter().any(|v| !valid_brew_package(v)) {
-                let bad = values.iter().find(|v| !valid_brew_package(v)).unwrap();
-                return Err(format!(
-                    "manul: {source}: invalid Homebrew package name '{bad}'"
-                ));
-            }
-            if key == "mas"
-                && let Some(bad) = values.iter().find(|v| !valid_mas_id(v))
-            {
-                return Err(format!(
-                    "manul: {source}: invalid [brew] mas entry '{bad}'; use the numeric App Store id"
-                ));
+            let (valid, hint): (fn(&str) -> bool, &str) = match key.as_str() {
+                "tap" | "taps" => (valid_brew_tap, "USER/REPO"),
+                "mas" => (valid_mas_id, "the numeric App Store id"),
+                "vscode" => (valid_vscode_extension, "publisher.name[@version]"),
+                "whalebrew" => (valid_whalebrew_image, "a Docker image reference"),
+                _ => (valid_brew_package, ""),
+            };
+            if let Some(bad) = values.iter().find(|v| !valid(v)) {
+                return Err(if hint.is_empty() {
+                    format!("manul: {source}: invalid Homebrew package name '{bad}'")
+                } else {
+                    format!("manul: {source}: invalid [brew] {key} entry '{bad}'; use {hint}")
+                });
             }
             match key.as_str() {
                 "tap" | "taps" => self.brew_taps = values,

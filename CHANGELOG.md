@@ -6,6 +6,13 @@ user-facing change bumps the patch version and adds its entry under that
 version's own heading. Entries reference the pull request that introduced them. Earlier history is in the git log and the
 [GitHub releases](https://github.com/jablonkai/manul/releases).
 
+## 0.3.111
+
+### Fixed
+
+- `manul brew install` no longer loses the new config entry when the list in
+  `config.toml` ends with a `#` comment; it starts a new line instead (#444).
+
 ## 0.3.110
 
 ### Security

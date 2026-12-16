@@ -677,8 +677,27 @@ fn write_brew_config(config: &mut Config) -> Result<(), String> {
         }
     }
     let rendered = doc.to_string();
-    toml::from_str::<toml::Table>(&rendered)
+    let parsed = toml::from_str::<toml::Table>(&rendered)
         .map_err(|e| format!("refusing to write invalid Homebrew configuration: {e}"))?;
+    // Valid TOML can still lack an entry (e.g. one swallowed by a comment).
+    for (keys, values, default, _) in lists {
+        let saved = keys.iter().find_map(|key| parsed.get("brew")?.get(key));
+        let complete = match saved {
+            Some(saved) => saved.as_array().is_some_and(|saved| {
+                saved
+                    .iter()
+                    .map(toml::Value::as_str)
+                    .eq(values.iter().map(|value| Some(value.as_str())))
+            }),
+            None => values == default,
+        };
+        if !complete {
+            return Err(format!(
+                "refusing to write Homebrew configuration: [brew].{} would not match the requested entries",
+                keys[0]
+            ));
+        }
+    }
     write_atomic(&path, rendered.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -741,7 +760,14 @@ fn set_string_array(item: &mut Item, values: &[String]) {
                     && trailing.contains('#')
                     && let Some(cut) = trailing.rfind('\n')
                 {
-                    first_prefix = format!("{}{prefix}", &trailing[..cut]);
+                    // Never continue the comment's line: the new entry
+                    // would become part of the comment.
+                    let separator = if prefix.starts_with('\n') {
+                        prefix.as_str()
+                    } else {
+                        "\n  "
+                    };
+                    first_prefix = format!("{}{separator}", &trailing[..cut]);
                     array.set_trailing(&trailing[cut..]);
                 }
                 for (i, value) in values[kept.len()..].iter().enumerate() {
@@ -1327,6 +1353,31 @@ mod tests {
         assert_eq!(first, second);
         let (_dir, removed) = save_with(&first, |c| c.brew_brews.retain(|b| b != "gh"));
         assert_eq!(removed, text);
+    }
+
+    #[test]
+    fn write_brew_config_appends_after_a_comment_on_a_single_line_array() {
+        // GitHub issue #394: the new entry landed on the comment's line.
+        for text in [
+            "[brew]\nbrews = [\"jq\", # json\n]\n",
+            "[brew]\nbrews = [\"jq\" # json\n]\n",
+            "[brew]\nbrews = [\"git\", \"jq\", # json\n]\n",
+            "[brew]\nbrews = [\"git\", # vcs\n  \"jq\", # json\n]\n",
+        ] {
+            let (_dir, saved) = save_with(text, |c| {
+                c.brew_brews.extend(["fd".to_string(), "gh".to_string()]);
+            });
+            let parsed: toml::Table = toml::from_str(&saved).unwrap();
+            let brews: Vec<_> = parsed["brew"]["brews"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(toml::Value::as_str)
+                .filter(|name| *name != "git")
+                .collect();
+            assert_eq!(brews, ["jq", "fd", "gh"], "{saved}");
+            assert!(saved.contains("# json\n"), "{saved}");
+        }
     }
 
     #[test]

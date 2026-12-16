@@ -132,40 +132,119 @@ pub(crate) type RemoteTree = std::collections::HashMap<String, String>;
 /// Largest `SKILL.md` read back for its recorded tree SHA.
 const SKILL_MD_MAX_BYTES: u64 = 1024 * 1024;
 
-/// The `github-tree-sha` gh recorded in an installed skill's `SKILL.md`
-/// frontmatter, provided it also records `skill_arg` as its `github-path`.
-/// The file may come from an untrusted project, so a symlink, non-file or
-/// oversized one counts as no record (and the skill is reinstalled).
-fn installed_tree_sha(skill_md: &Path, skill_arg: &str) -> Option<String> {
+/// Where an installed skill came from, as gh recorded it in the `metadata`
+/// map of the `SKILL.md` frontmatter. `gh skill update` downloads from this
+/// repository, so it must match the configured one before gh is run.
+#[derive(Debug, Default, PartialEq)]
+struct SkillOrigin {
+    repo: Option<String>,
+    path: Option<String>,
+    tree_sha: Option<String>,
+}
+
+impl SkillOrigin {
+    /// The recorded tree SHA, provided the skill was installed from
+    /// `skill_arg` of `repo`.
+    fn tree_sha_of(self, repo: &str, skill_arg: &str) -> Option<String> {
+        self.is_from(repo, skill_arg)
+            .then_some(self.tree_sha)?
+            .filter(|sha| !sha.is_empty())
+    }
+    /// Whether the skill was installed from `skill_arg` of `repo` on
+    /// github.com. A bare skill name matches the path gh resolved it to.
+    fn is_from(&self, repo: &str, skill_arg: &str) -> bool {
+        let same_repo = self
+            .repo
+            .as_deref()
+            .and_then(|url| url.strip_prefix("https://github.com/"))
+            .is_some_and(|recorded| recorded.eq_ignore_ascii_case(repo));
+        let same_path = self.path.as_deref().is_some_and(|path| {
+            path == skill_arg || (!skill_arg.contains('/') && skills::skill_name(path) == skill_arg)
+        });
+        same_repo && same_path
+    }
+}
+
+/// The origin recorded in an installed `SKILL.md`. The file may come from an
+/// untrusted project, so a symlink, non-file or oversized one counts as no
+/// record (and the skill is reinstalled).
+fn installed_origin(skill_md: &Path) -> Option<SkillOrigin> {
     let meta = fs::symlink_metadata(skill_md).ok()?;
     if !meta.file_type().is_file() || meta.len() > SKILL_MD_MAX_BYTES {
         return None;
     }
-    tree_sha_in(&fs::read_to_string(skill_md).ok()?, skill_arg)
+    origin_in(&fs::read_to_string(skill_md).ok()?)
 }
 
-fn tree_sha_in(skill_md: &str, skill_arg: &str) -> Option<String> {
+/// The literal mapping key a frontmatter line starts with, and its value, or
+/// `None` when the line is not a key manul can read without a YAML parser
+/// (an escaped, explicit, tagged or flow-style key).
+fn yaml_key(line: &str) -> Option<(&str, &str)> {
+    let first = line.chars().next()?;
+    if !(first.is_alphanumeric() || "_\"'".contains(first)) {
+        return None;
+    }
+    let (key, value) = line.split_once(':')?;
+    let key = key.trim_end().trim_matches(['"', '\'']);
+    (!key.contains('\\')).then_some((key, value.trim()))
+}
+
+/// Reads the `github-*` fields from the block gh writes. This is not a YAML
+/// parser: whatever could make gh's parser see another value than this one
+/// (a repeated key, a key hidden by quoting or flow style, or text that only
+/// looks like the `metadata` map) yields `None`, i.e. an unknown origin.
+fn origin_in(skill_md: &str) -> Option<SkillOrigin> {
     let mut lines = skill_md.lines();
     if lines.next()?.trim_end() != "---" {
         return None;
     }
-    let (mut path, mut sha) = (None, None);
+    let mut origin = SkillOrigin::default();
+    let (mut seen_metadata, mut in_metadata) = (false, false);
+    let mut key_indent = None;
     for line in lines.take_while(|l| l.trim_end() != "---") {
-        let field = |key: &str| {
-            line.trim_start()
-                .strip_prefix(key)
-                .map(|v| v.trim().trim_matches('"').to_owned())
+        // Line breaks to YAML, but not to `lines`.
+        if line.contains(['\r', '\u{85}', '\u{2028}', '\u{2029}']) {
+            return None;
+        }
+        let content = line.trim_start_matches(' ');
+        let indent = line.len() - content.len();
+        if content.is_empty() {
+            continue;
+        }
+        let not_a_key = content.starts_with('#') || content == "-" || content.starts_with("- ");
+        if indent == 0 {
+            if not_a_key {
+                continue;
+            }
+            let (key, value) = yaml_key(content)?;
+            in_metadata = key == "metadata";
+            if in_metadata && (std::mem::replace(&mut seen_metadata, true) || !value.is_empty()) {
+                return None;
+            }
+            continue;
+        }
+        if !in_metadata {
+            continue;
+        }
+        let key_indent = *key_indent.get_or_insert(indent);
+        if indent > key_indent || (indent == key_indent && not_a_key) {
+            continue;
+        }
+        if indent < key_indent {
+            return None;
+        }
+        let (key, value) = yaml_key(content)?;
+        let field = match key {
+            "github-repo" => &mut origin.repo,
+            "github-path" => &mut origin.path,
+            "github-tree-sha" => &mut origin.tree_sha,
+            _ => continue,
         };
-        if let Some(v) = field("github-path:") {
-            path = Some(v);
-        } else if let Some(v) = field("github-tree-sha:") {
-            sha = Some(v);
+        if field.replace(value.trim_matches('"').to_owned()).is_some() {
+            return None;
         }
     }
-    (path.as_deref() == Some(skill_arg))
-        .then_some(sha)
-        .flatten()
-        .filter(|s| !s.is_empty())
+    Some(origin)
 }
 
 /// Parses `gh api repos/{repo}/git/trees/{ref}?recursive=1` output into the
@@ -449,7 +528,21 @@ impl App {
                     self.runner.fail(label, reason);
                     continue;
                 }
-                if skill_dir.join("SKILL.md").is_file() {
+                let skill_md = skill_dir.join("SKILL.md");
+                let md_type = fs::symlink_metadata(&skill_md).map(|m| m.file_type());
+                // gh writes through a symlinked SKILL.md, wherever it leads.
+                if md_type.as_ref().is_ok_and(|t| t.is_symlink()) {
+                    let shown = skills::escape_control(&skill_md.display().to_string());
+                    if root.is_some() {
+                        self.runner
+                            .fail(label, format!("refusing {shown}: it is a symlink"));
+                    } else {
+                        self.runner
+                            .skip(label, format!("{shown} is a symlink; left in place"));
+                    }
+                    continue;
+                }
+                if md_type.is_ok_and(|t| t.is_file()) {
                     let recorded = installed_pin(&skill_dir.join(PINNED_VERSION_MARKER));
                     match version {
                         Some(wanted) if recorded.as_deref() == Some(source.as_str()) => {
@@ -463,7 +556,7 @@ impl App {
                         Some(_) => {}
                         // Installed from another repository or path (or pinned
                         // before): reinstall below from the configured source.
-                        None if recorded.is_some_and(|r| r != source) => {}
+                        None if recorded.as_ref().is_some_and(|r| *r != source) => {}
                         // gh cannot rediscover this path to update it: reinstall
                         // only when the upstream directory changed.
                         None if !gh_update_finds(skill_arg) => {
@@ -473,24 +566,36 @@ impl App {
                                 continue;
                             }
                         }
-                        // Same source, or installed before manul recorded one:
-                        // unpinned skills are kept current by `gh skill update`.
+                        // Same source as far as the marker tells: unpinned
+                        // skills are kept current by `gh skill update`, which
+                        // downloads from the repository named in SKILL.md.
+                        // gh drops the marker when it updates a skill, and a
+                        // project may ship a forged one, so in both cases
+                        // SKILL.md itself must name the configured source;
+                        // otherwise reinstall below.
                         None => {
+                            let verified = (root.is_none() && recorded.is_some())
+                                || installed_origin(&skill_md)
+                                    .is_some_and(|origin| origin.is_from(repo, skill_arg));
                             match (linked_skill_dir(skill_dir, name, targets), &target.dir) {
                                 (Some((reason, true)), _) => {
                                     self.runner.skip_without_summary(label, reason);
+                                    continue;
                                 }
-                                (Some((reason, false)), _) => self.runner.skip(label, reason),
-                                (None, Some(dir)) => {
+                                (Some((reason, false)), _) => {
+                                    self.runner.skip(label, reason);
+                                    continue;
+                                }
+                                (None, Some(dir)) if verified => {
                                     queue_update(updates, &target.agent, dir, name);
                                     self.runner.skip_without_summary(
                                         label,
                                         "already installed, will update",
                                     );
+                                    continue;
                                 }
-                                (None, None) => {}
+                                _ => {}
                             }
-                            continue;
                         }
                     }
                 }
@@ -541,7 +646,9 @@ impl App {
     /// its upstream directory (same tree SHA). Any unknown answer (no
     /// recorded SHA, failed query) means it is reinstalled.
     fn nested_skill_current(&mut self, repo: &str, skill_arg: &str, skill_dir: &Path) -> bool {
-        let Some(installed) = installed_tree_sha(&skill_dir.join("SKILL.md"), skill_arg) else {
+        let Some(installed) = installed_origin(&skill_dir.join("SKILL.md"))
+            .and_then(|origin| origin.tree_sha_of(repo, skill_arg))
+        else {
             return false;
         };
         self.remote_skill_trees
@@ -1131,21 +1238,73 @@ mod tests {
     }
 
     #[test]
-    fn tree_sha_in_reads_gh_frontmatter_for_the_same_path() {
-        let md = "---\ndescription: x\nmetadata:\n    github-path: jetpack-compose/adaptive\n    github-tree-sha: fe06\n---\nbody\ngithub-tree-sha: later\n";
+    fn tree_sha_is_read_for_the_same_repository_and_path_only() {
+        let md = "---\ndescription: x\nmetadata:\n    github-path: jetpack-compose/adaptive\n    github-repo: https://github.com/android/skills\n    github-tree-sha: fe06\n---\nbody\ngithub-tree-sha: later\n";
+        let sha = |md: &str, repo: &str, path: &str| origin_in(md)?.tree_sha_of(repo, path);
         assert_eq!(
-            tree_sha_in(md, "jetpack-compose/adaptive").as_deref(),
+            sha(md, "android/skills", "jetpack-compose/adaptive").as_deref(),
             Some("fe06")
         );
-        assert_eq!(tree_sha_in(md, "camera/camerax"), None);
+        assert_eq!(sha(md, "android/skills", "camera/camerax"), None);
+        assert_eq!(sha(md, "evil/skills", "jetpack-compose/adaptive"), None);
         assert_eq!(
-            tree_sha_in("github-path: a/b\ngithub-tree-sha: 1\n", "a/b"),
+            sha(&md[4..], "android/skills", "jetpack-compose/adaptive"),
             None
         );
-        assert_eq!(
-            tree_sha_in("---\ngithub-path: a/b\n---\ngithub-tree-sha: 1\n", "a/b"),
-            None
-        );
+    }
+
+    #[test]
+    fn skill_origin_must_name_the_configured_source() {
+        let origin = |repo: &str, path: &str| SkillOrigin {
+            repo: Some(repo.into()),
+            path: Some(path.into()),
+            tree_sha: None,
+        };
+        let installed = origin("https://github.com/O/r", "skills/a");
+        assert!(installed.is_from("o/r", "skills/a"));
+        assert!(installed.is_from("o/r", "a"), "gh resolved a bare name");
+        assert!(!installed.is_from("o/r", "other/a"));
+        assert!(!installed.is_from("o/r", "b"));
+        assert!(!installed.is_from("o/r2", "skills/a"));
+        for url in [
+            "https://evil.com/o/r",
+            "https://github.com.evil.com/o/r",
+            "https://github.com/evil/o/r",
+            "o/r",
+            "",
+        ] {
+            assert!(!origin(url, "skills/a").is_from("o/r", "skills/a"), "{url}");
+        }
+        assert!(!SkillOrigin::default().is_from("o/r", "skills/a"));
+    }
+
+    #[test]
+    fn ambiguous_frontmatter_has_no_trusted_origin() {
+        // Each of these shows the trusted repository to a line-based reader
+        // while YAML (and so gh) could see another one.
+        let good = "    github-path: skills/a\n    github-repo: https://github.com/o/r\n";
+        let trusted = |frontmatter: &str| {
+            origin_in(&format!("---\n{frontmatter}---\n"))
+                .is_some_and(|origin| origin.is_from("o/r", "skills/a"))
+        };
+        assert!(trusted(&format!(
+            "allowed-tools:\n- Bash\ndescription: |\n  metadata:\n    github-repo: x\n\n  x\nmetadata:\n    author: me\n{good}    nested:\n        github-repo: x\nname: a\n"
+        )));
+        let evil = "https://github.com/evil/r";
+        for bad in [
+            format!("metadata:\n{good}    github-repo: {evil}\n"),
+            format!("metadata:\n{good}    \"github-repo\": {evil}\n"),
+            format!("metadata:\n{good}    \"github\\x2drepo\": {evil}\n"),
+            format!("metadata:\n{good}    ? github-repo\n    : {evil}\n"),
+            format!("metadata:\n{good}metadata:\n    github-repo: {evil}\n"),
+            format!("metadata: {{github-repo: {evil}}}\nother:\n{good}"),
+            format!("x: \"\nmetadata:\n{good}    \"\n\"metad\\x61ta\": {{github-repo: {evil}}}\n"),
+            format!("{{metadata: {{github-repo: {evil}}}, x: \"\nmetadata:\n{good}    \"}}\n"),
+            format!("metadata:\n{good}x: y\r\"metad\\x61ta\": {{github-repo: {evil}}}\n"),
+            format!("other:\n{good}"),
+        ] {
+            assert!(!trusted(&bad), "{bad}");
+        }
     }
 
     #[test]

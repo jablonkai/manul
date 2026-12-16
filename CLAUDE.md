@@ -30,6 +30,13 @@ cargo run -- --list
   summaries.
 - `src/skills.rs`: skill validation, deduplication, grouping and agent mapping.
 
+Adding a step touches five places: a `Step` entry in `STEPS` and a matching arm
+in `App::run_step` (both in `src/app/steps/mod.rs`), an entry in
+`default_steps()` (`src/config/defaults.rs`), which sets the real execution
+order and default enablement, the mirrored list in `config.example.toml`, and
+README's `## Steps` section. A step missing from the configured list runs after
+all listed ones.
+
 `config.local.toml` is embedded with `include_str!`; an installed binary must
 not depend on repository files.
 

@@ -487,6 +487,19 @@ mod tests {
     }
 
     #[test]
+    fn default_steps_cover_every_registered_step() {
+        let config = Config::default();
+        validate_step_config(&config).unwrap();
+        for step in STEPS {
+            assert!(
+                config.steps.iter().any(|s| s.id == step.id),
+                "{} is missing from default_steps()",
+                step.id
+            );
+        }
+    }
+
+    #[test]
     fn android_step_skips_once_when_cli_is_missing() {
         let mut runner = Runner::new(true);
         android_update(&mut runner, false);

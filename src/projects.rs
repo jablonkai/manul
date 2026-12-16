@@ -332,6 +332,13 @@ impl Registry {
             Ok(true)
         })
     }
+    /// Registered paths that [`Registry::prune`] would remove. Only reads:
+    /// nothing is locked, created or written.
+    pub fn missing(&self) -> Result<Vec<PathBuf>, String> {
+        let mut entries = self.entries()?;
+        entries.retain(|p| !p.is_dir());
+        Ok(entries)
+    }
     pub fn prune(&self) -> Result<Vec<PathBuf>, String> {
         self.ensure_dir()?;
         self.with_lock(|| {

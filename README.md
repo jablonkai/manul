@@ -78,7 +78,10 @@ when the config disables them.
 | `config [--path]` | Create and edit the user config, or print its path. |
 | `brew install\|update\|uninstall [--]TYPE PACKAGE` | Manage a configured Homebrew/companion package. |
 | `brew drift` | Report installed packages missing from `[brew]`. |
-| `project add\|remove\|list\|prune\|init\|refresh [PATH]` | Manage the project registry and project skills. |
+| `project add\|remove\|init [PATH]` | Manage the project registry. |
+| `project list` | List registered projects. |
+| `project prune [-n]` | Unregister projects whose directory is missing. |
+| `project refresh [-n] [PATH]` | Install and update a registered project's skills. |
 | `project hooks [-n] [--all \| PATH]` | Install pre-commit hooks in registered projects. |
 | `pins` | Print current SHA-256 checksums for `pin_sha256`. |
 | `agents prune [-n]` | Remove orphaned synced agents. |
@@ -622,9 +625,9 @@ an error rather than one joined word as in Bash, so write a pinned skill as
 manul project init [PATH]
 manul project add [PATH]
 manul project list
-manul project refresh [PATH]
+manul project refresh [--dry-run] [PATH]
 manul project remove [PATH]
-manul project prune
+manul project prune [--dry-run]
 manul project hooks [--dry-run] [--all | PATH]
 ```
 

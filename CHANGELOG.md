@@ -6,6 +6,13 @@ user-facing change bumps the patch version and adds its entry under that
 version's own heading. Entries reference the pull request that introduced them. Earlier history is in the git log and the
 [GitHub releases](https://github.com/jablonkai/manul/releases).
 
+## 0.3.129
+
+### Added
+
+- `manul project prune` and `manul project refresh` accept `-n` / `--dry-run`
+  to preview the projects or skill commands without changing anything (#466).
+
 ## 0.3.128
 
 ### Security

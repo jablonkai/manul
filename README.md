@@ -891,7 +891,8 @@ which someone able to rewrite release assets cannot forge; an attestation
 signed by any other workflow of the repository is rejected. A
 failed attestation check fails the step without installing anything. It is
 reported as not verified, and the binary is installed on its SHA-256 alone,
-only when there is no authenticated `gh` (the metadata was read with curl) or
+only when `gh` is not installed or has no valid login (the metadata was read
+with curl, and a warning is printed before the download) or
 when `manul_repo` is private, where `release.yml` cannot publish attestations.
 Without such an asset it
 falls back to building with Cargo (skipped when cargo is not installed): a
@@ -909,11 +910,14 @@ is updated (and backed up as `<target>.bak` beside it) and the link is kept;
 the running binary counts as installed when both paths resolve to the same
 file. Temporary files are removed on every path. The release is looked up
 with `gh api` when `gh` is installed and authenticated, so a private
-`manul_repo` works; otherwise the GitHub API is queried with curl, sending
+`manul_repo` works; when `gh` is missing, not logged in or its login is
+rejected (HTTP 401), the GitHub API is queried with curl instead, sending
 `GH_TOKEN` or `GITHUB_TOKEN` (when set) as an `Authorization` header through
 curl's stdin config, never on the command line. A 404 (private repository
 without access, or no published release) skips the step with a hint about
-`gh auth login` / the token. Malformed release metadata, other API errors,
+`gh auth login` / the token. Any other `gh` failure (rate limit, outage,
+network) fails the step rather than falling back to a download whose build
+provenance cannot be verified. Malformed release metadata, other API errors,
 download, checksum, build or verification failures, and staging, backup, or activation errors fail
 the step and leave the installed binary untouched. To
 roll back, run `manul self rollback` (`-n`/`--dry-run` only reports): it

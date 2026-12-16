@@ -6,6 +6,15 @@ user-facing change bumps the patch version and adds its entry under that
 version's own heading. Entries reference the pull request that introduced them. Earlier history is in the git log and the
 [GitHub releases](https://github.com/jablonkai/manul/releases).
 
+## 0.3.126
+
+### Security
+
+- Self-update no longer falls back to a download without build-provenance
+  verification when an installed, logged-in `gh` fails (rate limit, outage,
+  network): the step fails instead. Without `gh` or a valid login it still
+  uses curl, now with a warning that names the reason (#463).
+
 ## 0.3.125
 
 ### Fixed

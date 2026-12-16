@@ -671,15 +671,14 @@ fn typed_uninstall_keeps_config_entry_when_installed_probe_fails() {
     let log = dir.path().join("commands.log");
     fs::create_dir_all(&bin).unwrap();
     fs::create_dir_all(&config).unwrap();
-    for tool in ["mas", "code"] {
+    for tool in ["brew", "mas", "code", "whalebrew"] {
         make_executable(
             &bin.join(tool),
             &format!("#!/bin/sh\nprintf '{tool} %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\nexit 1\n"),
         );
     }
     let path = config.join("config.toml");
-    let original =
-        "[brew]\ntaps=[]\nbrews=[]\ncasks=[]\nmas=[\"497799835\"]\nvscode=[\"publisher.one\"]\n";
+    let original = "[brew]\ntaps=[\"user/tap\"]\nbrews=[]\ncasks=[]\nmas=[\"497799835\"]\nvscode=[\"publisher.one\"]\nwhalebrew=[\"whalebrew/one\"]\n";
     fs::write(&path, original).unwrap();
 
     for (args, probe) in [
@@ -687,6 +686,12 @@ fn typed_uninstall_keeps_config_entry_when_installed_probe_fails() {
         (
             ["brew", "uninstall", "vscode", "publisher.one"],
             "code --list-extensions",
+        ),
+        // GitHub issue #395: the same for `brew tap` and `whalebrew list`.
+        (["brew", "uninstall", "tap", "user/tap"], "brew tap"),
+        (
+            ["brew", "uninstall", "whalebrew", "whalebrew/one"],
+            "whalebrew list",
         ),
     ] {
         let output = manul()
@@ -711,6 +716,7 @@ fn typed_uninstall_keeps_config_entry_when_installed_probe_fails() {
     assert_eq!(fs::read_to_string(&path).unwrap(), original);
     let commands = fs::read_to_string(log).unwrap();
     assert!(!commands.contains("uninstall"), "{commands}");
+    assert!(!commands.contains("untap"), "{commands}");
 }
 
 #[cfg(unix)]

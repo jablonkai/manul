@@ -2,7 +2,8 @@ use crate::app::commands::drift::drift_command;
 use crate::app::paths::write_atomic;
 use crate::app::steps::brew::{
     BrewInventory, PackageAction, brew_item_installed, list_stdout, mas_app_installed,
-    package_argv, short_lower, vscode_extension_installed, whalebrew_installed_command,
+    package_argv, short_lower, tap_installed, vscode_extension_installed,
+    whalebrew_installed_command,
 };
 use crate::config::{
     Config, USER_CONFIG_TEMPLATE, is_root_key, normalize_legacy_brew_toml, valid_brew_package,
@@ -136,18 +137,25 @@ pub(crate) fn brew_command(config: &mut Config, args: &[String]) -> Result<i32, 
     Ok(0)
 }
 
-/// Whether `package` is installed; a failed `mas list` /
-/// `code --list-extensions` probe is an error rather than "not installed".
+/// Whether `package` is installed; a failed `brew tap`, `mas list`,
+/// `code --list-extensions` or `whalebrew list` probe is an error rather than
+/// "not installed".
 fn managed_item_installed(kind: &str, package: &str) -> Result<bool, String> {
     let probe = match kind {
         "auto" => return Ok(brew_item_installed("package", package)),
-        "tap" | "brew" | "cask" => return Ok(brew_item_installed(kind, package)),
+        "brew" | "cask" => return Ok(brew_item_installed(kind, package)),
+        "tap" => (tap_installed(package), "brew tap"),
         "mas" => (mas_app_installed(package), "mas list"),
         "vscode" => (
             vscode_extension_installed(package),
             "code --list-extensions",
         ),
-        "whalebrew" => return Ok(whalebrew_installed_command(package).is_some()),
+        "whalebrew" => (
+            whalebrew_installed_command(package)
+                .ok()
+                .map(|command| command.is_some()),
+            "whalebrew list",
+        ),
         _ => return Ok(false),
     };
     probe.0.ok_or_else(|| {
@@ -173,6 +181,7 @@ fn managed_item_command(
     let whalebrew_command;
     let package = if action == PackageAction::Uninstall && kind == "whalebrew" {
         whalebrew_command = whalebrew_installed_command(package)
+            .map_err(|error| format!("error: {error}"))?
             .ok_or_else(|| format!("error: Whalebrew image is not installed: {package}"))?;
         whalebrew_command.as_str()
     } else if action == PackageAction::Uninstall && kind == "vscode" {

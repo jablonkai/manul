@@ -46,7 +46,12 @@ pub(crate) fn select_flutter_release(
             "latest stable Flutter release".to_owned(),
             releases
                 .iter()
-                .filter(|r| field(r, "hash") == Some(hash))
+                // A beta promoted unchanged to stable is listed under both
+                // channels with the same hash.
+                .filter(|r| {
+                    field(r, "hash") == Some(hash)
+                        && field(r, "channel").is_none_or(|c| c == "stable")
+                })
                 .collect(),
         )
     } else {
@@ -262,6 +267,18 @@ mod tests {
         assert!(r.url.ends_with("flutter_macos_arm64_3.24.3-stable.zip"));
         // Manifest checksums are normalized to shasum's lowercase output.
         assert_eq!(r.sha256, "a".repeat(64));
+    }
+
+    #[test]
+    fn flutter_release_latest_stable_ignores_a_beta_with_the_same_hash() {
+        let sha = "1".repeat(64);
+        let manifest = format!(
+            r#"{{"base_url":"https://x","current_release":{{"stable":"h"}},"releases":[
+                {{"hash":"h","channel":"beta","version":"2.0.0.pre","archive":"beta.zip","sha256":"{sha}"}},
+                {{"hash":"h","channel":"stable","version":"2.0.0","archive":"stable.zip","sha256":"{sha}"}}]}}"#
+        );
+        let r = select_flutter_release(&manifest, "", "x64", "zip").unwrap();
+        assert_eq!(r.url, "https://x/stable.zip");
     }
 
     #[test]

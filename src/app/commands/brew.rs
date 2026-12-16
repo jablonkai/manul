@@ -361,13 +361,8 @@ fn brew_info_kind(json: &str) -> BrewKind {
 /// Queries Homebrew metadata for `package`'s real type, regardless of
 /// whether it is currently installed.
 fn brew_lookup_kind(package: &str) -> BrewKind {
-    let Ok(output) = Command::new("brew")
-        .args(["info", "--json=v2", package])
-        .output()
-    else {
-        return BrewKind::Unresolved;
-    };
-    brew_info_kind(&String::from_utf8_lossy(&output.stdout))
+    list_stdout("brew", &["info", "--json=v2", package])
+        .map_or(BrewKind::Unresolved, |json| brew_info_kind(&json))
 }
 
 /// Classifies each of `packages` from one batched

@@ -1,5 +1,29 @@
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn claude_md_sync_reports_the_exit_status_of_a_silent_gh_failure() {
+    // GitHub issue #414: the failure had an empty detail.
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(&bin.join("gh"), "#!/bin/sh\nexit 4\n");
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("PATH", &bin)
+        .args(["--only", "claude-md"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("gh api exited with exit status: 4"),
+        "{stdout}"
+    );
+}
+
 #[test]
 fn reports_cargo_package_version() {
     let output = manul().arg("--version").output().unwrap();

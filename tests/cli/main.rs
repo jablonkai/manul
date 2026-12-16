@@ -18,6 +18,7 @@ mod sdkman;
 mod self_rollback;
 mod self_update;
 mod self_update_branches;
+mod tools;
 mod uv;
 mod xcode;
 

@@ -105,6 +105,7 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
         chezmoi_done: handoff.done.chezmoi_done,
         global_skill_issues_reported: false,
         brew_outdated: None,
+        brew_extras: Default::default(),
         remote_skill_trees: Default::default(),
     };
     // Like a failed step, a registry error is recorded for the summary but
@@ -174,6 +175,9 @@ struct App {
     /// `brew-update`, `brew-upgrade` and `brew-casks`; `Some(None)` records
     /// a failed query.
     brew_outdated: Option<Option<steps::brew::BrewOutdated>>,
+    /// Successful `mas`/`code`/`whalebrew` listings by kind, kept until
+    /// `brew-install` installs something of that kind.
+    brew_extras: std::collections::HashMap<String, steps::brew::ExtraInventory>,
     /// Tree SHAs of every directory path in a skill repository at the ref
     /// `gh skill install` would use, queried at most once per repository and
     /// run; `None` records a failed query.

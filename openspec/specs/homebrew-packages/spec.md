@@ -62,9 +62,22 @@ query.
 - **WHEN** `brew-update`, `brew-upgrade` and `brew-casks` all run
 - **THEN** `brew outdated` is invoked exactly once
 
+#### Scenario: Nothing outdated
+- **WHEN** the query succeeds and lists no unpinned outdated formula or cask
+- **THEN** `brew-upgrade` or `brew-casks` runs no `brew upgrade` and the summary reports nothing outdated
+
 #### Scenario: Upgrade without update
 - **WHEN** only `brew-upgrade` runs
 - **THEN** it queries `brew outdated` itself, once
+
+### Requirement: Companion listings are queried once per run
+A run SHALL query each of `mas list`, `code --list-extensions` and
+`whalebrew list` at most once, unless `brew-install` installed an item of
+that kind in between or the earlier listing failed.
+
+#### Scenario: Nothing to install
+- **WHEN** `brew-install` and `brew-mas` run and every configured app is installed
+- **THEN** `mas list` is invoked exactly once
 
 ### Requirement: Pinned formulae are reported as pinned
 Outdated pinned formulae SHALL appear in the final summary as pinned and not
@@ -165,7 +178,7 @@ other value or type SHALL be rejected when the config loads. With `"all"`,
 SHALL upgrade only outdated casks listed in `[brew] casks`.
 
 #### Scenario: Default scope
-- **WHEN** `cask_upgrade` is unset and `brew-casks` runs
+- **WHEN** `cask_upgrade` is unset, a cask is outdated and `brew-casks` runs
 - **THEN** `brew upgrade --cask` runs without a package list
 
 #### Scenario: Configured scope
@@ -188,7 +201,7 @@ query SHALL pass it so those casks are listed. A non-bool value SHALL be
 rejected when the config loads.
 
 #### Scenario: Greedy enabled
-- **WHEN** `cask_greedy = true` and `brew-casks` runs
+- **WHEN** `cask_greedy = true`, a cask is outdated and `brew-casks` runs
 - **THEN** the `brew upgrade --cask` invocation includes `--greedy`
 
 #### Scenario: Greedy with configured scope

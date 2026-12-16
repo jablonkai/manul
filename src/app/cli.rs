@@ -129,7 +129,7 @@ fn expand_alias(items: Vec<String>) -> Vec<String> {
 
 pub(crate) fn usage(config: &Config) {
     println!(
-        "Usage: manul [options] [step-id ...]\n\nOptions:\n  -h, --help\n  -V, --version\n  -n, --dry-run\n  -l, --list\n  -o, --only IDS\n  -s, --skip IDS\n\nSubcommands:\n  init [--chezmoi-repo REPO]\n  project add|remove|list|prune|init|refresh [PATH]\n  project hooks [-n|--dry-run] [--all | PATH]\n  brew install|update|uninstall [--]TYPE PACKAGE\n    TYPE: brew|formula|cask|tap|mas|vscode|whalebrew\n  brew drift\n  config [--path]\n  pins\n  agents prune [-n|--dry-run]\n  skills prune [-n|--dry-run]\n  self rollback [-n|--dry-run]\n\nAvailable steps:"
+        "Usage: manul [options] [step-id ...]\n\nOptions:\n  -h, --help\n  -V, --version\n  -n, --dry-run\n  -l, --list\n  -o, --only IDS\n  -s, --skip IDS\n\nSubcommands:\n  init [--chezmoi-repo REPO]\n  project add|remove|init [PATH]\n  project list\n  project prune [-n|--dry-run]\n  project refresh [-n|--dry-run] [PATH]\n  project hooks [-n|--dry-run] [--all | PATH]\n  brew install|update|uninstall [--]TYPE PACKAGE\n    TYPE: brew|formula|cask|tap|mas|vscode|whalebrew\n  brew drift\n  config [--path]\n  pins\n  agents prune [-n|--dry-run]\n  skills prune [-n|--dry-run]\n  self rollback [-n|--dry-run]\n\nAvailable steps:"
     );
     list_steps(config);
 }

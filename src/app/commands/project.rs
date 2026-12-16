@@ -1,4 +1,5 @@
 use crate::app::App;
+use crate::app::commands::parse_dry_run;
 use crate::app::paths::create_new_file;
 use crate::config::Config;
 use crate::projects;
@@ -8,28 +9,36 @@ use std::path::{Component, Path, PathBuf};
 use std::{env, fs};
 
 pub(crate) fn project_command(config: &Config, args: &[String]) -> Result<i32, String> {
-    if args.first().map(String::as_str) == Some("hooks") {
-        return project_hooks_command(config, &args[1..]);
+    match args.first().map(String::as_str) {
+        Some("hooks") => return project_hooks_command(config, &args[1..]),
+        Some("prune") => return project_prune_command(config, &args[1..]),
+        Some("refresh") => return project_refresh_command(config, &args[1..]),
+        _ => {}
     }
     let usage = || {
-        format!(
-            "usage: manul project add|remove|list|prune|init|refresh [PATH]\n       {PROJECT_HOOKS_USAGE}"
-        )
+        [
+            "usage: manul project add|remove|init [PATH]",
+            "usage: manul project list",
+            PROJECT_PRUNE_USAGE,
+            PROJECT_REFRESH_USAGE,
+            PROJECT_HOOKS_USAGE,
+        ]
+        .join("\n")
     };
     let (action, path) = match args {
         [action] => (action.as_str(), None),
         [action, path] => (action.as_str(), Some(path)),
         _ => return Err(usage()),
     };
-    // Resolved lazily so `list` and `prune` never depend on the working
-    // directory, which may have been deleted.
+    // Resolved lazily so `list` never depends on the working directory,
+    // which may have been deleted.
     let supplied = || match path {
         Some(path) => Ok(PathBuf::from(path)),
         None => env::current_dir().map_err(|e| e.to_string()),
     };
     let registry = Registry::new(config);
     match action {
-        "list" | "prune" if path.is_some() => return Err(usage()),
+        "list" if path.is_some() => return Err(usage()),
         "list" => {
             for path in registry.entries()? {
                 println!(
@@ -41,16 +50,6 @@ pub(crate) fn project_command(config: &Config, args: &[String]) -> Result<i32, S
                         "  (missing — run 'manul project prune')"
                     }
                 );
-            }
-        }
-        "prune" => {
-            let removed = registry.prune()?;
-            if removed.is_empty() {
-                println!("nothing to prune");
-            } else {
-                for p in removed {
-                    println!("pruned: {}", p.display());
-                }
             }
         }
         "add" | "init" => {
@@ -102,39 +101,89 @@ pub(crate) fn project_command(config: &Config, args: &[String]) -> Result<i32, S
             eprintln!("not registered: {}", root.display());
             return Ok(1);
         }
-        "refresh" => {
-            let supplied = supplied()?;
-            let start = supplied
-                .canonicalize()
-                .map_err(|_| format!("error: no such directory: {}", supplied.display()))?;
-            // The registry is the trust boundary: an unregistered project's
-            // .manul.conf must never get its skills installed.
-            let root =
-                projects::registered_root(&start, &registry.entries()?).ok_or_else(|| {
-                    format!(
-                        "error: {} is not a registered project (see 'manul project add')",
-                        supplied.display()
-                    )
-                })?;
-            let mut app = App {
-                config: config.clone(),
-                runner: Runner::new(false),
-                brew_checked: false,
-                self_updated: false,
-                xcode_done: false,
-                chezmoi_done: false,
-                global_skill_issues_reported: false,
-                brew_outdated: None,
-                remote_skill_trees: Default::default(),
-            };
-            let p = projects::load(&root)?;
-            app.install_skills(false, Some((&root, &p)));
-            app.runner.summary();
-            return Ok(i32::from(app.runner.failed));
-        }
         _ => return Err(usage()),
     }
     Ok(0)
+}
+
+const PROJECT_PRUNE_USAGE: &str = "usage: manul project prune [-n|--dry-run]";
+
+/// `manul project prune`: drops registered projects whose directory is gone.
+fn project_prune_command(config: &Config, args: &[String]) -> Result<i32, String> {
+    let registry = Registry::new(config);
+    let (prefix, paths) = if parse_dry_run(args, PROJECT_PRUNE_USAGE)? {
+        ("[dry-run] would prune", registry.missing()?)
+    } else {
+        ("pruned", registry.prune()?)
+    };
+    if paths.is_empty() {
+        println!("nothing to prune");
+    }
+    for path in paths {
+        println!("{prefix}: {}", path.display());
+    }
+    Ok(0)
+}
+
+const PROJECT_REFRESH_USAGE: &str = "usage: manul project refresh [-n|--dry-run] [PATH]";
+
+fn parse_refresh_args(args: &[String]) -> Result<(bool, Option<PathBuf>), String> {
+    let mut dry_run = false;
+    let mut path = None;
+    for arg in args {
+        match arg.as_str() {
+            "-n" | "--dry-run" => dry_run = true,
+            a if a.starts_with('-') => {
+                return Err(format!(
+                    "error: unknown option {a}\n{PROJECT_REFRESH_USAGE}"
+                ));
+            }
+            _ if path.is_some() => {
+                return Err(format!(
+                    "error: only one PATH allowed\n{PROJECT_REFRESH_USAGE}"
+                ));
+            }
+            _ => path = Some(PathBuf::from(arg)),
+        }
+    }
+    Ok((dry_run, path))
+}
+
+/// `manul project refresh`: installs and updates the skills of one registered
+/// project (PATH, default the current directory).
+fn project_refresh_command(config: &Config, args: &[String]) -> Result<i32, String> {
+    let (dry_run, path) = parse_refresh_args(args)?;
+    let supplied = match path {
+        Some(path) => path,
+        None => env::current_dir().map_err(|e| e.to_string())?,
+    };
+    let start = supplied
+        .canonicalize()
+        .map_err(|_| format!("error: no such directory: {}", supplied.display()))?;
+    // The registry is the trust boundary: an unregistered project's
+    // .manul.conf must never get its skills installed.
+    let registered = Registry::new(config).entries()?;
+    let root = projects::registered_root(&start, &registered).ok_or_else(|| {
+        format!(
+            "error: {} is not a registered project (see 'manul project add')",
+            supplied.display()
+        )
+    })?;
+    let mut app = App {
+        config: config.clone(),
+        runner: Runner::new(dry_run),
+        brew_checked: false,
+        self_updated: false,
+        xcode_done: false,
+        chezmoi_done: false,
+        global_skill_issues_reported: false,
+        brew_outdated: None,
+        remote_skill_trees: Default::default(),
+    };
+    let p = projects::load(&root)?;
+    app.install_skills(false, Some((&root, &p)));
+    app.runner.summary();
+    Ok(i32::from(app.runner.failed))
 }
 
 /// Canonicalizes the deepest existing ancestor of the absolute `path` and
@@ -319,6 +368,20 @@ mod tests {
         assert!(parse_hooks_args(&args(&["--all", "repo"])).is_err());
         assert!(parse_hooks_args(&args(&["a", "b"])).is_err());
         assert!(parse_hooks_args(&args(&["--overwrite"])).is_err());
+    }
+
+    #[test]
+    fn parses_project_refresh_arguments() {
+        let args = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(parse_refresh_args(&[]).unwrap(), (false, None));
+        for both in [["-n", "repo"], ["repo", "--dry-run"]] {
+            assert_eq!(
+                parse_refresh_args(&args(&both)).unwrap(),
+                (true, Some(PathBuf::from("repo")))
+            );
+        }
+        assert!(parse_refresh_args(&args(&["a", "b"])).is_err());
+        assert!(parse_refresh_args(&args(&["--all"])).is_err());
     }
 
     #[test]

@@ -400,6 +400,8 @@ fn project_subcommands_reject_extra_arguments() {
         &["refresh", project, "extra"],
         &["list", "extra"],
         &["prune", "extra"],
+        &["prune", "--all"],
+        &["refresh", "--all"],
         &[],
     ] {
         let output = manul()
@@ -1779,4 +1781,58 @@ fn symlinked_manul_conf_is_never_registered() {
     );
     assert!(registry.is_empty(), "registry: {registry}");
     assert!(!stdout.contains("regist"), "stdout: {stdout}");
+}
+
+#[cfg(unix)]
+#[test]
+fn project_prune_dry_run_only_lists_missing_projects() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    let kept = dir.path().join("kept");
+    let missing = dir.path().join("missing");
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(&kept).unwrap();
+    let registry = format!("{}\n{}\n", kept.display(), missing.display());
+    fs::write(config.join("projects"), &registry).unwrap();
+    for flag in ["-n", "--dry-run"] {
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", &config)
+            .args(["project", "prune", flag])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("[dry-run] would prune: {}\n", missing.display())
+        );
+        assert_eq!(
+            fs::read_to_string(config.join("projects")).unwrap(),
+            registry
+        );
+        assert!(!config.join("projects.lock").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn project_refresh_dry_run_prints_commands_without_running_gh() {
+    let (_dir, bin, config, home, project, log) = refresh_fixture();
+    fs::write(config.join("projects"), format!("{}\n", project.display())).unwrap();
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("HOME", &home)
+        .env("PATH", &bin)
+        .args(["project", "refresh", "--dry-run"])
+        .arg(&project)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("[dry-run] $ gh skill install owner/repo skills/x/SKILL.md"),
+        "{stdout}"
+    );
+    assert!(!log.exists(), "gh must not run");
+    assert!(!project.join(".claude").exists());
 }

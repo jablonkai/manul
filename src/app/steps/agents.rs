@@ -331,13 +331,13 @@ fn snapshot(dir: &Path, names: &[String]) -> Snapshot {
         .collect()
 }
 
-/// The `names` in `dir` whose content changed since `before`.
-fn changed_names<'a>(dir: &Path, names: &'a [String], before: &Snapshot) -> Vec<&'a str> {
+/// The `names` whose content differs between two snapshots of them.
+fn changed_names<'a>(names: &'a [String], before: &Snapshot, after: &Snapshot) -> Vec<&'a str> {
     names
         .iter()
-        .zip(snapshot(dir, names))
+        .zip(after)
         .zip(before)
-        .filter(|((_, after), before)| after != *before)
+        .filter(|((_, after), before)| after != before)
         .map(|((name, _), _)| name.as_str())
         .collect()
 }
@@ -638,7 +638,7 @@ impl App {
                 );
             }
             if root.is_none() {
-                self.record_skill(&skill_dir);
+                self.record_skill(&skill_dir, None);
             }
         }
     }
@@ -669,7 +669,12 @@ impl App {
     /// retracted and retried one skill at a time to report failures per skill.
     fn update_skills(&mut self, base: &Path, global: bool, updates: Vec<UpdateBatch>) {
         for batch in &updates {
-            let before = snapshot(&batch.dir, &batch.names);
+            // A dry run changes nothing, so there is nothing to compare.
+            let before = if self.runner.dry_run {
+                Snapshot::new()
+            } else {
+                snapshot(&batch.dir, &batch.names)
+            };
             let failed_before = self.runner.failed;
             if self.gh_update(base, batch, &batch.names) {
                 self.finish_update(global, batch, &batch.names, &before);
@@ -703,7 +708,8 @@ impl App {
         if self.runner.dry_run {
             return;
         }
-        let changed = changed_names(&batch.dir, names, before);
+        let after = snapshot(&batch.dir, names);
+        let changed = changed_names(names, before, &after);
         if changed.is_empty() {
             self.runner.hide_last_result_from_summary();
         } else {
@@ -714,8 +720,8 @@ impl App {
             ));
         }
         if global {
-            for name in names {
-                self.record_skill(&batch.dir.join(name));
+            for (name, hash) in names.iter().zip(after) {
+                self.record_skill(&batch.dir.join(name), hash);
             }
         }
     }
@@ -730,13 +736,14 @@ impl App {
         self.runner.command_at(label, base, "gh", args)
     }
     /// Records a global skill directory manul just installed or updated, so
-    /// it can be reported (and pruned) once dropped from the config.
-    fn record_skill(&mut self, skill_dir: &Path) {
+    /// it can be reported (and pruned) once dropped from the config. `hash`
+    /// is its tree hash when already known.
+    fn record_skill(&mut self, skill_dir: &Path, hash: Option<String>) {
         if self.runner.dry_run {
             return;
         }
         let state_dir = self.config.config_dir.join(skill_records::SKILL_STATE_DIR);
-        if let Err(e) = skill_records::record_skill(skill_dir, &state_dir) {
+        if let Err(e) = skill_records::record_skill(skill_dir, hash, &state_dir) {
             self.runner.warn(format!(
                 "could not record installed skill {} in {} ({e}); it will not be \
                  reported once removed from the config",
@@ -1178,9 +1185,11 @@ mod tests {
             fs::write(tmp.path().join(name).join("SKILL.md"), name).unwrap();
         }
         let before = snapshot(tmp.path(), &names);
-        assert!(changed_names(tmp.path(), &names, &before).is_empty());
+        let same = snapshot(tmp.path(), &names);
+        assert!(changed_names(&names, &before, &same).is_empty());
         fs::write(tmp.path().join("edited/SKILL.md"), "new").unwrap();
-        assert_eq!(changed_names(tmp.path(), &names, &before), ["edited"]);
+        let after = snapshot(tmp.path(), &names);
+        assert_eq!(changed_names(&names, &before, &after), ["edited"]);
     }
 
     #[test]

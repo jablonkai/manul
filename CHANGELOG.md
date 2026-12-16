@@ -6,6 +6,14 @@ user-facing change bumps the patch version and adds its entry under that
 version's own heading. Entries reference the pull request that introduced them. Earlier history is in the git log and the
 [GitHub releases](https://github.com/jablonkai/manul/releases).
 
+## 0.3.119
+
+### Fixed
+
+- `sdk` installs a configured candidate again after all its versions were
+  uninstalled, instead of running `sdk upgrade` on the empty directory SDKMAN
+  leaves behind (#454).
+
 ## 0.3.118
 
 ### Fixed

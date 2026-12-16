@@ -938,7 +938,12 @@ fn gh_raw(api: &str) -> Result<Vec<u8>, String> {
         .output()
         .map_err(|e| e.to_string())?;
     if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        return Err(if stderr.is_empty() {
+            format!("gh api exited with {}", output.status)
+        } else {
+            stderr
+        });
     }
     if output.stdout.is_empty() {
         return Err("empty response".to_owned());

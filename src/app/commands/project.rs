@@ -81,23 +81,27 @@ pub(crate) fn project_command(config: &Config, args: &[String]) -> Result<i32, S
         }
         "remove" => {
             let supplied = supplied()?;
-            let root = if supplied.exists() {
-                supplied.canonicalize().map_err(|e| e.to_string())?
-            } else if supplied.is_absolute() {
-                normalize_lexically(&supplied)
+            let absolute = if supplied.is_absolute() {
+                supplied
             } else {
-                normalize_lexically(
-                    &env::current_dir()
-                        .map_err(|e| e.to_string())?
-                        .join(supplied),
-                )
+                env::current_dir()
+                    .map_err(|e| e.to_string())?
+                    .join(supplied)
             };
+            let root = canonicalize_existing(&absolute);
             if registry.remove(&root)? {
                 println!("removed: {}", root.display());
-            } else {
-                eprintln!("not registered: {}", root.display());
-                return Ok(1);
+                return Ok(0);
             }
+            // An entry that is not canonical (edited by hand, or a parent
+            // replaced by a symlink since) still matches as written.
+            let written = normalize_lexically(&absolute);
+            if registry.remove(&written)? {
+                println!("removed: {}", written.display());
+                return Ok(0);
+            }
+            eprintln!("not registered: {}", root.display());
+            return Ok(1);
         }
         "refresh" => {
             let supplied = supplied()?;
@@ -134,8 +138,20 @@ pub(crate) fn project_command(config: &Config, args: &[String]) -> Result<i32, S
     Ok(0)
 }
 
-/// Resolves `.` and `..` components without touching the filesystem, so a
-/// deleted project can still be matched against its canonical registry entry.
+/// Canonicalizes the deepest existing ancestor of the absolute `path` and
+/// appends the remaining components lexically, so a deleted project reached
+/// through a symlinked parent still matches its canonical registry entry.
+fn canonicalize_existing(path: &Path) -> PathBuf {
+    for ancestor in path.ancestors() {
+        if let Ok(base) = ancestor.canonicalize() {
+            let rest = path.strip_prefix(ancestor).unwrap_or(Path::new(""));
+            return normalize_lexically(&base.join(rest));
+        }
+    }
+    normalize_lexically(path)
+}
+
+/// Resolves `.` and `..` components without touching the filesystem.
 fn normalize_lexically(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
@@ -264,6 +280,28 @@ mod tests {
             PathBuf::from("/a/old")
         );
         assert_eq!(normalize_lexically(Path::new("/../x")), PathBuf::from("/x"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn canonicalizes_the_deepest_existing_ancestor() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        fs::create_dir_all(base.join("real/sub")).unwrap();
+        std::os::unix::fs::symlink(base.join("real/sub"), base.join("link")).unwrap();
+        for (path, expected) in [
+            ("link", "real/sub"),
+            ("link/gone/deeper", "real/sub/gone/deeper"),
+            // `..` after a symlink leaves the link's target.
+            ("link/../gone", "real/gone"),
+            ("link/./gone/../old", "real/sub/old"),
+        ] {
+            assert_eq!(
+                canonicalize_existing(&base.join(path)),
+                base.join(expected),
+                "{path}"
+            );
+        }
     }
 
     #[test]

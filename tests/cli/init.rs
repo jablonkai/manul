@@ -269,3 +269,66 @@ fn init_skips_rtk_wiring_once_when_rtk_is_missing() {
         ]
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn init_runs_android_sdk_install_only_with_configured_packages() {
+    let android = "#!/bin/sh\nprintf 'android %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n";
+    for (packages, expected) in [
+        ("[]", &["android init"][..]),
+        (
+            "[\"platform-tools\"]",
+            &["android init", "android sdk install platform-tools"],
+        ),
+    ] {
+        let (output, log, _dir) = run_init(
+            &format!(
+                "init_brew_formulas = []\ninit_brew_casks = []\nandroid_sdk_packages = {packages}\n"
+            ),
+            &["--skip", "flutter,xcode"],
+            &[("android", android)],
+        );
+        assert!(output.status.success(), "{log}");
+        let calls: Vec<&str> = log.lines().filter(|l| l.starts_with("android ")).collect();
+        assert_eq!(calls, expected);
+    }
+}
+
+/// A `flutter_dir` from the chezmoi-managed config.toml is on `PATH` for the
+/// rest of the same run, so the `flutter` step after `init` upgrades its SDK.
+#[cfg(unix)]
+#[test]
+fn init_finds_flutter_in_the_directory_of_the_reloaded_config() {
+    let chezmoi = r#"#!/bin/sh
+case "$1" in
+  source-path) echo '{root}/chezmoi-source' ;;
+  init)
+    /bin/mkdir -p '{root}/sdk/flutter/bin'
+    echo '#!/bin/sh' > '{root}/sdk/flutter/bin/flutter'
+    echo 'echo "flutter $*" >> "$MANUL_TEST_LOG"' >> '{root}/sdk/flutter/bin/flutter'
+    /bin/chmod 755 '{root}/sdk/flutter/bin/flutter'
+    printf 'init_brew_formulas = []\ninit_brew_casks = []\nflutter_dir = "{root}/sdk/flutter"\n' > "$MANUL_CONFIG_DIR/config.toml"
+    ;;
+esac
+"#;
+    let (output, log, _dir) = run_init(
+        "init_brew_formulas = []\ninit_brew_casks = []\nflutter_dir = \"{root}/old/flutter\"\n",
+        &[
+            "--skip",
+            "xcode",
+            "--only",
+            "flutter",
+            "--chezmoi-repo",
+            "user/dotfiles",
+        ],
+        &[("chezmoi", chezmoi)],
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}\n{log}");
+    assert!(stdout.contains("reloaded manul configuration"), "{stdout}");
+    assert!(
+        stdout.contains("install Flutter SDK — already installed"),
+        "{stdout}"
+    );
+    assert!(log.contains("flutter upgrade"), "{stdout}\n{log}");
+}

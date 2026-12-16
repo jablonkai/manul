@@ -6,6 +6,14 @@ user-facing change bumps the patch version and adds its entry under that
 version's own heading. Entries reference the pull request that introduced them. Earlier history is in the git log and the
 [GitHub releases](https://github.com/jablonkai/manul/releases).
 
+## 0.3.125
+
+### Fixed
+
+- `init` no longer runs `android sdk install` with an empty
+  `android_sdk_packages`, and the `flutter` step after it finds the SDK in the
+  `flutter_dir` of a configuration just applied with chezmoi (#460).
+
 ## 0.3.124
 
 ### Fixed

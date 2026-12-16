@@ -63,9 +63,14 @@ pub(crate) fn config_command(args: &[String]) -> Result<i32, String> {
         .unwrap_or(1))
 }
 
-/// Picks the editor command to use: `VISUAL`, then `EDITOR`, then `vi`.
+/// Picks the editor command to use: `VISUAL`, then `EDITOR`, then `vi`. A
+/// blank value counts as unset.
 fn resolve_editor(visual: Option<String>, editor: Option<String>) -> String {
-    visual.or(editor).unwrap_or_else(|| "vi".to_owned())
+    let set = |value: &String| !value.trim().is_empty();
+    visual
+        .filter(set)
+        .or(editor.filter(set))
+        .unwrap_or_else(|| "vi".to_owned())
 }
 
 /// Builds the argv vector to invoke the configured editor on `path`, without
@@ -125,6 +130,18 @@ mod tests {
     fn resolve_editor_falls_back_to_editor_when_visual_unset() {
         let editor = resolve_editor(None, Some("code --wait".to_string()));
         assert_eq!(editor, "code --wait");
+    }
+
+    #[test]
+    fn resolve_editor_ignores_blank_values() {
+        for blank in ["", "  \t"] {
+            let blank = || Some(blank.to_string());
+            assert_eq!(
+                resolve_editor(blank(), Some("code --wait".to_string())),
+                "code --wait"
+            );
+            assert_eq!(resolve_editor(blank(), blank()), "vi");
+        }
     }
 
     #[test]

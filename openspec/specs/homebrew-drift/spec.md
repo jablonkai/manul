@@ -11,7 +11,7 @@ line with reality.
 ### Requirement: Drift command reports unconfigured packages
 `manul brew drift` SHALL list installed packages that are not in the
 effective `[brew]` config, grouped by kind: formulae, casks, Mac App Store
-apps and VS Code extensions. It SHALL be read-only: it SHALL NOT install,
+apps, VS Code extensions, taps and Whalebrew images. It SHALL be read-only: it SHALL NOT install,
 remove or upgrade anything and SHALL NOT write the config.
 
 #### Scenario: Unconfigured cask
@@ -84,14 +84,14 @@ name manul would reject SHALL be listed without a command.
 - **THEN** its line includes `manul brew install brew htop`
 
 ### Requirement: Missing tools skip their kind
-When the tool that lists a kind (`brew`, `mas` or `code`) is not installed or
+When the tool that lists a kind (`brew`, `mas`, `code` or `whalebrew`) is not installed or
 its listing fails, drift SHALL print that the kind was skipped with the
 reason and SHALL still report the other kinds. The command SHALL exit
 non-zero only when `brew` itself is unavailable.
 
 #### Scenario: VS Code not installed
 - **WHEN** `code` is not on PATH
-- **THEN** drift reports formulae, casks and apps and notes that VS Code extensions were skipped
+- **THEN** drift reports the other kinds and notes that VS Code extensions were skipped
 
 #### Scenario: No drift but a kind was skipped
 - **WHEN** a kind was skipped and the checked kinds have no drift
@@ -101,12 +101,23 @@ non-zero only when `brew` itself is unavailable.
 - **WHEN** `brew` is not on PATH
 - **THEN** `manul brew drift` prints an error and exits non-zero
 
-### Requirement: Drift excludes taps and Whalebrew images
-Drift SHALL NOT report taps or Whalebrew images.
+### Requirement: Drift covers taps and Whalebrew images
+Drift SHALL report taps missing from `[brew] taps`, compared
+case-insensitively, and Whalebrew images missing from `[brew] whalebrew`,
+compared exactly. `homebrew/core` and `homebrew/cask` SHALL NOT be reported,
+nor SHALL the tap of a tap-qualified formula or cask entry.
 
 #### Scenario: Unconfigured tap
-- **WHEN** a tap is tapped but not in `[brew] taps`
-- **THEN** it does not appear in the drift output
+- **WHEN** `me/tools` is tapped and no `[brew]` entry names it
+- **THEN** drift prints it with `manul brew install tap me/tools`
+
+#### Scenario: Tap of a configured formula
+- **WHEN** `tw93/tap` is tapped and `[brew] brews` lists `tw93/tap/mole`
+- **THEN** `tw93/tap` is not reported
+
+#### Scenario: Unconfigured image
+- **WHEN** `whalebrew list` prints image `whalebrew/wget` and the config lacks it
+- **THEN** drift prints it with `manul brew install whalebrew whalebrew/wget`
 
 ### Requirement: Drift is a command, not a step
 Drift SHALL be available only as `manul brew drift`; no step id SHALL run

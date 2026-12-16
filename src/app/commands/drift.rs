@@ -1,8 +1,13 @@
 //! `manul brew drift`: report installed Homebrew-managed packages that are not
 //! in the `[brew]` config. Read-only: nothing is installed, removed or saved.
 
-use crate::app::steps::brew::{list_stdout, parse_vscode_extensions, short_lower};
-use crate::config::{Config, valid_brew_package, valid_mas_id, valid_vscode_extension};
+use crate::app::steps::brew::{
+    list_stdout, parse_vscode_extensions, parse_whalebrew_list, short_lower,
+};
+use crate::config::{
+    Config, valid_brew_package, valid_brew_tap, valid_mas_id, valid_vscode_extension,
+    valid_whalebrew_image,
+};
 use crate::runner::have;
 use std::collections::HashSet;
 
@@ -12,10 +17,19 @@ enum Kind {
     Cask,
     Mas,
     Vscode,
+    Tap,
+    Whalebrew,
 }
 
 impl Kind {
-    const ALL: [Kind; 4] = [Kind::Formula, Kind::Cask, Kind::Mas, Kind::Vscode];
+    const ALL: [Kind; 6] = [
+        Kind::Formula,
+        Kind::Cask,
+        Kind::Mas,
+        Kind::Vscode,
+        Kind::Tap,
+        Kind::Whalebrew,
+    ];
 
     fn heading(self) -> &'static str {
         match self {
@@ -23,6 +37,8 @@ impl Kind {
             Kind::Cask => "Casks",
             Kind::Mas => "Mac App Store apps",
             Kind::Vscode => "VS Code extensions",
+            Kind::Tap => "Taps",
+            Kind::Whalebrew => "Whalebrew images",
         }
     }
     /// The `manul brew install TYPE` argument that adopts this kind.
@@ -32,6 +48,8 @@ impl Kind {
             Kind::Cask => "cask",
             Kind::Mas => "mas",
             Kind::Vscode => "vscode",
+            Kind::Tap => "tap",
+            Kind::Whalebrew => "whalebrew",
         }
     }
 }
@@ -85,7 +103,9 @@ fn parse_mas_apps(stdout: &str) -> Vec<(String, String)> {
 /// The config entries an installed package of `kind` is matched against,
 /// normalized the same way as the installed names (see `installed_key`).
 /// Legacy untyped entries count as both formulae and casks, and the PACKAGE
-/// of each `manul init` `CMD|PACKAGE` entry counts for its kind.
+/// of each `manul init` `CMD|PACKAGE` entry counts for its kind. The tap of a
+/// tap-qualified formula or cask entry counts as a configured tap, because
+/// Homebrew taps it on install.
 fn configured_keys(config: &Config, kind: Kind) -> HashSet<String> {
     let homebrew = |typed: &[String], init: &[String]| {
         typed
@@ -112,14 +132,33 @@ fn configured_keys(config: &Config, kind: Kind) -> HashSet<String> {
                     .to_ascii_lowercase()
             })
             .collect(),
+        Kind::Tap => {
+            let init = config
+                .init_brew_formulas
+                .iter()
+                .chain(&config.init_brew_casks)
+                .filter_map(|entry| entry.split_once('|').map(|(_, package)| package));
+            config
+                .brew_brews
+                .iter()
+                .chain(&config.brew_casks)
+                .chain(&config.legacy_brew_packages)
+                .map(String::as_str)
+                .chain(init)
+                .filter_map(|package| package.rsplit_once('/').map(|(tap, _)| tap))
+                .chain(config.brew_taps.iter().map(String::as_str))
+                .map(str::to_ascii_lowercase)
+                .collect()
+        }
+        Kind::Whalebrew => config.brew_whalebrew.iter().cloned().collect(),
     }
 }
 
 fn installed_key(kind: Kind, id: &str) -> String {
     match kind {
         Kind::Formula | Kind::Cask => short_lower(id),
-        Kind::Mas => id.to_owned(),
-        Kind::Vscode => id.to_ascii_lowercase(),
+        Kind::Mas | Kind::Whalebrew => id.to_owned(),
+        Kind::Vscode | Kind::Tap => id.to_ascii_lowercase(),
     }
 }
 
@@ -246,6 +285,8 @@ fn installed(kind: Kind) -> Result<Vec<Entry>, String> {
         Kind::Cask => ("brew", &["list", "--cask"]),
         Kind::Mas => ("mas", &["list"]),
         Kind::Vscode => ("code", &["--list-extensions"]),
+        Kind::Tap => ("brew", &["tap"]),
+        Kind::Whalebrew => ("whalebrew", &["list"]),
     };
     if !have(program) {
         return Err(format!("{program} not installed"));
@@ -263,6 +304,26 @@ fn installed(kind: Kind) -> Result<Vec<Entry>, String> {
             ids.sort();
             plain_entries(ids)
         }
+        // Homebrew's own taps need no config entry.
+        Kind::Tap => plain_entries(
+            parse_names(&stdout)
+                .into_iter()
+                .filter(|tap| {
+                    !["homebrew/core", "homebrew/cask"]
+                        .iter()
+                        .any(|own| tap.eq_ignore_ascii_case(own))
+                })
+                .collect(),
+        ),
+        Kind::Whalebrew => plain_entries(
+            parse_whalebrew_list(&stdout)
+                .into_iter()
+                .filter(|(command, image)| {
+                    (command.as_str(), image.as_str()) != ("COMMAND", "IMAGE")
+                })
+                .map(|(_, image)| image)
+                .collect(),
+        ),
     })
 }
 
@@ -271,6 +332,8 @@ fn adopt_command(kind: Kind, entry: &Entry) -> Option<String> {
     let valid = match kind {
         Kind::Mas => valid_mas_id(&entry.id),
         Kind::Vscode => valid_vscode_extension(&entry.id),
+        Kind::Tap => valid_brew_tap(&entry.id),
+        Kind::Whalebrew => valid_whalebrew_image(&entry.id),
         Kind::Formula | Kind::Cask => valid_brew_package(&entry.id),
     };
     valid.then(|| format!("manul brew install {} {}", kind.install_type(), entry.id))

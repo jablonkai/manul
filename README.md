@@ -223,12 +223,13 @@ local path.
 the config can catch up with packages installed by hand. It lists formulae
 installed on request that nothing else depends on (`brew leaves
 --installed-on-request`, so dependencies are not reported), casks, Mac App
-Store apps and VS Code extensions, each with the `manul brew install …`
+Store apps, VS Code extensions, taps and Whalebrew images, each with the `manul brew install …`
 command that adopts it. Short and tap-qualified names, letter case and
 Homebrew aliases (`python3` for `python@3.13`) all count as configured, as do
 the packages `manul init` installs (`init_brew_formulas`, `init_brew_casks`). It
-never changes anything; a kind whose tool (`mas`, `code`) is missing is
-skipped. Taps and Whalebrew images are not checked.
+never changes anything; a kind whose tool (`mas`, `code`, `whalebrew`) is
+missing is skipped. Homebrew's own taps and the taps of tap-qualified entries
+(`tw93/tap` for `tw93/tap/mole`) are not reported.
 
 ```bash
 manul brew drift

@@ -1606,14 +1606,53 @@ esac
 #[cfg(unix)]
 #[test]
 fn brew_drift_reports_no_drift() {
-    let brew = "#!/bin/sh\ncase \"$*\" in\n  \"leaves --installed-on-request\") echo jq ;;\n  \"list --cask\") ;;\n  *) exit 1 ;;\nesac\n";
+    let brew = "#!/bin/sh\ncase \"$*\" in\n  \"leaves --installed-on-request\") echo jq ;;\n  \"list --cask\"|tap) ;;\n  *) exit 1 ;;\nesac\n";
     let (code, stdout, _) = run_drift(
         brew,
         "[brew]\nbrews = [\"jq\"]\n",
-        &[("mas", "#!/bin/sh\n"), ("code", "#!/bin/sh\n")],
+        &[
+            ("mas", "#!/bin/sh\n"),
+            ("code", "#!/bin/sh\n"),
+            ("whalebrew", "#!/bin/sh\necho 'COMMAND IMAGE'\n"),
+        ],
     );
     assert_eq!(code, 0);
-    assert!(stdout.contains("No drift found"), "{stdout}");
+    assert!(
+        stdout.contains("No drift found: every installed package"),
+        "{stdout}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn brew_drift_reports_taps_and_whalebrew_images() {
+    // GitHub issue #436.
+    let brew = r#"#!/bin/sh
+case "$*" in
+  "leaves --installed-on-request"|"list --cask") ;;
+  tap) printf 'homebrew/cask\nhomebrew/core\nme/tools\ntw93/tap\nuser/known\n' ;;
+  *) exit 1 ;;
+esac
+"#;
+    let (code, stdout, stderr) = run_drift(
+        brew,
+        "[brew]\ntaps = [\"User/Known\"]\nbrews = [\"tw93/tap/mole\"]\nwhalebrew = [\"whalebrew/wget\"]\n",
+        &[(
+            "whalebrew",
+            "#!/bin/sh\nprintf 'COMMAND  IMAGE\\nwget  whalebrew/wget\\njq  ghcr.io/me/jq:1.7\\n'\n",
+        )],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stdout.contains("Taps (1):\n  me/tools  manul brew install tap me/tools\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(
+            "Whalebrew images (1):\n  ghcr.io/me/jq:1.7  manul brew install whalebrew ghcr.io/me/jq:1.7\n"
+        ),
+        "{stdout}"
+    );
 }
 
 #[cfg(unix)]

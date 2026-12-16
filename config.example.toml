@@ -176,7 +176,7 @@ steps = [
 # Pin downloads to an expected SHA-256 ("label|sha256"); empty/absent label
 # means no pin. Labels: android, gen-ai, homebrew, sdkman, rustup (init
 # installers), flutter (the Flutter SDK zip). `manul pins` prints the current
-# checksums as a ready-to-paste array.
+# checksums as a ready-to-paste array. Each label may appear only once.
 #pin_sha256 = [
 #  "sdkman|0000000000000000000000000000000000000000000000000000000000000000",
 #  "flutter|0000000000000000000000000000000000000000000000000000000000000000",

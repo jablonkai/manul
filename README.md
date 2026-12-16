@@ -750,8 +750,8 @@ When manul runs inside a registered project (a directory tree under `$HOME`
 with `.manul.conf`, listed by `manul project list`) whose root contains
 `.xcode-version`, that version overrides `[xcode].version`; an unregistered
 project's `.xcode-version` is ignored. The file is read as untrusted data,
-never sourced or executed: it must be a regular file of at most 64 bytes with exactly one line
-that passes the same version validation, otherwise the step fails without
+never sourced or executed: it must be a regular file (not a symbolic link) of
+at most 64 bytes with exactly one line that passes the same version validation, otherwise the step fails without
 running xcodes. `select` and `runtimes` always come from the user config.
 
 Apple ID credentials are never stored in manul configuration; xcodes prompts

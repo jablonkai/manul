@@ -67,22 +67,26 @@ fn parse_xcodes_runtimes(text: &str) -> HashSet<RuntimeKey> {
         .collect()
 }
 
+/// Largest `.xcode-version` manul reads.
+const MAX_XCODE_VERSION_BYTES: u64 = 64;
+
 /// Reads a project `.xcode-version` as data. Missing files yield `None`;
-/// non-regular or oversized files and invalid contents are errors.
+/// symlinks, other non-regular or oversized files and invalid contents are
+/// errors (see [`projects::read_capped`]).
 fn read_xcode_version_file(path: &Path) -> Result<Option<String>, String> {
-    let metadata = match fs::metadata(path) {
-        Ok(metadata) => metadata,
+    match fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
-    };
-    if !metadata.is_file() || metadata.len() > 64 {
-        return Err(format!(
-            "{}: expected a regular file of at most 64 bytes",
-            path.display()
-        ));
+        // `read_capped` refuses a symlink too, but with a less clear error.
+        Ok(metadata) if metadata.is_symlink() => {
+            return Err(format!(
+                "{}: not a regular file (symbolic link)",
+                path.display()
+            ));
+        }
+        _ => {}
     }
-    let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    parse_xcode_version_file(&text)
+    projects::read_capped(path, MAX_XCODE_VERSION_BYTES)
+        .and_then(|text| parse_xcode_version_file(&text))
         .map(Some)
         .map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -309,5 +313,35 @@ mod tests {
         fs::remove_file(&path).unwrap();
         fs::create_dir(&path).unwrap();
         assert!(read_xcode_version_file(&path).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn xcode_version_file_never_follows_a_symlink_or_blocks_on_a_fifo() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".xcode-version");
+        let secret = dir.path().join("secret");
+        fs::write(&secret, "hunter2\n").unwrap();
+        std::os::unix::fs::symlink(&secret, &path).unwrap();
+        let error = read_xcode_version_file(&path).unwrap_err();
+        assert!(error.contains("symbolic link"), "{error}");
+        assert!(!error.contains("hunter2"), "{error}");
+
+        fs::remove_file(&path).unwrap();
+        let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let error = read_xcode_version_file(&path).unwrap_err();
+        assert!(error.contains("not a regular file"), "{error}");
+    }
+
+    #[test]
+    fn xcode_version_file_errors_escape_control_characters() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".xcode-version");
+        fs::write(&path, "\x1b]0;pwned\x07\x1b[2J\n").unwrap();
+        let error = read_xcode_version_file(&path).unwrap_err();
+        assert!(error.contains("pwned"), "{error}");
+        assert!(!error.contains(char::is_control), "{error:?}");
     }
 }

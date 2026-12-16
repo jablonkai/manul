@@ -105,11 +105,13 @@ pub fn xcode_version_key(value: &str) -> Option<[u32; 3]> {
 }
 
 /// Validates an Xcode version from `[xcode].version` or a project
-/// `.xcode-version` file (see [`xcode_version_key`]).
+/// `.xcode-version` file (see [`xcode_version_key`]). The error escapes the
+/// value, which may come from an untrusted repository.
 pub fn validate_xcode_version(value: &str) -> Result<(), String> {
     xcode_version_key(value).map(|_| ()).ok_or_else(|| {
         format!(
-            "invalid Xcode version '{value}' (expected an exact stable version such as \"26.0\" or \"16.4.1\"; beta, RC and prerelease versions are not allowed)"
+            "invalid Xcode version '{}' (expected an exact stable version such as \"26.0\" or \"16.4.1\"; beta, RC and prerelease versions are not allowed)",
+            crate::skills::escape_control(value)
         )
     })
 }

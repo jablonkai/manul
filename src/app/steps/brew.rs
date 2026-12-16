@@ -477,6 +477,58 @@ impl BrewOutdated {
     }
 }
 
+/// The names of one package in `brew info --json=v2`, all `short_lower`ed.
+pub(crate) struct BrewInfoNames {
+    /// The installed name: `name` of a formula, `token` of a cask.
+    pub(crate) name: String,
+    /// Every name Homebrew knows it by: full name, aliases and old names too.
+    pub(crate) all: Vec<String>,
+}
+
+pub(crate) struct BrewInfo {
+    pub(crate) formulae: Vec<BrewInfoNames>,
+    pub(crate) casks: Vec<BrewInfoNames>,
+}
+
+/// Parses `brew info --json=v2` output. Entries without a name are ignored;
+/// `None` for JSON that is not the expected `{formulae: [...], casks: [...]}`.
+pub(crate) fn brew_info_names(json: &str) -> Option<BrewInfo> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let names = |list: &str, primary: &str, others: &[&str]| -> Option<Vec<BrewInfoNames>> {
+        let entries = value.get(list)?.as_array()?;
+        Some(
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    let name = short_lower(entry.get(primary)?.as_str()?);
+                    let mut all = vec![name.clone()];
+                    for key in others {
+                        match entry.get(*key) {
+                            Some(serde_json::Value::String(s)) => all.push(short_lower(s)),
+                            Some(serde_json::Value::Array(items)) => all.extend(
+                                items
+                                    .iter()
+                                    .filter_map(serde_json::Value::as_str)
+                                    .map(short_lower),
+                            ),
+                            _ => {}
+                        }
+                    }
+                    Some(BrewInfoNames { name, all })
+                })
+                .collect(),
+        )
+    };
+    Some(BrewInfo {
+        formulae: names(
+            "formulae",
+            "name",
+            &["full_name", "aliases", "oldnames", "oldname"],
+        )?,
+        casks: names("casks", "token", &["full_token", "old_tokens"])?,
+    })
+}
+
 /// Lower-cased last `/` segment: how Homebrew names are compared across
 /// tap-qualified and short spellings.
 pub(crate) fn short_lower(name: &str) -> String {

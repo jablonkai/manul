@@ -2,7 +2,8 @@
 //! in the `[brew]` config. Read-only: nothing is installed, removed or saved.
 
 use crate::app::steps::brew::{
-    list_stdout, parse_vscode_extensions, parse_whalebrew_list, short_lower,
+    BrewInfo, brew_info_names, list_stdout, parse_vscode_extensions, parse_whalebrew_list,
+    short_lower,
 };
 use crate::config::{
     Config, valid_brew_package, valid_brew_tap, valid_mas_id, valid_vscode_extension,
@@ -173,58 +174,22 @@ fn unconfigured(kind: Kind, installed: Vec<Entry>, configured: &HashSet<String>)
     drift
 }
 
-/// Every name Homebrew knows each package in `brew info --json=v2` output
-/// by — name, full name, aliases and old names (formulae); token, full token
-/// and old tokens (casks) — keyed by its short installed name.
-fn info_names(json: &str) -> Option<Vec<(String, Vec<String>)>> {
-    let value: serde_json::Value = serde_json::from_str(json).ok()?;
-    let strings = |entry: &serde_json::Value, keys: &[&str]| -> Vec<String> {
-        keys.iter()
-            .flat_map(|key| match entry.get(*key) {
-                Some(serde_json::Value::String(s)) => vec![s.clone()],
-                Some(serde_json::Value::Array(items)) => items
-                    .iter()
-                    .filter_map(serde_json::Value::as_str)
-                    .map(str::to_owned)
-                    .collect(),
-                _ => Vec::new(),
-            })
-            .map(|name| short_lower(&name))
-            .collect()
-    };
-    let mut out = Vec::new();
-    for (list, primary, keys) in [
-        (
-            "formulae",
-            "name",
-            &["name", "full_name", "aliases", "oldnames", "oldname"][..],
-        ),
-        ("casks", "token", &["token", "full_token", "old_tokens"][..]),
-    ] {
-        for entry in value.get(list)?.as_array()? {
-            let Some(name) = entry.get(primary).and_then(serde_json::Value::as_str) else {
-                continue;
-            };
-            out.push((short_lower(name), strings(entry, keys)));
-        }
-    }
-    Some(out)
-}
-
 /// Drops candidates Homebrew also knows under a configured name (an alias
 /// such as `python3`, or a renamed formula/cask).
 fn drop_aliased(
     candidates: Vec<Entry>,
-    names: &[(String, Vec<String>)],
+    info: &BrewInfo,
     configured: &HashSet<String>,
 ) -> Vec<Entry> {
     candidates
         .into_iter()
         .filter(|entry| {
             let key = short_lower(&entry.id);
-            !names
+            !info
+                .formulae
                 .iter()
-                .any(|(name, all)| *name == key && all.iter().any(|n| configured.contains(n)))
+                .chain(&info.casks)
+                .any(|known| known.name == key && known.all.iter().any(|n| configured.contains(n)))
         })
         .collect()
 }
@@ -256,8 +221,11 @@ fn resolve_aliases(
     if args.len() == 3 {
         return (candidates, None);
     }
-    match list_stdout("brew", &args).as_deref().and_then(info_names) {
-        Some(names) => (drop_aliased(candidates, &names, configured), None),
+    match list_stdout("brew", &args)
+        .as_deref()
+        .and_then(brew_info_names)
+    {
+        Some(info) => (drop_aliased(candidates, &info, configured), None),
         None => (
             candidates,
             Some(format!(
@@ -525,7 +493,7 @@ mod tests {
 
     #[test]
     fn aliases_and_old_names_count_as_configured() {
-        let names = info_names(
+        let info = brew_info_names(
             r#"{"formulae":[
                 {"name":"python@3.13","full_name":"python@3.13","aliases":["python3","python"],"oldnames":[]},
                 {"name":"htop","full_name":"htop","aliases":[],"oldnames":[]}
@@ -537,13 +505,13 @@ mod tests {
         assert_eq!(
             ids(&drop_aliased(
                 entries(&["python@3.13", "htop", "iterm2"]),
-                &names,
+                &info,
                 &configured
             )),
             ["htop"]
         );
-        assert!(info_names("not json").is_none());
-        assert!(info_names(r#"{"formulae":[]}"#).is_none());
+        assert!(brew_info_names("not json").is_none());
+        assert!(brew_info_names(r#"{"formulae":[]}"#).is_none());
     }
 
     #[test]

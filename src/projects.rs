@@ -94,7 +94,6 @@ fn read_capped(path: &Path, max: u64) -> Result<String, String> {
 
 pub fn parse(text: &str) -> Result<ProjectConfig, String> {
     let mut out = ProjectConfig::default();
-    let mut target_seen = false;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     for (index, raw) in text.lines().enumerate() {
         let line = strip_comment(raw).trim();
@@ -111,13 +110,7 @@ pub fn parse(text: &str) -> Result<ProjectConfig, String> {
         let dest = match name {
             "SKILL_GROUPS" => &mut out.groups,
             "EXTRA_SKILLS" => &mut out.skills,
-            "TARGETS" => {
-                if !target_seen {
-                    out.targets.clear();
-                    target_seen = true;
-                }
-                &mut out.targets
-            }
+            "TARGETS" => &mut out.targets,
             _ => return Err(format!("line {}: unsupported variable {name}", index + 1)),
         };
         if !append {
@@ -597,6 +590,17 @@ mod tests {
     fn explicit_targets_replace_defaults_and_append() {
         let c = parse("TARGETS=(claude-code)\nTARGETS+=(agents)").unwrap();
         assert_eq!(c.targets, vec!["claude-code", "agents"]);
+    }
+    #[test]
+    fn appended_targets_extend_the_defaults() {
+        let c = parse("TARGETS+=(kiro-cli)\nTARGETS+=(kilo)").unwrap();
+        assert_eq!(
+            c.targets,
+            vec!["claude-code", "universal", "kiro-cli", "kilo"]
+        );
+        // A later plain assignment still replaces everything before it.
+        let c = parse("TARGETS+=(kiro-cli)\nTARGETS=(kilo)").unwrap();
+        assert_eq!(c.targets, vec!["kilo"]);
     }
     #[test]
     fn rejects_expansions_backticks_escapes_and_unknown_variables() {

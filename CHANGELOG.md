@@ -6,6 +6,13 @@ user-facing change bumps the patch version and adds its entry under that
 version's own heading. Entries reference the pull request that introduced them. Earlier history is in the git log and the
 [GitHub releases](https://github.com/jablonkai/manul/releases).
 
+## 0.3.116
+
+### Fixed
+
+- `TARGETS+=(...)` in a project's `.manul.conf` now adds to the default
+  `claude-code` and `universal` targets instead of replacing them (#451).
+
 ## 0.3.115
 
 ### Security

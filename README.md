@@ -606,6 +606,9 @@ EXTRA_SKILLS=("owner/repo|skills/my-skill")
 TARGETS=(claude-code universal)
 ```
 
+`TARGETS` defaults to `claude-code` and `universal`; `TARGETS=(...)` replaces
+that list, while `TARGETS+=(...)` adds to it.
+
 The Rust parser never executes this file and rejects substitutions, commands,
 expansions, escapes, and unknown assignments. Each assignment, including its
 whole `( … )` array, must fit on one line; multi-line arrays are rejected.

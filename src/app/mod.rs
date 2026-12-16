@@ -181,7 +181,7 @@ struct App {
     /// Tree SHAs of every directory path in a skill repository at the ref
     /// `gh skill install` would use, queried at most once per repository and
     /// run; `None` records a failed query.
-    remote_skill_trees: std::collections::HashMap<String, Option<steps::agents::RemoteTree>>,
+    remote_skill_trees: std::collections::HashMap<String, Option<steps::skills::RemoteTree>>,
 }
 
 impl App {

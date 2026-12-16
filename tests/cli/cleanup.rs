@@ -183,7 +183,7 @@ fn cleanup_tools_run_from_home_not_caller_directory() {
         fs::create_dir_all(d).unwrap();
     }
     let script = format!(
-        "#!/bin/sh\necho \"$(basename \"$0\") $(pwd -P)\" >> '{}'\n",
+        "#!/bin/sh\necho \"${{0##*/}} $(pwd -P)\" >> '{}'\n",
         log.display()
     );
     for tool in ["npm", "pnpm", "yarn", "poetry", "gem", "dotnet", "pip"] {
@@ -193,7 +193,7 @@ fn cleanup_tools_run_from_home_not_caller_directory() {
         .current_dir(&caller)
         .env("HOME", &home)
         .env("MANUL_CONFIG_DIR", &config)
-        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("PATH", &bin)
         .args(["--only", "cleanup"])
         .output()
         .unwrap();

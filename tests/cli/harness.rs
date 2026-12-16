@@ -61,6 +61,26 @@ fn default_path_is_an_empty_tools_dir() {
     assert_eq!(std::fs::read_dir(command.tools()).unwrap().count(), 0);
 }
 
+#[test]
+fn host_variables_are_removed_from_the_sandbox() {
+    let command = manul();
+    for var in [
+        "VISUAL",
+        "EDITOR",
+        "MANUL_INIT_SYSTEM_PATH",
+        "PIPX_HOME",
+        "NO_COLOR",
+        "COLORTERM",
+    ] {
+        assert!(
+            command
+                .get_envs()
+                .any(|(key, value)| key == var && value.is_none()),
+            "{var} leaks into the sandbox"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn brew_install_rejects_option_shaped_packages_without_running_brew() {

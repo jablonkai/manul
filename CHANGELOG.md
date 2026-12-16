@@ -6,6 +6,14 @@ user-facing change bumps the patch version and adds its entry under that
 version's own heading. Entries reference the pull request that introduced them. Earlier history is in the git log and the
 [GitHub releases](https://github.com/jablonkai/manul/releases).
 
+## 0.3.130
+
+### Fixed
+
+- `manul skills prune` drops the sync record of a skill only when its directory
+  no longer exists, not on any other lookup error such as permission denied
+  (#468).
+
 ## 0.3.129
 
 ### Added

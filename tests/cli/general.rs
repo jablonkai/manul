@@ -305,10 +305,16 @@ fn rejects_unknown_or_duplicate_configured_steps() {
     }
 }
 
-/// Two ways a user config can be broken: unparsable TOML, and valid TOML
-/// with a key manul doesn't recognize. Regression coverage for issue #118:
-/// recovery commands must keep working against either.
-const INVALID_CONFIGS: [&str; 2] = ["this is not valid toml [[[", "wat = [1, 2, 3]\n"];
+/// Ways a user config can be broken: unparsable TOML, valid TOML with a key
+/// manul doesn't recognize, and unknown or duplicate step ids (issue #427).
+/// Regression coverage for issue #118: recovery commands must keep working
+/// against any of them.
+const INVALID_CONFIGS: [&str; 4] = [
+    "this is not valid toml [[[",
+    "wat = [1, 2, 3]\n",
+    "steps = [{ id = \"does-not-exist\", enabled = true }]\n",
+    "steps = [{ id = \"rust\", enabled = true }, { id = \"rust\", enabled = false }]\n",
+];
 
 #[test]
 fn version_ignores_invalid_user_config() {

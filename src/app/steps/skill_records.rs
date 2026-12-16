@@ -13,7 +13,7 @@ use crate::skills;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
 /// Directory (inside the manul config dir) holding the skill records.
@@ -29,6 +29,29 @@ fn record_path(skill_dir: &Path, state_dir: &Path) -> PathBuf {
 fn feed(hasher: &mut Sha256, bytes: &[u8]) {
     hasher.update((bytes.len() as u64).to_le_bytes());
     hasher.update(bytes);
+}
+
+/// Hashes a regular file like [`feed`], without holding it in memory. The open
+/// neither follows a symlink nor blocks, in case the entry was swapped since
+/// it was listed.
+fn feed_file(hasher: &mut Sha256, path: &Path) -> io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    hasher.update(meta.len().to_le_bytes());
+    if io::copy(&mut file.take(meta.len()), hasher)? != meta.len() {
+        return Err(io::Error::other("file changed while it was read"));
+    }
+    Ok(())
 }
 
 fn hash_dir(hasher: &mut Sha256, dir: &Path, rel: &Path) -> io::Result<()> {
@@ -50,16 +73,20 @@ fn hash_dir(hasher: &mut Sha256, dir: &Path, rel: &Path) -> io::Result<()> {
             hasher.update(b"d");
             hash_dir(hasher, &path, &rel)?;
             hasher.update(b"e");
-        } else {
+        } else if kind.is_file() {
             hasher.update(b"f");
-            feed(hasher, &fs::read(&path)?);
+            feed_file(hasher, &path)?;
+        } else {
+            // A FIFO, socket or device: reading one could block forever.
+            hasher.update(b"s");
         }
     }
     Ok(())
 }
 
 /// Hash of every entry below `dir` (names, file contents and symlink
-/// targets; symlinks are never followed), ignoring manul's pin marker.
+/// targets; symlinks are never followed and special files never read),
+/// ignoring manul's pin marker.
 pub(crate) fn tree_hash(dir: &Path) -> io::Result<String> {
     let mut hasher = Sha256::new();
     hash_dir(&mut hasher, dir, Path::new(""))?;
@@ -279,6 +306,44 @@ mod tests {
         assert_eq!(tree_hash(&dir).unwrap(), before);
         fs::write(dir.join("refs/a.md"), "edited").unwrap();
         assert_ne!(tree_hash(&dir).unwrap(), before);
+    }
+
+    #[test]
+    fn tree_hash_format_is_stable() {
+        // Existing records hold this hash: a change would make every
+        // recorded skill look edited.
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("SKILL.md"), "skill").unwrap();
+        let mut expected = Sha256::new();
+        feed(&mut expected, b"SKILL.md");
+        expected.update(b"f");
+        feed(&mut expected, b"skill");
+        assert_eq!(
+            tree_hash(tmp.path()).unwrap(),
+            format!("{:x}", expected.finalize())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tree_hash_never_reads_special_files() {
+        use std::os::unix::ffi::OsStrExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = skill(tmp.path(), "s");
+        let before = tree_hash(&dir).unwrap();
+        let fifo = dir.join("fifo");
+        let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `c_path` is a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        // On a thread, so that a blocking read fails instead of hanging.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(tree_hash(&dir)));
+        let hash = rx
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("hashing a FIFO must not block")
+            .unwrap();
+        assert_ne!(hash, before);
+        assert!(feed_file(&mut Sha256::new(), &fifo).is_err());
     }
 
     #[test]

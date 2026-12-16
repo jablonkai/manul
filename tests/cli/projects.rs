@@ -1525,6 +1525,43 @@ fn global_skill_without_a_marker_follows_a_changed_source() {
     assert!(shown.contains("is a symlink; left in place"), "{shown}");
 }
 
+/// The tag of the latest release comes from the skill repository and must not
+/// redirect the authenticated API request for its tree (issue #424).
+#[cfg(unix)]
+#[test]
+fn crafted_release_tag_is_never_queried() {
+    let (_dir, bin, config, home, _project, log) = refresh_fixture();
+    let skill = home.join(".claude/skills/x");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(skill.join("SKILL.md"), skill_md("o/r", "nested/x")).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        "enabled_groups = []\nextra_skills = [\"o/r|nested/x\"]\nskill_targets = [\"claude-code\"]\n",
+    )
+    .unwrap();
+    for (tag, queried) in [("v1", true), ("../../../../user?x=", false)] {
+        make_executable(
+            &bin.join("gh"),
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\ncase \"$*\" in *releases/latest*) echo '{tag}' ;; esac\n"
+            ),
+        );
+        let _ = fs::remove_file(&log);
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("MANUL_TEST_LOG", &log)
+            .env("HOME", &home)
+            .env("PATH", &bin)
+            .args(["--only", "skills"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", summary(&output));
+        let calls = fs::read_to_string(&log).unwrap();
+        assert_eq!(calls.contains("git/trees"), queried, "{calls}");
+        assert!(calls.contains("skill install o/r nested/x"), "{calls}");
+    }
+}
+
 /// gh writes through a symlinked `SKILL.md`, so a project shipping one could
 /// have any file outside the project overwritten.
 #[cfg(unix)]

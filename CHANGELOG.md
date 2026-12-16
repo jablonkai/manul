@@ -6,6 +6,14 @@ user-facing change bumps the patch version and adds its entry under that
 version's own heading. Entries reference the pull request that introduced them. Earlier history is in the git log and the
 [GitHub releases](https://github.com/jablonkai/manul/releases).
 
+## 0.3.114
+
+### Security
+
+- Self-update accepts a release binary only when its build-provenance
+  attestation was signed by the repository's `release.yml` workflow; before,
+  an attestation from any workflow of `manul_repo` was accepted (#447).
+
 ## 0.3.113
 
 ### Fixed

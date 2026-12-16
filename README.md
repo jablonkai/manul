@@ -872,7 +872,9 @@ lookup — and installs the binary only if its SHA-256 matches; no Rust
 toolchain is needed, and a mismatch fails the step. Because the checksum file
 lives in the same release, the binary is also checked against its GitHub
 build-provenance attestation (`gh attestation verify <asset> --repo
-<manul_repo>`), which someone able to rewrite release assets cannot forge. A
+<manul_repo> --signer-workflow <manul_repo>/.github/workflows/release.yml`),
+which someone able to rewrite release assets cannot forge; an attestation
+signed by any other workflow of the repository is rejected. A
 failed attestation check fails the step without installing anything. It is
 reported as not verified, and the binary is installed on its SHA-256 alone,
 only when there is no authenticated `gh` (the metadata was read with curl) or

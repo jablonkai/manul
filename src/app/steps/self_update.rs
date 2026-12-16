@@ -298,12 +298,25 @@ fn platform_asset_name() -> Option<&'static str> {
     }
 }
 
+/// The start of every release asset API URL, followed by `<owner>/<name>`.
+const ASSET_API_ROOT: &str = "https://api.github.com/repos/";
+
 /// One release asset: its name and its API URL, which serves the content
 /// with `Accept: application/octet-stream` (also for a private repository).
 #[derive(Debug, PartialEq, Eq)]
 struct ReleaseAsset {
     name: String,
     api_url: String,
+}
+
+impl ReleaseAsset {
+    /// The `owner/name` in the API URL, spelled as GitHub spells it.
+    /// `select_binary_asset` checked it against the configured repository
+    /// ignoring case.
+    fn canonical_repo(&self) -> Option<&str> {
+        let path = self.api_url.get(ASSET_API_ROOT.len()..)?;
+        path.split_once("/releases/").map(|(repo, _)| repo)
+    }
 }
 
 /// A prebuilt manul binary and its published `.sha256` checksum file.
@@ -327,8 +340,7 @@ fn select_binary_asset(
     let Some(assets) = value.get("assets").and_then(serde_json::Value::as_array) else {
         return Ok(None);
     };
-    let prefix =
-        format!("https://api.github.com/repos/{repo}/releases/assets/").to_ascii_lowercase();
+    let prefix = format!("{ASSET_API_ROOT}{repo}/releases/assets/").to_ascii_lowercase();
     let find = |wanted: &str| -> Result<Option<ReleaseAsset>, String> {
         let text = |asset: &serde_json::Value, key: &str| {
             asset
@@ -494,12 +506,22 @@ fn repo_is_private(repo: &str) -> Option<bool> {
     }
 }
 
-/// Runs `gh attestation verify <binary> --repo <repo>`.
+/// The workflow whose attestations are accepted for a release of `repo`.
+/// `release.yml` is the signer even when `tag.yml` calls it, because the
+/// identity of a reusable workflow is its own path.
+fn signer_workflow(repo: &str) -> String {
+    format!("{repo}/.github/workflows/release.yml")
+}
+
+/// Runs `gh attestation verify <binary> --repo <repo> --signer-workflow
+/// <repo>/.github/workflows/release.yml`, so an attestation signed by any
+/// other workflow of the repository is rejected. gh matches the signer
+/// case-sensitively: `repo` must be spelled as on GitHub.
 fn gh_attestation_verify(binary: &Path, repo: &str) -> Result<(), String> {
     let output = Command::new("gh")
         .args(["attestation", "verify"])
         .arg(binary)
-        .args(["--repo", repo])
+        .args(["--repo", repo, "--signer-workflow", &signer_workflow(repo)])
         .stdin(Stdio::null())
         .output()
         .map_err(|e| format!("could not run gh attestation verify: {e}"))?;
@@ -515,28 +537,29 @@ fn gh_attestation_verify(binary: &Path, repo: &str) -> Result<(), String> {
     })
 }
 
-/// Checks the build provenance of the downloaded `binary` (named `name` in
-/// the release). It needs the authenticated `gh` the release was read with;
+/// Checks the build provenance of the downloaded `binary`, published as
+/// `asset`. It needs the authenticated `gh` the release was read with;
 /// when the metadata came from the API instead, the check is unavailable and
 /// the binary is installed on its SHA-256 alone, as reported.
 fn verify_provenance(
     source: ReleaseSource,
     repo: &str,
     binary: &Path,
-    name: &str,
+    asset: &ReleaseAsset,
 ) -> Result<Provenance, String> {
     if source != ReleaseSource::Gh {
         return Ok(Provenance::Unavailable(
             "no authenticated gh to verify its attestation".into(),
         ));
     }
+    let repo = asset.canonical_repo().unwrap_or(repo);
     let verified = gh_attestation_verify(binary, repo);
     let private = if verified.is_ok() {
         None
     } else {
         repo_is_private(repo)
     };
-    provenance_outcome(name, private, verified)
+    provenance_outcome(&asset.name, private, verified)
 }
 
 /// Writes a downloaded binary as an executable file `dir/manul`.
@@ -1001,7 +1024,7 @@ impl App {
                 write_downloaded_binary(&bytes, dir)
             })
             .and_then(|downloaded| {
-                let provenance = verify_provenance(source, repo, &downloaded, name)?;
+                let provenance = verify_provenance(source, repo, &downloaded, &asset.binary)?;
                 install_executable(&downloaded, &self.config.manul_install_path, |staged| {
                     verify_manul_binary(staged, expected)
                 })
@@ -1284,9 +1307,30 @@ mod tests {
     }
 
     #[test]
+    fn signer_workflow_uses_the_repository_spelling_of_github() {
+        let api_url = "https://api.github.com/repos/Own/Re.po/releases/assets/1";
+        let metadata = format!(
+            r#"{{"assets":[{{"name":"manul-x","url":"{api_url}"}},
+                {{"name":"manul-x.sha256","url":"{api_url}"}}]}}"#
+        );
+        let asset = select_binary_asset(&metadata, "own/re.po", "manul-x")
+            .unwrap()
+            .unwrap();
+        assert_eq!(asset.binary.canonical_repo(), Some("Own/Re.po"));
+        assert_eq!(
+            signer_workflow("Own/Re.po"),
+            "Own/Re.po/.github/workflows/release.yml"
+        );
+    }
+
+    #[test]
     fn provenance_is_unavailable_without_an_authenticated_gh() {
+        let asset = ReleaseAsset {
+            name: "manul-x".into(),
+            api_url: "https://api.github.com/repos/o/r/releases/assets/1".into(),
+        };
         assert!(matches!(
-            verify_provenance(ReleaseSource::Api, "o/r", Path::new("/nonexistent"), "manul-x"),
+            verify_provenance(ReleaseSource::Api, "o/r", Path::new("/nonexistent"), &asset),
             Ok(Provenance::Unavailable(reason)) if reason.contains("gh")
         ));
     }

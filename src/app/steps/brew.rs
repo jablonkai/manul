@@ -164,8 +164,9 @@ fn whalebrew_command_for(installed: &[(String, String)], image: &str) -> Option<
 
 /// What one `mas list`, `code --list-extensions` or `whalebrew list` reports
 /// as installed, so a step checks all of its configured items with a single
-/// listing instead of one subprocess per item (issue #266). A failed listing
-/// counts every item as not installed, as the per-item checks always did.
+/// listing instead of one subprocess per item (issue #266). For `brew-install`
+/// a failed listing counts every item as not installed, as the per-item checks
+/// always did; the update steps report it as a failure (issue #403).
 enum ExtraInventory {
     Mas(HashSet<String>),
     Vscode(HashSet<String>),
@@ -752,6 +753,18 @@ impl App {
             return;
         }
         let inventory = ExtraInventory::load(kind);
+        if matches!(inventory, ExtraInventory::Unavailable) {
+            let listing = match kind {
+                "vscode" => "code --list-extensions",
+                "whalebrew" => "whalebrew list",
+                _ => "mas list",
+            };
+            self.runner.fail(
+                format!("{kind} update"),
+                format!("could not list installed packages (`{listing}` failed)"),
+            );
+            return;
+        }
         let mut installed = Vec::new();
         for package in packages {
             if inventory.installed(&package) {

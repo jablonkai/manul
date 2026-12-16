@@ -74,12 +74,13 @@ pub(crate) fn brew_command(config: &mut Config, args: &[String]) -> Result<i32, 
     if !have(required) {
         return Err(format!("error: {required} is not installed"));
     }
-    // An unknown state counts as "not installed" for install/update (which
-    // then just run the native command), but blocks an uninstall so the
-    // config entry of a still-installed item is never dropped (issue #348).
+    // An unknown state counts as "not installed" for install (which then just
+    // runs the native command), but blocks an uninstall so the config entry of
+    // a still-installed item is never dropped (issue #348), and an update so
+    // the broken tool is reported instead of "not installed" (issue #403).
     let installed = match managed_item_installed(kind, package) {
         Ok(installed) => installed,
-        Err(error) if action == "uninstall" => return Err(error),
+        Err(error) if action != "install" => return Err(error),
         Err(_) => false,
     };
     if action == "install" {

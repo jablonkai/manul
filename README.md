@@ -99,8 +99,9 @@ Environment variables:
   exact brand color (e.g. Homebrew amber, npm red); otherwise the nearest
   256-color palette entry. Steps without a product brand stay cyan.
 - `VISUAL`, `EDITOR`: editor command `manul config` opens the user config
-  with, in that order of precedence, falling back to `vi`. The value is split
-  on whitespace (e.g. `code --wait`) and run without a shell.
+  with, in that order of precedence, falling back to `vi`; an empty value
+  counts as unset. The value is split on whitespace (e.g. `code --wait`) and
+  run without a shell.
 
 ## Configuration
 

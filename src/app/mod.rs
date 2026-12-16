@@ -7,7 +7,7 @@ mod cli;
 mod commands;
 pub(crate) mod download;
 mod installer;
-mod paths;
+pub(crate) mod paths;
 pub(crate) mod pins;
 mod steps;
 #[cfg(test)]

@@ -1,7 +1,8 @@
+use crate::app::paths::write_atomic;
 use crate::config::Config;
 use crate::skills;
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -44,13 +45,19 @@ fn find_root_within(start: &Path, home: &Path) -> Option<PathBuf> {
 /// `.manul.conf`, stopping after `stop` (when given) or the filesystem root.
 fn nearest_root(mut dir: PathBuf, stop: Option<&Path>) -> Option<PathBuf> {
     loop {
-        if dir.join(".manul.conf").is_file() {
+        if is_project_conf(&dir.join(".manul.conf")) {
             return Some(dir);
         }
         if stop == Some(dir.as_path()) || !dir.pop() {
             return None;
         }
     }
+}
+
+/// Whether `path` is a regular file itself: [`load`] never follows a symlink,
+/// so a symlinked `.manul.conf` does not make a project.
+pub(crate) fn is_project_conf(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
 }
 
 /// Largest `.manul.conf` manul reads. The file is untrusted, and a real one
@@ -350,8 +357,9 @@ impl Registry {
         let _guard = acquire_lock(&self.lock_path())?;
         f()
     }
+    /// Replaces the registry atomically, keeping a symlinked registry file
+    /// (e.g. in a dotfiles checkout) a symlink and its permissions unchanged.
     fn write(&self, entries: &[PathBuf]) -> Result<(), String> {
-        self.ensure_dir()?;
         let text = entries
             .iter()
             .map(|p| p.to_string_lossy())
@@ -362,12 +370,8 @@ impl Registry {
         } else {
             format!("{text}\n")
         };
-        let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
-        let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
-        tmp.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-        tmp.as_file().sync_all().map_err(|e| e.to_string())?;
-        tmp.persist(&self.path).map_err(|e| e.to_string())?;
-        Ok(())
+        write_atomic(&self.path, text.as_bytes())
+            .map_err(|e| format!("{}: {e}", self.path.display()))
     }
 }
 
@@ -555,6 +559,20 @@ mod tests {
         fs::write(home.join(".manul.conf"), "").unwrap();
         assert_eq!(find_root_within(&home, &home), Some(home));
     }
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_manul_conf_is_not_a_project_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let project = home.join("project");
+        fs::create_dir(&project).unwrap();
+        fs::write(home.join("real.conf"), "").unwrap();
+        std::os::unix::fs::symlink(home.join("real.conf"), project.join(".manul.conf")).unwrap();
+        assert_eq!(find_root_within(&project, &home), None);
+        // The search continues to a parent with a regular file.
+        fs::write(home.join(".manul.conf"), "").unwrap();
+        assert_eq!(find_root_within(&project, &home), Some(home));
+    }
     #[test]
     fn registered_root_requires_registration() {
         let dir = tempfile::tempdir().unwrap();
@@ -737,6 +755,29 @@ mod tests {
             fs::read_to_string(config.registry_file()).unwrap(),
             format!("{}\n", project.display())
         );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn write_keeps_a_symlinked_registry_and_its_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let config = Config {
+            config_dir: temp.path().join("config"),
+            ..Config::default()
+        };
+        fs::create_dir(&config.config_dir).unwrap();
+        let target = temp.path().join("dotfiles-projects");
+        fs::write(&target, "/kept\n").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
+        let link = config.registry_file();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        Registry::new(&config).add(Path::new("/added")).unwrap();
+
+        assert_eq!(fs::read_link(&link).unwrap(), target);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "/kept\n/added\n");
+        let mode = fs::metadata(&target).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o640);
     }
     #[test]
     fn entries_reports_read_errors_instead_of_empty_registry() {

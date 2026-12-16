@@ -648,7 +648,8 @@ auto_register = "ask"  # default; or "always" / "never"
 
 Project discovery only searches inside `$HOME`: a `.manul.conf` above your
 home directory, or reached from a working directory outside it (for example in
-a shared `/tmp`), is never picked up.
+a shared `/tmp`), is never picked up. A symlinked `.manul.conf` is ignored by
+discovery and refused by `manul project add`.
 
 ### Pre-commit hooks
 

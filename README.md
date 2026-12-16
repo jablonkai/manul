@@ -169,7 +169,8 @@ Two `[brew]` settings shape the opt-in `brew-casks` step:
 `cask_upgrade = "configured"` upgrades only outdated casks listed in
 `[brew].casks` instead of every installed cask (`"all"`, the default), and
 `cask_greedy = true` passes `--greedy` so casks that update themselves are
-upgraded too (also for `manul brew update cask PACKAGE`). These keys need
+upgraded too (also for `manul brew update cask PACKAGE`), and to
+`brew outdated` so they are listed. These keys need
 manul 0.3.87 or newer.
 
 Homebrew packages can be managed directly:

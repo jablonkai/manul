@@ -1055,6 +1055,67 @@ fn greedy_cask_upgrades_pass_greedy() {
 
 #[cfg(unix)]
 #[test]
+fn greedy_outdated_query_finds_self_updating_configured_casks() {
+    // Homebrew lists `auto_updates` casks only with `--greedy` (issue #393).
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let log = dir.path().join("brew.log");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(
+        &bin.join("brew"),
+        r#"#!/bin/sh
+echo "$*" >> "$MANUL_TEST_LOG"
+case "$*" in
+  "outdated --json=v2 --greedy") printf '%s' '{"formulae":[],"casks":[{"name":"chrome","installed_versions":"1","current_version":"2"}]}' ;;
+  outdated*) printf '%s' '{"formulae":[],"casks":[]}' ;;
+esac
+exit 0
+"#,
+    );
+    let run = |greedy: bool, extra: &[&str]| {
+        fs::write(
+            config.join("config.toml"),
+            format!(
+                "[brew]\ncasks = [\"chrome\"]\ncask_upgrade = \"configured\"\ncask_greedy = {greedy}\n"
+            ),
+        )
+        .unwrap();
+        let _ = fs::remove_file(&log);
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("MANUL_TEST_LOG", &log)
+            .env("PATH", &bin)
+            .args(extra)
+            .args(["--only", "brew-update,brew-casks"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        (
+            fs::read_to_string(&log).unwrap_or_default(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+        )
+    };
+
+    let (log, stdout) = run(true, &[]);
+    assert!(
+        log.lines()
+            .any(|l| l == "upgrade --cask --yes --no-quit --greedy --verbose chrome"),
+        "{log}"
+    );
+    assert!(stdout.contains("chrome 1 -> 2"), "{stdout}");
+    let (_, stdout) = run(true, &["--dry-run"]);
+    assert!(
+        stdout.contains("brew outdated --json=v2 --greedy"),
+        "{stdout}"
+    );
+    let (log, _) = run(false, &[]);
+    assert!(!log.contains("--greedy"), "{log}");
+}
+
+#[cfg(unix)]
+#[test]
 fn cask_dry_run_labels_follow_scope_and_greedy() {
     let (_, summary) = run_brew_casks(
         "[brew]\ncask_upgrade = \"configured\"\n",

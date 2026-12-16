@@ -361,11 +361,22 @@ fn parse_brew_outdated(json: &str) -> Option<BrewOutdated> {
     })
 }
 
+/// `brew outdated` arguments. `cask_greedy` (`[brew].cask_greedy`) adds
+/// `--greedy`: without it Homebrew omits the self-updating casks that
+/// `brew upgrade --cask --greedy` would upgrade.
+fn brew_outdated_args(cask_greedy: bool) -> Vec<&'static str> {
+    let mut args = vec!["outdated", "--json=v2"];
+    if cask_greedy {
+        args.push("--greedy");
+    }
+    args
+}
+
 /// Runs `brew outdated --json=v2`, reading stdout only so warnings on stderr
 /// cannot corrupt the JSON.
-fn load_brew_outdated() -> Option<BrewOutdated> {
+fn load_brew_outdated(cask_greedy: bool) -> Option<BrewOutdated> {
     let output = Command::new("brew")
-        .args(["outdated", "--json=v2"])
+        .args(brew_outdated_args(cask_greedy))
         .stderr(Stdio::inherit())
         .output()
         .ok()?;
@@ -662,8 +673,9 @@ impl App {
 
     /// The run's `brew outdated` snapshot, queried on first use only.
     fn brew_outdated(&mut self) -> Option<&BrewOutdated> {
+        let greedy = self.config.brew_cask_greedy;
         self.brew_outdated
-            .get_or_insert_with(load_brew_outdated)
+            .get_or_insert_with(|| load_brew_outdated(greedy))
             .as_ref()
     }
 
@@ -679,8 +691,8 @@ impl App {
         self.runner
             .group_last_brew_result(BrewSummaryKind::Update, ["metadata"]);
         if self.runner.dry_run {
-            self.runner
-                .command("brew outdated", "brew", ["outdated", "--json=v2"]);
+            let args = brew_outdated_args(self.config.brew_cask_greedy);
+            self.runner.command("brew outdated", "brew", args);
         } else {
             match self.brew_outdated().map(BrewOutdated::lines) {
                 Some(lines) => {

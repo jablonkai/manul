@@ -187,8 +187,8 @@ steps = [
 # ---------------------------------------------------------------------------
 
 # All entries are kept installed by the normal `brew-install` step. Mac App
-# Store entries may be numeric Adam IDs or bundle IDs. VS Code entries are
-# extension IDs. Whalebrew entries are Docker image references.
+# Store entries must be numeric App Store IDs (from `mas list`). VS Code entries
+# are extension IDs. Whalebrew entries are Docker image references.
 #[brew]
 #taps = ["tw93/tap"]
 #brews = ["jq", "ffmpeg", "tw93/tap/mole"]

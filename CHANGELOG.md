@@ -6,6 +6,14 @@ user-facing change bumps the patch version and adds its entry under that
 version's own heading. Entries reference the pull request that introduced them. Earlier history is in the git log and the
 [GitHub releases](https://github.com/jablonkai/manul/releases).
 
+## 0.3.113
+
+### Fixed
+
+- `--dry-run` previews the `xcode` step when neither xcodes nor Homebrew is
+  installed, and `sdk` fails instead of being skipped when `$HOME` is unusable
+  (#446).
+
 ## 0.3.112
 
 ### Fixed

@@ -62,7 +62,7 @@ impl App {
         let home = match home_dir() {
             Ok(h) => h,
             Err(e) => {
-                self.runner.skip("sdk", e);
+                self.runner.fail("sdk", e);
                 return;
             }
         };

@@ -286,6 +286,30 @@ fn xcode_dry_run_without_xcodes_runs_nothing() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn xcode_without_homebrew_previews_in_dry_run_and_fails_otherwise() {
+    let config = tempfile::tempdir().unwrap();
+    fs::write(config.path().join("config.toml"), XCODE_FULL).unwrap();
+    let run = |args: &[&str]| {
+        manul()
+            .env("MANUL_CONFIG_DIR", config.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let output = run(&["--dry-run", "xcode"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(stdout.contains("$ brew install xcodes"), "{stdout}");
+    assert!(stdout.contains("$ xcodes install 26.0"), "{stdout}");
+
+    let output = run(&["xcode"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    assert!(stdout.contains("Homebrew unavailable"), "{stdout}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn project_xcode_version_overrides_global_version() {
     let (output, log) = run_xcode(
         "[xcode]\nversion = \"26.0\"\n",

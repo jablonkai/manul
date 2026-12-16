@@ -77,3 +77,20 @@ fn sdk_default_candidate_is_kotlintoolchain_and_dry_run_prints_commands() {
     }
     assert!(stdout.contains("kotlin toolchain warm-up"), "{stdout}");
 }
+
+#[test]
+fn sdk_fails_without_a_usable_home() {
+    let config = tempfile::tempdir().unwrap();
+    let output = manul()
+        .env("HOME", "")
+        .env("MANUL_CONFIG_DIR", config.path())
+        .args(["--only", "sdk"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    assert!(
+        stdout.contains("✗ sdk — manul: $HOME is not set"),
+        "{stdout}"
+    );
+}

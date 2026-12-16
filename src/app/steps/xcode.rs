@@ -128,7 +128,7 @@ impl App {
         };
         if have("xcodes") {
             self.runner.skip("install xcodes", "already installed");
-        } else if !have("brew") {
+        } else if !have("brew") && !self.runner.dry_run {
             self.runner.fail(
                 "install xcodes",
                 "xcodes not installed and Homebrew unavailable",

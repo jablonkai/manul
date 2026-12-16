@@ -76,7 +76,7 @@ pub fn load(root: &Path) -> Result<ProjectConfig, String> {
 /// racy metadata check. Only a regular file is read: on Unix the open neither
 /// follows a symlink nor blocks (a FIFO or terminal would otherwise hang the
 /// run), and the opened handle itself is checked before any read.
-fn read_capped(path: &Path, max: u64) -> Result<String, String> {
+pub(crate) fn read_capped(path: &Path, max: u64) -> Result<String, String> {
     use std::io::Read;
     let mut options = fs::OpenOptions::new();
     options.read(true);

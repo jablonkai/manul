@@ -795,6 +795,19 @@ fn self_update_downloads_the_release_asset_with_an_authenticated_gh() {
         "{}",
         step.log
     );
+    // Only the release workflow is accepted as the attestation's signer,
+    // spelled as in the release metadata: gh matches it case-sensitively.
+    let verify = step
+        .log
+        .lines()
+        .find(|line| line.starts_with("gh attestation verify "))
+        .unwrap_or_else(|| panic!("{}", step.log));
+    assert!(
+        verify.ends_with(
+            " --repo example/manul --signer-workflow example/manul/.github/workflows/release.yml"
+        ),
+        "{verify}"
+    );
     assert!(!step.log.contains("curl"), "{}", step.log);
     assert!(!step.log.contains("cargo "), "{}", step.log);
     assert!(

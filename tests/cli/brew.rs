@@ -721,6 +721,61 @@ fn typed_uninstall_keeps_config_entry_when_installed_probe_fails() {
 
 #[cfg(unix)]
 #[test]
+fn updates_report_a_failing_installed_listing() {
+    // GitHub issue #403: a broken tool was reported as "not installed".
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    for tool in ["mas", "code", "whalebrew"] {
+        make_executable(&bin.join(tool), "#!/bin/sh\nexit 1\n");
+    }
+    make_executable(&bin.join("docker"), "#!/bin/sh\nexit 0\n");
+    fs::write(
+        config.join("config.toml"),
+        "[brew]\nmas=[\"497799835\"]\nvscode=[\"publisher.one\"]\nwhalebrew=[\"whalebrew/one\"]\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("PATH", &bin)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{args:?} succeeded");
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    };
+
+    let text = run(&["--only", "brew-mas,brew-vscode,brew-whalebrew"]);
+    assert!(!text.contains("not installed"), "{text}");
+    assert!(text.contains("3 failed"), "{text}");
+    for (kind, package, listing) in [
+        ("mas", "497799835", "mas list"),
+        ("vscode", "publisher.one", "code --list-extensions"),
+        ("whalebrew", "whalebrew/one", "whalebrew list"),
+    ] {
+        assert!(
+            text.contains(&format!(
+                "{kind} update — could not list installed packages (`{listing}"
+            )),
+            "{text}"
+        );
+        let text = run(&["brew", "update", kind, package]);
+        assert!(
+            text.contains(&format!("could not determine whether {package}")),
+            "{text}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn brew_install_saves_only_user_entries_and_keeps_comments() {
     // GitHub issue #247: saving copied every embedded default into the user
     // file, dropped comments under [brew], and failed on a dotted brew key.

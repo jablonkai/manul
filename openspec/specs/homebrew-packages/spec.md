@@ -113,6 +113,16 @@ of pulling images.
 - **WHEN** `docker info` exits non-zero
 - **THEN** `brew-whalebrew` records one skip "Docker daemon not running" and runs no `docker pull`
 
+### Requirement: A failed installed listing is a failure for updates
+When `mas list`, `code --list-extensions` or `whalebrew list` fails,
+`brew-mas`, `brew-vscode` and `brew-whalebrew` SHALL record one failure
+instead of skipping entries as not installed, and `manul brew update` SHALL
+report that the installed state is unknown and exit non-zero.
+
+#### Scenario: Broken mas
+- **WHEN** `mas list` exits non-zero and an app id is configured
+- **THEN** `brew-mas` records a failure and runs no `mas update`
+
 ### Requirement: Mac App Store updates use the supported mas verb
 `brew-mas` and `manul brew update mas ID` SHALL invoke the per-app update
 subcommand supported by current `mas` releases.

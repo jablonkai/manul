@@ -609,6 +609,20 @@ mod tests {
         );
     }
 
+    /// A formula both `manul init` and `brew-install` manage must have one
+    /// spelling, or init installs it twice from different taps.
+    #[test]
+    fn init_formulas_match_the_embedded_brew_formulas() {
+        let leaf = |formula: &str| formula.rsplit('/').next().unwrap().to_owned();
+        let c = Config::default();
+        for entry in &c.init_brew_formulas {
+            let (_, formula) = entry.split_once('|').unwrap();
+            for brew in c.brew_brews.iter().filter(|b| leaf(b) == leaf(formula)) {
+                assert_eq!(brew, formula);
+            }
+        }
+    }
+
     #[test]
     fn overrides_scalars_and_expands_home() {
         let mut c = Config::default();

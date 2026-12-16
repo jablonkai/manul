@@ -91,7 +91,7 @@ impl Default for Config {
                 "mo|tw93/tap/mole",
                 "opencode|opencode",
                 "kilo|kilo-org/tap/kilo",
-                "rtk|rtk",
+                "rtk|rtk-ai/tap/rtk",
             ]
             .into_iter()
             .map(str::to_owned)

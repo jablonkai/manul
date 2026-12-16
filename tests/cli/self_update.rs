@@ -69,8 +69,9 @@ fn run_self_step_env(
          printf '%s\\n%s' \"$FAKE_RELEASE\" \"${FAKE_HTTP_STATUS:-200}\"\n",
     );
     // The fake gh answers `gh api` per FAKE_GH: `ok` prints FAKE_RELEASE,
-    // `404` fails like a missing/inaccessible release, anything else fails
-    // like an unauthenticated gh (manul then falls back to curl).
+    // `404` fails like a missing/inaccessible release, `401` like an expired
+    // login, `502` like a GitHub outage, anything else like an
+    // unauthenticated gh (manul then falls back to curl).
     // `gh release download` copies FAKE_ASSET_DIR/1 (the binary) or /2 (a
     // `.sha256` pattern) into `--dir` under the pattern's name.
     make_executable(
@@ -90,6 +91,8 @@ fn run_self_step_env(
          case \"$FAKE_GH\" in\n\
            ok) printf '%s' \"$FAKE_RELEASE\" ;;\n\
            404) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;\n\
+           401) echo 'gh: Bad credentials (HTTP 401)' >&2; exit 1 ;;\n\
+           502) echo 'gh: Server Error (HTTP 502)' >&2; exit 1 ;;\n\
            *) echo 'To get started with GitHub CLI, please run:  gh auth login' >&2; exit 4 ;;\n\
          esac\n",
     );
@@ -833,6 +836,50 @@ fn self_update_downloads_the_release_asset_with_an_authenticated_gh() {
         "{}",
         step.installed
     );
+}
+
+/// GitHub issue #398: only a missing gh login may downgrade to the curl
+/// download without build provenance, and that is reported.
+#[cfg(unix)]
+#[test]
+fn self_update_falls_back_to_curl_only_without_a_usable_gh_login() {
+    let name = platform_asset_name().unwrap_or("manul-other");
+    let (release, assets) = asset_release("v999.10.0", name, None);
+    let run = |gh| {
+        let dir = assets.path().to_str().unwrap();
+        let envs = [("FAKE_ASSET_DIR", dir), ("FAKE_GH", gh)];
+        let step = run_self_step_env(Some(&release), &[], &envs);
+        let stdout = String::from_utf8_lossy(&step.output.stdout).into_owned();
+        (step, stdout)
+    };
+
+    let (step, stdout) = run("502");
+    assert!(!step.output.status.success(), "{stdout}");
+    assert!(stdout.contains("HTTP 502"), "{stdout}");
+    assert!(!step.log.contains("curl"), "{}", step.log);
+    assert!(!step.log.contains("cargo "), "{}", step.log);
+    assert_eq!(step.installed, "unchanged");
+
+    if platform_asset_name().is_none() {
+        return;
+    }
+    for (gh, reason) in [
+        ("logged-out", "gh is not logged in"),
+        ("401", "GitHub rejected the gh login (HTTP 401)"),
+    ] {
+        let (step, stdout) = run(gh);
+        assert!(step.output.status.success(), "{stdout}");
+        assert!(stdout.contains(&format!("warning: {reason}")), "{stdout}");
+        assert!(
+            stdout.contains(&format!("build provenance not verified: {reason}")),
+            "{stdout}"
+        );
+        assert!(
+            step.installed.contains("VERSION=999.10.0"),
+            "{}",
+            step.installed
+        );
+    }
 }
 
 #[cfg(unix)]

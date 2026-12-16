@@ -215,38 +215,60 @@ fn release_token() -> Option<String> {
         .map(|value| value.trim().to_owned())
 }
 
+/// Why `gh` has no usable login, or `None` when it failed for another reason:
+/// gh exits with 4 when a command needs authentication, and reports HTTP 401
+/// for an expired or revoked token.
+fn gh_auth_failure(code: Option<i32>, stderr: &str) -> Option<&'static str> {
+    if code == Some(4) {
+        Some("gh is not logged in")
+    } else if stderr.contains("(HTTP 401)") {
+        Some("GitHub rejected the gh login (HTTP 401)")
+    } else {
+        None
+    }
+}
+
 /// Reads `repos/<repo>/releases/latest`. An authenticated `gh` is tried first
-/// (it also honors `GH_TOKEN`); when it is missing or fails for a reason
-/// other than 404, the API is queried with curl, sending `GH_TOKEN` /
+/// (it also honors `GH_TOKEN`). Only when it is missing or has no usable
+/// login is the API queried with curl: that path cannot verify build
+/// provenance, so any other `gh` failure is an error instead of a silent
+/// downgrade. curl sends `GH_TOKEN` /
 /// `GITHUB_TOKEN` as an `Authorization` header through curl's stdin config.
 /// A token never appears on a command line or in a message. Also returns how
 /// the metadata was read, so release assets are downloaded the same way.
 fn fetch_release_metadata(repo: &str) -> Result<(String, ReleaseSource), LookupError> {
     let endpoint = format!("repos/{repo}/releases/latest");
-    if have("gh") {
+    let no_gh = if have("gh") {
         let output = Command::new("gh")
             .args(["api", "-H", GITHUB_JSON, &endpoint])
             .stdin(Stdio::null())
-            .output();
-        match output {
-            Ok(output) if output.status.success() => {
-                return String::from_utf8(output.stdout)
-                    .map(|metadata| (metadata, ReleaseSource::Gh))
-                    .map_err(|_| {
-                        LookupError::Failed("manul release metadata is not valid UTF-8".into())
-                    });
-            }
-            Ok(output) if String::from_utf8_lossy(&output.stderr).contains("(HTTP 404)") => {
-                return Err(LookupError::NotAccessible(format!(
-                    "release metadata for {repo} not accessible via gh (HTTP 404); check that \
-                     the repository has a published release and that `gh auth status` shows an \
-                     account with access to it"
-                )));
-            }
-            // gh is not logged in or failed otherwise: fall back to curl.
-            _ => {}
+            .output()
+            .map_err(|e| LookupError::Failed(format!("could not run gh api: {e}")))?;
+        if output.status.success() {
+            return String::from_utf8(output.stdout)
+                .map(|metadata| (metadata, ReleaseSource::Gh))
+                .map_err(|_| {
+                    LookupError::Failed("manul release metadata is not valid UTF-8".into())
+                });
         }
-    }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.contains("(HTTP 404)") {
+            return Err(LookupError::NotAccessible(format!(
+                "release metadata for {repo} not accessible via gh (HTTP 404); check that \
+                 the repository has a published release and that `gh auth status` shows an \
+                 account with access to it"
+            )));
+        }
+        gh_auth_failure(output.status.code(), &stderr).ok_or_else(|| {
+            LookupError::Failed(format!(
+                "could not read manul release metadata with gh ({}): {}",
+                output.status,
+                stderr.trim()
+            ))
+        })?
+    } else {
+        "gh is not installed"
+    };
     let token = release_token();
     let auth = token.as_ref().map(|t| format!("Authorization: Bearer {t}"));
     match fetch_text_with_status(
@@ -255,7 +277,7 @@ fn fetch_release_metadata(repo: &str) -> Result<(String, ReleaseSource), LookupE
         &[GITHUB_JSON],
         auth.as_deref(),
     ) {
-        Ok(metadata) => Ok((metadata, ReleaseSource::Api)),
+        Ok(metadata) => Ok((metadata, ReleaseSource::Api { no_gh })),
         Err(e) if e.status == Some(404) => Err(LookupError::NotAccessible(if token.is_some() {
             format!(
                 "release metadata for {repo} not accessible (HTTP 404); check that \
@@ -276,8 +298,9 @@ fn fetch_release_metadata(repo: &str) -> Result<(String, ReleaseSource), LookupE
 enum ReleaseSource {
     /// An authenticated `gh` (`gh release download`).
     Gh,
-    /// The GitHub API over curl, with the optional token on curl's stdin.
-    Api,
+    /// The GitHub API over curl, with the optional token on curl's stdin,
+    /// used because of `no_gh`: gh is missing or has no usable login.
+    Api { no_gh: &'static str },
 }
 
 /// The release asset published for the platform this binary was built for
@@ -433,7 +456,7 @@ fn download_binary_asset(
                 .map_err(|_| format!("{} is not valid UTF-8", checksum.name))?;
             Ok((read(&binary.name)?, text))
         }
-        ReleaseSource::Api => {
+        ReleaseSource::Api { .. } => {
             let token = release_token();
             let auth = token.as_ref().map(|t| format!("Authorization: Bearer {t}"));
             let fetch = |asset: &ReleaseAsset| {
@@ -547,10 +570,8 @@ fn verify_provenance(
     binary: &Path,
     asset: &ReleaseAsset,
 ) -> Result<Provenance, String> {
-    if source != ReleaseSource::Gh {
-        return Ok(Provenance::Unavailable(
-            "no authenticated gh to verify its attestation".into(),
-        ));
+    if let ReleaseSource::Api { no_gh } = source {
+        return Ok(Provenance::Unavailable(no_gh.into()));
     }
     let repo = asset.canonical_repo().unwrap_or(repo);
     let verified = gh_attestation_verify(binary, repo);
@@ -1017,6 +1038,12 @@ impl App {
     ) {
         let name = &asset.binary.name;
         println!("downloading release asset {name} ({tag})");
+        if let ReleaseSource::Api { no_gh } = source {
+            self.runner.warn(format!(
+                "{no_gh}: the build provenance of {name} cannot be verified, only its SHA-256; \
+                 run `gh auth login` to enable the check"
+            ));
+        }
         let repo = &self.config.manul_repo;
         let result = download_binary_asset(source, repo, tag, asset, dir)
             .and_then(|(bytes, checksum)| {
@@ -1330,9 +1357,29 @@ mod tests {
             api_url: "https://api.github.com/repos/o/r/releases/assets/1".into(),
         };
         assert!(matches!(
-            verify_provenance(ReleaseSource::Api, "o/r", Path::new("/nonexistent"), &asset),
-            Ok(Provenance::Unavailable(reason)) if reason.contains("gh")
+            verify_provenance(
+                ReleaseSource::Api { no_gh: "gh is not installed" },
+                "o/r",
+                Path::new("/nonexistent"),
+                &asset
+            ),
+            Ok(Provenance::Unavailable(reason)) if reason == "gh is not installed"
         ));
+    }
+
+    #[test]
+    fn only_a_missing_or_rejected_gh_login_is_an_auth_failure() {
+        assert!(gh_auth_failure(Some(4), "To get started with GitHub CLI").is_some());
+        assert!(gh_auth_failure(Some(1), "gh: Bad credentials (HTTP 401)").is_some());
+        for (code, stderr) in [
+            (Some(1), "gh: Server Error (HTTP 502)"),
+            (Some(1), "gh: API rate limit exceeded (HTTP 403)"),
+            (Some(1), "error connecting to api.github.com"),
+            (Some(2), ""),
+            (None, ""),
+        ] {
+            assert_eq!(gh_auth_failure(code, stderr), None, "{code:?} {stderr}");
+        }
     }
 
     #[cfg(unix)]

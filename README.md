@@ -155,7 +155,7 @@ installs:
 | `agents_path` | `"agents"` | Directory inside `source_repo` holding `<name>.agent.md` subagent files. |
 | `claude_md_path` | `"instructions/CLAUDE.md"` | File inside `source_repo` synced to `~/.claude/CLAUDE.md`. |
 | `flutter_dir` | `"~/Utils/flutter"` | Where `manul init` extracts the Flutter SDK and whose `bin` is added to `PATH`; must be absolute or start with `~/`. |
-| `rtk_agents` | Claude Code, Cursor, OpenCode, Codex, Copilot | `manul init` runs `rtk init` for each `"LABEL\|CMD\|RTK_INIT_ARGS"` entry whose `CMD` is on `PATH`. |
+| `rtk_agents` | Claude Code, Cursor, OpenCode, Codex, Copilot | `manul init` runs `rtk init` for each `"LABEL\|CMD\|RTK_INIT_ARGS"` entry whose `CMD` is on `PATH`; skipped when `rtk` is not installed. |
 
 ```toml
 source_repo = "me/agent-tools"

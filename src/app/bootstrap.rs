@@ -176,13 +176,25 @@ impl App {
         } else {
             self.brew_install();
         }
-        for entry in self.config.rtk_agents.clone() {
-            let parts: Vec<_> = entry.split('|').collect();
-            if parts.len() == 3 && have(parts[1]) {
-                let mut args = vec!["init"];
-                args.extend(parts[2].split_whitespace());
-                self.runner
-                    .command(format!("rtk init → {}", parts[0]), "rtk", args);
+        let rtk_agents: Vec<String> = self
+            .config
+            .rtk_agents
+            .iter()
+            .filter(|entry| entry.split('|').nth(1).is_some_and(have))
+            .cloned()
+            .collect();
+        // A dry run has not installed rtk yet, so it still previews the wiring.
+        if !rtk_agents.is_empty() && !self.runner.dry_run && !have("rtk") {
+            self.runner.skip("rtk init", "rtk not installed");
+        } else {
+            for entry in rtk_agents {
+                let parts: Vec<_> = entry.split('|').collect();
+                if parts.len() == 3 {
+                    let mut args = vec!["init"];
+                    args.extend(parts[2].split_whitespace());
+                    self.runner
+                        .command(format!("rtk init → {}", parts[0]), "rtk", args);
+                }
             }
         }
         if have("gen-ai") {

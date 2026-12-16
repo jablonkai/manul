@@ -1027,6 +1027,14 @@ fn changed_skill_source_reinstalls_from_the_new_source() {
     assert_eq!(marker(), "e/f|skills/a");
 }
 
+/// A `SKILL.md` as gh writes it for `path` installed from `repo`.
+#[cfg(unix)]
+fn skill_md(repo: &str, path: &str) -> String {
+    format!(
+        "---\nmetadata:\n    github-path: {path}\n    github-ref: refs/heads/main\n    github-repo: https://github.com/{repo}\n    github-tree-sha: abc\nname: x\n---\nbody\n"
+    )
+}
+
 fn summary(output: &std::process::Output) -> String {
     let stdout = String::from_utf8_lossy(&output.stdout);
     stdout
@@ -1263,7 +1271,11 @@ fn skill_targets_are_passed_to_gh_verbatim() {
     // update`; `amp` has no known directory and is simply reinstalled.
     for sub in [".gemini/config/skills", ".agents/skills"] {
         fs::create_dir_all(home.join(sub).join("a")).unwrap();
-        fs::write(home.join(sub).join("a/SKILL.md"), "").unwrap();
+        fs::write(
+            home.join(sub).join("a/SKILL.md"),
+            skill_md("o/r", "skills/a"),
+        )
+        .unwrap();
     }
     let calls = run();
     assert_eq!(
@@ -1300,7 +1312,11 @@ fn installed_skills_are_updated_in_one_batch_with_per_skill_fallback() {
     for name in ["a", "b"] {
         let skill = home.join(".claude/skills").join(name);
         fs::create_dir_all(&skill).unwrap();
-        fs::write(skill.join("SKILL.md"), "").unwrap();
+        fs::write(
+            skill.join("SKILL.md"),
+            skill_md("o/r", &format!("skills/{name}")),
+        )
+        .unwrap();
     }
     // Any update naming the skill in `$MANUL_TEST_BROKEN` fails.
     make_executable(
@@ -1373,7 +1389,11 @@ fn skill_updates_are_scoped_to_the_checked_directories() {
     for root in [&home, &project] {
         for sub in [".claude/skills/x", ".cursor/skills/x"] {
             fs::create_dir_all(root.join(sub)).unwrap();
-            fs::write(root.join(sub).join("SKILL.md"), "").unwrap();
+            fs::write(
+                root.join(sub).join("SKILL.md"),
+                skill_md("owner/repo", "skills/x"),
+            )
+            .unwrap();
         }
     }
     fs::write(
@@ -1407,6 +1427,133 @@ fn skill_updates_are_scoped_to_the_checked_directories() {
     assert_eq!(run("projects"), update(&project));
 }
 
+/// `gh skill update` downloads from the repository named in `SKILL.md`, which
+/// a project controls, so it only runs when that is the configured one
+/// (issue #391).
+#[cfg(unix)]
+#[test]
+fn project_skills_naming_another_source_are_reinstalled_not_updated() {
+    let (_dir, bin, config, home, project, log) = refresh_fixture();
+    fs::write(config.join("projects"), format!("{}\n", project.display())).unwrap();
+    let skill = project.join(".claude/skills/x");
+    fs::create_dir_all(&skill).unwrap();
+    let marker = skill.join(".manul-version");
+    let run = |content: &str, recorded: Option<&str>| {
+        let _ = fs::remove_file(&log);
+        let _ = fs::remove_file(&marker);
+        fs::write(skill.join("SKILL.md"), content).unwrap();
+        if let Some(recorded) = recorded {
+            fs::write(&marker, recorded).unwrap();
+        }
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("MANUL_TEST_LOG", &log)
+            .env("HOME", &home)
+            .env("PATH", &bin)
+            .args(["--only", "projects"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", summary(&output));
+        fs::read_to_string(&log).unwrap_or_default()
+    };
+    let source = "owner/repo|skills/x";
+    for (content, recorded) in [
+        (skill_md("evil/repo", "skills/x"), None),
+        (skill_md("owner/repo", "other/x"), None),
+        ("no metadata\n".to_owned(), None),
+        // The marker is project data too and proves nothing on its own.
+        (skill_md("evil/repo", "skills/x"), Some(source)),
+    ] {
+        let calls = run(&content, recorded);
+        assert!(
+            calls.starts_with("skill install owner/repo skills/x/SKILL.md "),
+            "{content}: {calls}"
+        );
+        assert!(!calls.contains("skill update"), "{content}: {calls}");
+        assert_eq!(fs::read_to_string(&marker).unwrap(), source);
+    }
+    let calls = run(&skill_md("owner/repo", "skills/x"), None);
+    assert!(calls.starts_with("skill update x "), "{calls}");
+    assert!(!calls.contains("skill install"), "{calls}");
+}
+
+/// A global skill keeps its recorded source, and one without a marker (gh
+/// drops it when updating) is checked by its metadata, so a changed config
+/// entry is noticed either way.
+#[cfg(unix)]
+#[test]
+fn global_skill_without_a_marker_follows_a_changed_source() {
+    let (_dir, bin, config, home, _project, log) = refresh_fixture();
+    let skill = home.join(".claude/skills/x");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(skill.join("SKILL.md"), skill_md("old/repo", "skills/x")).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        "enabled_groups = []\nextra_skills = [\"new/repo|skills/x\"]\nskill_targets = [\"claude-code\"]\n",
+    )
+    .unwrap();
+    let run = || {
+        let _ = fs::remove_file(&log);
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("MANUL_TEST_LOG", &log)
+            .env("HOME", &home)
+            .env("PATH", &bin)
+            .args(["--only", "skills"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", summary(&output));
+        (
+            fs::read_to_string(&log).unwrap_or_default(),
+            summary(&output),
+        )
+    };
+    let (calls, _) = run();
+    assert!(calls.starts_with("skill install new/repo "), "{calls}");
+    // The fake gh did not rewrite SKILL.md; the marker manul wrote is enough.
+    let (calls, _) = run();
+    assert!(calls.starts_with("skill update x "), "{calls}");
+    // gh would write through a symlinked SKILL.md.
+    let mine = home.join("mine.md");
+    fs::write(&mine, "mine").unwrap();
+    fs::remove_file(skill.join("SKILL.md")).unwrap();
+    std::os::unix::fs::symlink(&mine, skill.join("SKILL.md")).unwrap();
+    let (calls, shown) = run();
+    assert_eq!(calls, "");
+    assert!(shown.contains("is a symlink; left in place"), "{shown}");
+}
+
+/// gh writes through a symlinked `SKILL.md`, so a project shipping one could
+/// have any file outside the project overwritten.
+#[cfg(unix)]
+#[test]
+fn project_skill_with_a_symlinked_skill_md_is_refused() {
+    let (_dir, bin, config, home, project, log) = refresh_fixture();
+    fs::write(config.join("projects"), format!("{}\n", project.display())).unwrap();
+    let skill = project.join(".claude/skills/x");
+    fs::create_dir_all(&skill).unwrap();
+    for victim in [home.join("precious"), home.join("missing")] {
+        fs::write(home.join("precious"), skill_md("owner/repo", "skills/x")).unwrap();
+        let _ = fs::remove_file(skill.join("SKILL.md"));
+        std::os::unix::fs::symlink(&victim, skill.join("SKILL.md")).unwrap();
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("MANUL_TEST_LOG", &log)
+            .env("HOME", &home)
+            .env("PATH", &bin)
+            .args(["--only", "projects"])
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{}", summary(&output));
+        assert!(
+            summary(&output).contains("it is a symlink"),
+            "{}",
+            summary(&output)
+        );
+        assert!(!log.exists(), "gh must not run");
+    }
+}
+
 /// gh skips a symlinked skill directory and fails when nothing else was
 /// requested, so such a skill is left to the target holding the real one.
 #[cfg(unix)]
@@ -1417,7 +1564,7 @@ fn symlinked_skill_directories_are_not_passed_to_gh_update() {
     let links = home.join(".claude/skills");
     fs::create_dir_all(&real).unwrap();
     fs::create_dir_all(&links).unwrap();
-    fs::write(real.join("SKILL.md"), "").unwrap();
+    fs::write(real.join("SKILL.md"), skill_md("owner/repo", "skills/x")).unwrap();
     std::os::unix::fs::symlink(&real, links.join("x")).unwrap();
     let run = |targets: &str| {
         fs::write(

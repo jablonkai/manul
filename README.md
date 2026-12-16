@@ -540,7 +540,12 @@ not updated, as gh does not follow it); an optional `@VERSION` suffix pins a ski
 commit SHA. A pinned skill is never updated. manul records each installed
 skill's source (`repo|path`, plus `@ref` when pinned) in
 `<skill>/.manul-version` and reinstalls the skill when its repository, path or
-pin changes.
+pin changes. Without that record (gh drops it when it updates a skill), and
+always in a project, the repository and path gh noted in the skill's
+`SKILL.md` must match the configured ones; otherwise the skill is reinstalled
+from the configured source, overwriting its files. A `SKILL.md` that is a
+symlink is never written through: it is left in place globally and recorded as
+a failure in a project.
 Android skills are global-only — `android:` entries inside a
 project config are ignored with a warning. An unknown skill group (globally in
 `enabled_groups` or in a project's `SKILL_GROUPS`) prints a warning and is

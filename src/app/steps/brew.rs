@@ -1,5 +1,5 @@
 use crate::app::App;
-use crate::config::CaskUpgradeScope;
+use crate::config::{CaskUpgradeScope, valid_brew_package};
 use crate::runner::{BrewSummaryKind, have, query};
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -180,6 +180,16 @@ fn whalebrew_command_for(installed: &[(String, String)], image: &str) -> Option<
         .iter()
         .find(|(_, installed_image)| installed_image == image)
         .map(|(command, _)| command.clone())
+}
+
+/// Whether a command name read from `whalebrew list` may be passed to
+/// `whalebrew uninstall`: a plain file name that cannot be taken for an option
+/// or a path.
+pub(crate) fn valid_whalebrew_command(command: &str) -> bool {
+    !command.is_empty()
+        && !command.starts_with(['-', '.'])
+        && !command.contains(['/', '\\'])
+        && !command.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
 /// What one `mas list`, `code --list-extensions` or `whalebrew list` reports
@@ -453,13 +463,14 @@ impl BrewOutdated {
     }
     /// `upgrade_items(true)` restricted to `configured` casks
     /// (`cask_upgrade = "configured"`), matched by short, case-insensitive
-    /// name so tap-qualified config entries count.
+    /// name so tap-qualified config entries count. The names become `brew`
+    /// arguments, so anything that is not a plain package name is dropped.
     fn configured_cask_items(&self, configured: &[String]) -> (Vec<String>, Vec<String>) {
         let wanted: HashSet<String> = configured.iter().map(|c| short_lower(c)).collect();
         let (pinned, upgraded): (Vec<_>, Vec<_>) = self
             .casks
             .iter()
-            .filter(|p| wanted.contains(&short_lower(&p.name)))
+            .filter(|p| valid_brew_package(&p.name) && wanted.contains(&short_lower(&p.name)))
             .partition(|p| p.pinned);
         let names = |ps: Vec<&OutdatedPackage>| ps.into_iter().map(|p| p.name.clone()).collect();
         (names(upgraded), names(pinned))
@@ -986,6 +997,26 @@ mod tests {
             snapshot.configured_cask_items(&configured(&["firefox"])),
             (Vec::new(), Vec::new())
         );
+    }
+
+    #[test]
+    fn tool_output_names_cannot_become_options() {
+        // GitHub issue #423: short names match, but `--x/docker` would be
+        // passed to `brew upgrade` as an option.
+        let snapshot = parse_brew_outdated(
+            r#"{"formulae":[],"casks":[{"name":"--x/docker"},{"name":"docker"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            snapshot.configured_cask_items(&["docker".to_owned()]),
+            (vec!["docker".to_owned()], Vec::new())
+        );
+        for ok in ["wget", "aws-cli", "node_14", "g++"] {
+            assert!(valid_whalebrew_command(ok), "{ok}");
+        }
+        for bad in ["", "-f", "--all", "../x", "a/b", ".", "a\u{7}", "a b"] {
+            assert!(!valid_whalebrew_command(bad), "{bad:?}");
+        }
     }
 
     #[test]

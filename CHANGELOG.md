@@ -6,6 +6,14 @@ user-facing change bumps the patch version and adds its entry under that
 version's own heading. Entries reference the pull request that introduced them. Earlier history is in the git log and the
 [GitHub releases](https://github.com/jablonkai/manul/releases).
 
+## 0.3.141
+
+### Security
+
+- Names read from `whalebrew list` and `brew outdated` are validated before
+  they are passed to `whalebrew uninstall` and `brew upgrade`, so they cannot
+  act as command-line options (#480).
+
 ## 0.3.140
 
 ### Changed

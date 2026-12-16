@@ -6,6 +6,13 @@ user-facing change bumps the patch version and adds its entry under that
 version's own heading. Entries reference the pull request that introduced them. Earlier history is in the git log and the
 [GitHub releases](https://github.com/jablonkai/manul/releases).
 
+## 0.3.120
+
+### Fixed
+
+- `init` always downloads the stable Flutter archive when the release manifest
+  lists a beta with the same commit hash as the current stable release (#455).
+
 ## 0.3.119
 
 ### Fixed

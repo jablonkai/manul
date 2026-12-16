@@ -63,9 +63,9 @@ fn run_self_step_env(
          case \"$url\" in */releases/assets/*)\n\
            f=\"$FAKE_ASSET_DIR/${url##*/}\"\n\
            if [ -n \"$FAKE_ASSET_DIR\" ] && [ -f \"$f\" ]; then /bin/cat \"$f\"; printf '\\n200'; exit 0; fi\n\
-           printf '\\n404'; exit 22 ;;\n\
+           echo 'curl: (22) asset 404' >&2; printf '\\n404'; exit 22 ;;\n\
          esac\n\
-         if [ -z \"$FAKE_RELEASE\" ]; then printf '\\n%s' \"${FAKE_HTTP_STATUS:-000}\"; exit 22; fi\n\
+         if [ -z \"$FAKE_RELEASE\" ]; then echo 'curl: (6) no such host' >&2; printf '\\n%s' \"${FAKE_HTTP_STATUS:-000}\"; exit 22; fi\n\
          printf '%s\\n%s' \"$FAKE_RELEASE\" \"${FAKE_HTTP_STATUS:-200}\"\n",
     );
     // The fake gh answers `gh api` per FAKE_GH: `ok` prints FAKE_RELEASE,
@@ -574,6 +574,26 @@ fn self_update_skips_with_a_hint_when_release_metadata_is_not_accessible() {
         assert!(!log.contains("cargo"), "{log}");
         assert_eq!(installed, "unchanged");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn self_update_does_not_leak_raw_curl_errors() {
+    // An expected 404 is a clean skip without curl's own error line.
+    let step = run_self_step_env(None, &[], &[("FAKE_HTTP_STATUS", "404")]);
+    let stdout = String::from_utf8_lossy(&step.output.stdout);
+    let stderr = String::from_utf8_lossy(&step.output.stderr);
+    assert!(step.output.status.success(), "{stdout}");
+    assert!(stdout.contains("HTTP 404"), "{stdout}");
+    assert!(!format!("{stdout}{stderr}").contains("curl: ("), "{stderr}");
+
+    // Without an HTTP response curl's reason is part of the failure.
+    let step = run_self_step_env(None, &[], &[]);
+    let stdout = String::from_utf8_lossy(&step.output.stdout);
+    let stderr = String::from_utf8_lossy(&step.output.stderr);
+    assert!(!step.output.status.success(), "{stdout}");
+    assert!(stdout.contains("(curl: (6) no such host)"), "{stdout}");
+    assert!(!stderr.contains("curl: ("), "{stderr}");
 }
 
 #[cfg(unix)]

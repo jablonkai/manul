@@ -6,6 +6,14 @@ user-facing change bumps the patch version and adds its entry under that
 version's own heading. Entries reference the pull request that introduced them. Earlier history is in the git log and the
 [GitHub releases](https://github.com/jablonkai/manul/releases).
 
+## 0.3.121
+
+### Fixed
+
+- `self` no longer prints curl's raw `curl: (22) ...` line for an expected HTTP
+  404; when there was no HTTP response, curl's reason is part of the failure
+  (#456).
+
 ## 0.3.120
 
 ### Fixed

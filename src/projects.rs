@@ -703,6 +703,37 @@ mod tests {
         assert!(!registry.remove(&project).unwrap());
     }
     #[test]
+    fn concurrent_writers_do_not_lose_each_others_entries() {
+        const WRITERS: usize = 8;
+        const ADDS: usize = 3;
+        let temp = tempfile::tempdir().unwrap();
+        let config = Config {
+            config_dir: temp.path().join("config"),
+            ..Config::default()
+        };
+        let start = std::sync::Barrier::new(WRITERS);
+        thread::scope(|scope| {
+            for writer in 0..WRITERS {
+                let (start, config) = (&start, &config);
+                scope.spawn(move || {
+                    let registry = Registry::new(config);
+                    start.wait();
+                    for n in 0..ADDS {
+                        registry
+                            .add(Path::new(&format!("/project-{writer}-{n}")))
+                            .unwrap();
+                    }
+                });
+            }
+        });
+        let mut entries = Registry::new(&config).entries().unwrap();
+        entries.sort();
+        let expected: Vec<PathBuf> = (0..WRITERS)
+            .flat_map(|writer| (0..ADDS).map(move |n| format!("/project-{writer}-{n}").into()))
+            .collect();
+        assert_eq!(entries, expected);
+    }
+    #[test]
     fn sequential_writers_do_not_lose_each_others_entries() {
         // Two independent `Registry` handles pointing at the same file,
         // standing in for two concurrent manul processes. Each performs its

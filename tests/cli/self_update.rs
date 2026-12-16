@@ -74,6 +74,8 @@ fn run_self_step_env(
     // unauthenticated gh (manul then falls back to curl).
     // `gh release download` copies FAKE_ASSET_DIR/1 (the binary) or /2 (a
     // `.sha256` pattern) into `--dir` under the pattern's name.
+    // `gh attestation verify` fails with FAKE_ATTESTATION_ERROR when that is
+    // set; the repository's visibility is FAKE_PRIVATE, unreadable when unset.
     make_executable(
         &bin.join("gh"),
         "#!/bin/sh\nprintf 'gh %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n\
@@ -88,6 +90,14 @@ fn run_self_step_env(
            done\n\
            exit 0\n\
          fi\n\
+         if [ \"$1\" = attestation ]; then\n\
+           [ -z \"$FAKE_ATTESTATION_ERROR\" ] || { echo \"$FAKE_ATTESTATION_ERROR\" >&2; exit 1; }\n\
+           exit 0\n\
+         fi\n\
+         case \"$*\" in *' --jq .private')\n\
+           [ -n \"$FAKE_PRIVATE\" ] || exit 1\n\
+           echo \"$FAKE_PRIVATE\"; exit 0 ;;\n\
+         esac\n\
          case \"$FAKE_GH\" in\n\
            ok) printf '%s' \"$FAKE_RELEASE\" ;;\n\
            404) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;\n\
@@ -836,6 +846,63 @@ fn self_update_downloads_the_release_asset_with_an_authenticated_gh() {
         "{}",
         step.installed
     );
+}
+
+/// A failed attestation check blocks the update unless the repository is known
+/// to be private, where no attestation can be published.
+#[cfg(unix)]
+#[test]
+fn self_update_fails_closed_when_the_attestation_is_not_verified() {
+    let Some(name) = platform_asset_name() else {
+        return;
+    };
+    let (release, assets) = asset_release("v999.10.0", name, None);
+    for private in ["false", "", "true"] {
+        let step = run_self_step_env(
+            Some(&release),
+            &[],
+            &[
+                ("FAKE_ASSET_DIR", assets.path().to_str().unwrap()),
+                ("FAKE_GH", "ok"),
+                ("FAKE_ATTESTATION_ERROR", "no attestations found"),
+                ("FAKE_PRIVATE", private),
+            ],
+        );
+        let stdout = String::from_utf8_lossy(&step.output.stdout);
+        assert!(step.log.contains("gh attestation verify "), "{}", step.log);
+        assert!(
+            step.log.contains("repos/example/manul --jq .private"),
+            "{}",
+            step.log
+        );
+        assert!(!step.log.contains("curl"), "{}", step.log);
+        assert!(!step.log.contains("cargo "), "{}", step.log);
+        if private == "true" {
+            assert!(step.output.status.success(), "{stdout}");
+            assert!(
+                stdout.contains(
+                    "build provenance not verified: no verified attestation on a private \
+                     repository (no attestations found)"
+                ),
+                "{stdout}"
+            );
+            assert!(
+                step.installed.contains("VERSION=999.10.0"),
+                "{}",
+                step.installed
+            );
+        } else {
+            assert!(!step.output.status.success(), "{private:?}: {stdout}");
+            assert!(
+                stdout.contains("build provenance verification failed: no attestations found"),
+                "{private:?}: {stdout}"
+            );
+            assert!(!stdout.contains("restarting"), "{private:?}: {stdout}");
+            assert_eq!(step.installed, "unchanged");
+            assert_eq!(step.backup, "none");
+            assert_eq!(step.entries, ["manul"]);
+        }
+    }
 }
 
 /// GitHub issue #398: only a missing gh login may downgrade to the curl

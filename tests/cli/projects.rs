@@ -1531,6 +1531,129 @@ fn global_skill_without_a_marker_follows_a_changed_source() {
     assert!(shown.contains("is a symlink; left in place"), "{shown}");
 }
 
+/// gh cannot find a skill nested under a category path again, so manul
+/// reinstalls it, but only when its upstream directory changed.
+#[cfg(unix)]
+#[test]
+fn nested_path_skills_are_reinstalled_only_when_upstream_changed() {
+    let (_dir, bin, config, home, _project, log) = refresh_fixture();
+    // `gh skill install` records the upstream tree SHA as gh does. Skill `a`
+    // is always at SHA `a1`; `b` is at $MANUL_TEST_SHA, which makes the tree
+    // query fail when empty. The repository has no releases.
+    make_executable(
+        &bin.join("gh"),
+        r#"#!/bin/sh
+printf '%s\n' "$*" >> "$MANUL_TEST_LOG"
+case "$*" in
+  'skill install '*)
+    path="${4%/SKILL.md}"
+    name="${path##*/}"
+    sha=a1
+    [ "$name" = a ] || sha="$MANUL_TEST_SHA"
+    /bin/mkdir -p "$HOME/.claude/skills/$name"
+    printf -- '---\nmetadata:\n    github-path: %s\n    github-repo: https://github.com/%s\n    github-tree-sha: %s\nname: x\n---\n' \
+      "$path" "$3" "$sha" > "$HOME/.claude/skills/$name/SKILL.md" ;;
+  *releases/latest*) exit 1 ;;
+  *git/trees/*)
+    [ -n "$MANUL_TEST_SHA" ] || exit 1
+    printf '{"truncated":false,"tree":[{"path":"cat/a","type":"tree","sha":"a1"},{"path":"cat/b","type":"tree","sha":"%s"}]}' "$MANUL_TEST_SHA" ;;
+esac
+"#,
+    );
+    fs::write(
+        config.join("config.toml"),
+        "enabled_groups = []\nextra_skills = [\"o/r|cat/a\", \"o/r|cat/b\"]\nskill_targets = [\"claude-code\"]\n",
+    )
+    .unwrap();
+    let run = |sha: &str| {
+        let _ = fs::remove_file(&log);
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("MANUL_TEST_LOG", &log)
+            .env("MANUL_TEST_SHA", sha)
+            .env("HOME", &home)
+            .env("PATH", &bin)
+            .args(["--only", "skills"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", summary(&output));
+        let calls = fs::read_to_string(&log).unwrap();
+        (
+            calls.lines().map(str::to_owned).collect::<Vec<_>>(),
+            summary(&output),
+        )
+    };
+    let install = |name: &str| {
+        format!("skill install o/r cat/{name}/SKILL.md --agent claude-code --scope user --force")
+    };
+    let latest = "api repos/o/r/releases/latest --jq .tag_name".to_owned();
+    let tree = "api repos/o/r/git/trees/HEAD?recursive=1".to_owned();
+
+    let (calls, _) = run("b1");
+    assert_eq!(calls, [install("a"), install("b")]);
+    // Unchanged: one tree query serves both skills and nothing is reported.
+    let (calls, shown) = run("b1");
+    assert_eq!(calls, [latest.clone(), tree.clone()]);
+    assert!(!shown.contains("gh skill"), "{shown}");
+    // Only the skill whose directory changed is reinstalled.
+    let (calls, shown) = run("b2");
+    assert_eq!(calls, [latest.clone(), tree.clone(), install("b")]);
+    assert!(shown.contains("gh skill install b"), "{shown}");
+    assert!(!shown.contains("gh skill install a"), "{shown}");
+    let (calls, _) = run("b2");
+    assert_eq!(calls, [latest.clone(), tree.clone()]);
+    // An unknown upstream state reinstalls both.
+    let (calls, _) = run("");
+    assert_eq!(calls, [latest, tree, install("a"), install("b")]);
+}
+
+/// The summary names only the skills whose content an update changed.
+#[cfg(unix)]
+#[test]
+fn skill_update_summary_lists_only_changed_skills() {
+    let (_dir, bin, config, home, _project, log) = refresh_fixture();
+    make_executable(
+        &bin.join("gh"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n\
+         [ -z \"$MANUL_TEST_CHANGED\" ] || echo new >> \"$HOME/.claude/skills/$MANUL_TEST_CHANGED/SKILL.md\"\n",
+    );
+    for name in ["a", "b"] {
+        let skill = home.join(".claude/skills").join(name);
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(
+            skill.join("SKILL.md"),
+            skill_md("o/r", &format!("skills/{name}")),
+        )
+        .unwrap();
+    }
+    fs::write(
+        config.join("config.toml"),
+        "enabled_groups = []\nextra_skills = [\"o/r|skills/a\", \"o/r|skills/b\"]\nskill_targets = [\"claude-code\"]\n",
+    )
+    .unwrap();
+    for changed in ["", "b"] {
+        let _ = fs::remove_file(&log);
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("MANUL_TEST_LOG", &log)
+            .env("MANUL_TEST_CHANGED", changed)
+            .env("HOME", &home)
+            .env("PATH", &bin)
+            .args(["--only", "skills"])
+            .output()
+            .unwrap();
+        let shown = summary(&output);
+        assert!(output.status.success(), "{shown}");
+        let calls = fs::read_to_string(&log).unwrap();
+        assert!(calls.starts_with("skill update a b --all "), "{calls}");
+        if changed.is_empty() {
+            assert!(!shown.contains("gh skill update"), "{shown}");
+        } else {
+            assert!(shown.contains("gh skill update b → claude-code"), "{shown}");
+        }
+    }
+}
+
 /// The tag of the latest release comes from the skill repository and must not
 /// redirect the authenticated API request for its tree (issue #424).
 #[cfg(unix)]

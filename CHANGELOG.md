@@ -6,6 +6,13 @@ user-facing change bumps the patch version and adds its entry under that
 version's own heading. Entries reference the pull request that introduced them. Earlier history is in the git log and the
 [GitHub releases](https://github.com/jablonkai/manul/releases).
 
+## 0.3.145
+
+### Added
+
+- `manul brew drift` also reports taps and Whalebrew images that are missing
+  from `[brew]`, with the command that adds them (#484).
+
 ## 0.3.144
 
 ### Fixed

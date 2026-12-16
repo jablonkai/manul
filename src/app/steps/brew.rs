@@ -161,7 +161,7 @@ fn vscode_extension_satisfied(installed: &HashSet<String>, extension: &str) -> b
 }
 
 /// `(command, image)` pairs from `whalebrew list`.
-fn parse_whalebrew_list(stdout: &str) -> Vec<(String, String)> {
+pub(crate) fn parse_whalebrew_list(stdout: &str) -> Vec<(String, String)> {
     stdout
         .lines()
         .filter_map(|line| {

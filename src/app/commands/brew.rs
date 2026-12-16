@@ -22,7 +22,7 @@ pub(crate) fn brew_command(config: &mut Config, args: &[String]) -> Result<i32, 
                  \x20      manul brew drift\n\
                  TYPE: brew|formula|cask|tap|mas|vscode|whalebrew (tap: install|uninstall USER/REPO)\n\
                  the TYPE argument may omit --; formulae and casks also support the legacy PACKAGE-only form\n\
-                 drift lists installed packages that are not in the [brew] config";
+                 drift lists installed packages and taps that are not in the [brew] config";
     if args.first().map(String::as_str) == Some("drift") {
         if args.len() != 1 {
             return Err(usage.into());

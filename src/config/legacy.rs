@@ -1,5 +1,5 @@
 use crate::config::load::is_root_key;
-use crate::config::validate::valid_brew_package;
+use crate::config::validate::valid_brew_entry;
 
 /// Parses `text`, tolerating the legacy malformed `[brew]` layout, and lifts
 /// any recognized root-level keys that older manul versions mistakenly wrote
@@ -140,7 +140,7 @@ fn normalize_legacy_brew_array_item(line: &str) -> Option<String> {
             .filter(|item| item.starts_with('"') && item.ends_with('"'))?
     };
     let package = quoted.strip_prefix('"')?.strip_suffix('"')?;
-    if !valid_brew_package(package) {
+    if !valid_brew_entry(package) {
         return None;
     }
     let indent = &line[..line.len() - line.trim_start().len()];

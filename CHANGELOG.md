@@ -6,6 +6,15 @@ user-facing change bumps the patch version and adds its entry under that
 version's own heading. Entries reference the pull request that introduced them. Earlier history is in the git log and the
 [GitHub releases](https://github.com/jablonkai/manul/releases).
 
+## 0.3.110
+
+### Security
+
+- `gh skill update` now runs once per configured target with `--dir`, from the
+  project root or `$HOME`, so it no longer touches skills in an unregistered
+  repository around the current directory, in other agents' directories, or
+  (during a project update) in the home directory (#443).
+
 ## 0.3.109
 
 ### Fixed

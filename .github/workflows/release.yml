@@ -42,6 +42,9 @@ jobs:
           # Only main-branch runs count: a pull_request run of the same SHA
           # covers Linux only.
           filter='[.workflow_runs[] | select(.head_branch == "main" and (.event == "push" or .event == "workflow_dispatch"))]'
+          # A run that never appears (CI not triggered for this commit, or its
+          # run expired) must not hold the job until timeout-minutes.
+          empty=0
           while :; do
             runs=$(gh api "repos/$REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&per_page=100" --jq "$filter")
             if [ "$(jq '[.[] | select(.conclusion == "success")] | length' <<<"$runs")" -gt 0 ]; then
@@ -53,6 +56,15 @@ jobs:
             if [ "$total" -gt 0 ] && [ "$pending" -eq 0 ]; then
               echo "::error::CI did not succeed for $GITHUB_SHA; re-run CI, then re-run this release"
               exit 1
+            fi
+            if [ "$total" -eq 0 ]; then
+              empty=$((empty + 1))
+              if [ "$empty" -gt 10 ]; then
+                echo "::error::no CI run on main appeared for $GITHUB_SHA within 5 minutes; run CI on main for it, then re-run this release"
+                exit 1
+              fi
+            else
+              empty=0
             fi
             echo "Waiting for CI on $GITHUB_SHA ($pending of $total runs in progress)..."
             sleep 30

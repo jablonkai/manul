@@ -18,11 +18,17 @@ use std::path::{Path, PathBuf};
 fn pin_sha256_entries(value: toml::Value, source: &str, key: &str) -> Result<Vec<String>, String> {
     let entries = strings(value, source, key)?;
     let mut pins = Vec::with_capacity(entries.len());
+    let mut seen = std::collections::BTreeSet::new();
     for entry in &entries {
         match entry.split_once('|') {
             Some((label, hash))
                 if pin_labels().any(|known| known == label) && is_sha256_hex(hash) =>
             {
+                if !seen.insert(label) {
+                    return Err(format!(
+                        "manul: {source}: duplicate '{key}' entry for installer '{label}'; keep only one"
+                    ));
+                }
                 pins.push(format!("{label}|{}", hash.to_ascii_lowercase()));
             }
             _ => {
@@ -572,6 +578,21 @@ mod tests {
             let toml = format!("pin_sha256 = [\"sdkman|{bad}\"]");
             assert!(Config::default().apply_str(&toml, "x").is_err(), "{toml}");
         }
+    }
+
+    #[test]
+    fn rejects_duplicate_pin_sha256_labels() {
+        let (old, new) = ("a".repeat(64), "b".repeat(64));
+        let error = Config::default()
+            .apply_str(
+                &format!("pin_sha256 = [\"sdkman|{old}\", \"rustup|{old}\", \"sdkman|{new}\"]"),
+                "x",
+            )
+            .unwrap_err();
+        assert!(
+            error.contains("duplicate 'pin_sha256' entry for installer 'sdkman'"),
+            "{error}"
+        );
     }
 
     #[test]

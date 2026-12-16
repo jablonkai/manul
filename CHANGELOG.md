@@ -6,6 +6,13 @@ user-facing change bumps the patch version and adds its entry under that
 version's own heading. Entries reference the pull request that introduced them. Earlier history is in the git log and the
 [GitHub releases](https://github.com/jablonkai/manul/releases).
 
+## 0.3.122
+
+### Fixed
+
+- `pin_sha256` rejects two entries for the same installer as a configuration
+  error instead of silently verifying against the first one (#457).
+
 ## 0.3.121
 
 ### Fixed

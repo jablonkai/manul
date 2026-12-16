@@ -861,6 +861,9 @@ pin_sha256 = [
 ]
 ```
 
+Each label may appear only once; a duplicate is rejected as a configuration
+error.
+
 `manul pins` downloads every pinnable installer (without running it) and
 prints a ready-to-paste `pin_sha256` array with their current SHA-256
 checksums. Entries not pinned yet are marked `# not pinned yet`, and entries

@@ -285,7 +285,11 @@ fn render(sections: &[Section], notes: &[String]) -> String {
             Section::Drift(kind, entries) => {
                 total += entries.len();
                 out.push_str(&format!("{} ({}):\n", kind.heading(), entries.len()));
-                let width = entries.iter().map(|e| e.label.len()).max().unwrap_or(0);
+                let width = entries
+                    .iter()
+                    .map(|e| e.label.chars().count())
+                    .max()
+                    .unwrap_or(0);
                 for entry in entries {
                     match adopt_command(*kind, entry) {
                         Some(command) => out.push_str(&format!(
@@ -309,7 +313,12 @@ fn render(sections: &[Section], notes: &[String]) -> String {
         out.push_str(note);
         out.push('\n');
     }
-    if total == 0 {
+    let skipped = sections
+        .iter()
+        .any(|section| matches!(section, Section::Skipped(..)));
+    if total == 0 && skipped {
+        out.push_str("No drift found in the checked kinds; the skipped ones were not compared.\n");
+    } else if total == 0 {
         out.push_str("No drift found: every installed package is in the [brew] config.\n");
     } else {
         out.push_str(&format!(
@@ -504,6 +513,48 @@ mod tests {
         );
         assert!(
             out.ends_with("2 installed packages are not in the [brew] config.\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn renders_non_ascii_labels_aligned() {
+        // GitHub issue #431: padding used the UTF-8 byte length.
+        let app = |id: &str, label: &str| Entry {
+            id: id.into(),
+            label: label.into(),
+        };
+        let out = render(
+            &[Section::Drift(
+                Kind::Mas,
+                vec![app("1", "Térképek"), app("2", "Xcode")],
+            )],
+            &[],
+        );
+        assert!(
+            out.contains("  Térképek  manul brew install mas 1\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("  Xcode     manul brew install mas 2\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn no_drift_message_mentions_skipped_kinds() {
+        let out = render(
+            &[
+                Section::Drift(Kind::Formula, Vec::new()),
+                Section::Skipped(Kind::Cask, "`brew list --cask` failed".into()),
+            ],
+            &[],
+        );
+        assert!(!out.contains("every installed package"), "{out}");
+        assert!(
+            out.ends_with(
+                "No drift found in the checked kinds; the skipped ones were not compared.\n"
+            ),
             "{out}"
         );
     }

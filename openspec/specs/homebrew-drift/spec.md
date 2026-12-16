@@ -93,6 +93,10 @@ non-zero only when `brew` itself is unavailable.
 - **WHEN** `code` is not on PATH
 - **THEN** drift reports formulae, casks and apps and notes that VS Code extensions were skipped
 
+#### Scenario: No drift but a kind was skipped
+- **WHEN** a kind was skipped and the checked kinds have no drift
+- **THEN** drift says that only the checked kinds have no drift and exits 0
+
 #### Scenario: Homebrew not installed
 - **WHEN** `brew` is not on PATH
 - **THEN** `manul brew drift` prints an error and exits non-zero

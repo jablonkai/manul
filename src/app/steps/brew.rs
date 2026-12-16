@@ -76,13 +76,16 @@ fn brew_list_lines(args: &[&str]) -> Option<HashSet<String>> {
     )
 }
 
+/// `None` when `brew tap` cannot run or fails, so callers can tell an unknown
+/// state apart from "not tapped".
+pub(crate) fn tap_installed(tap: &str) -> Option<bool> {
+    list_stdout("brew", &["tap"])
+        .map(|stdout| stdout.lines().any(|x| x.trim().eq_ignore_ascii_case(tap)))
+}
+
 pub(crate) fn brew_item_installed(kind: &str, package: &str) -> bool {
     match kind {
-        "tap" => list_stdout("brew", &["tap"]).is_some_and(|stdout| {
-            stdout
-                .lines()
-                .any(|x| x.trim().eq_ignore_ascii_case(package))
-        }),
+        "tap" => tap_installed(package).unwrap_or(false),
         "cask" => brew_list_succeeds(&["list", "--cask", package]),
         "brew" => brew_list_succeeds(&["list", "--formula", package]),
         _ => {
@@ -202,8 +205,12 @@ pub(crate) fn vscode_extension_installed(extension: &str) -> Option<bool> {
     vscode_installed_extensions().map(|installed| vscode_extension_listed(&installed, extension))
 }
 
-pub(crate) fn whalebrew_installed_command(image: &str) -> Option<String> {
-    whalebrew_command_for(&whalebrew_installed_images()?, image)
+/// The installed command name of `image`, `Ok(None)` when it is not
+/// installed, or an error when `whalebrew list` cannot run or fails.
+pub(crate) fn whalebrew_installed_command(image: &str) -> Result<Option<String>, String> {
+    whalebrew_installed_images()
+        .map(|images| whalebrew_command_for(&images, image))
+        .ok_or_else(|| "`whalebrew list` failed".to_owned())
 }
 
 /// A per-package operation shared by the brew steps and `manul brew`.

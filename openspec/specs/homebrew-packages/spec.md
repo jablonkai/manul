@@ -44,6 +44,10 @@ the `tap` type.
 - **WHEN** `brew untap` exits non-zero
 - **THEN** the config is not changed and manul exits non-zero
 
+#### Scenario: Tap listing fails on uninstall
+- **WHEN** the user runs `manul brew uninstall tap tw93/tap` and `brew tap` exits non-zero
+- **THEN** `brew untap` does not run, the config is not changed and manul exits non-zero
+
 #### Scenario: Malformed tap
 - **WHEN** the user runs `manul brew install tap tw93/tap/mole`
 - **THEN** manul rejects the tap name without running `brew`

@@ -6,6 +6,13 @@ user-facing change bumps the patch version and adds its entry under that
 version's own heading. Entries reference the pull request that introduced them. Earlier history is in the git log and the
 [GitHub releases](https://github.com/jablonkai/manul/releases).
 
+## 0.3.136
+
+### Fixed
+
+- `brew-install` and `manul brew install vscode` install an extension pinned as
+  `publisher.name@version` when another version of it is installed (#475).
+
 ## 0.3.135
 
 ### Fixed

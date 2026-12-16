@@ -776,6 +776,56 @@ fn updates_report_a_failing_installed_listing() {
 
 #[cfg(unix)]
 #[test]
+fn pinned_vscode_extension_is_installed_when_another_version_is_present() {
+    // GitHub issue #405.
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let log = dir.path().join("commands.log");
+    fs::create_dir_all(&bin).unwrap();
+    fs::create_dir_all(&config).unwrap();
+    make_executable(
+        &bin.join("code"),
+        r#"#!/bin/sh
+case "$*" in
+  "--list-extensions --show-versions") printf 'pub.ext@2.0.0\npub.same@1.0.0\npub.any@3.0.0\n'; exit 0 ;;
+  --list-extensions) printf 'pub.ext\npub.same\npub.any\n'; exit 0 ;;
+esac
+echo "$*" >> "$MANUL_TEST_LOG"
+"#,
+    );
+    fs::write(
+        config.join("config.toml"),
+        "[brew]\ntaps=[]\nbrews=[]\ncasks=[]\nvscode=[\"pub.ext@1.2.3\", \"pub.same@1.0.0\", \"pub.any\"]\n",
+    )
+    .unwrap();
+    for args in [
+        &["--only", "brew-install"][..],
+        &["brew", "install", "vscode", "pub.ext@1.2.3"],
+    ] {
+        let _ = fs::remove_file(&log);
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("MANUL_TEST_LOG", &log)
+            .env("PATH", &bin)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            fs::read_to_string(&log).unwrap(),
+            "--install-extension pub.ext@1.2.3\n",
+            "{args:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn brew_install_saves_only_user_entries_and_keeps_comments() {
     // GitHub issue #247: saving copied every embedded default into the user
     // file, dropped comments under [brew], and failed on a dotted brew key.

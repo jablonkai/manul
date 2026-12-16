@@ -917,8 +917,14 @@ echo "${MANUL_TEST_ACTUAL_SHA:-0000000000000000000000000000000000000000000000000
         /// unavailable.
         #[test]
         fn flutter_checksum_uses_the_real_digest_of_the_downloaded_archive() {
-            let has_shasum = env::var_os("PATH")
-                .is_some_and(|p| env::split_paths(&p).any(|d| d.join("shasum").is_file()));
+            // Concurrent tests replace PATH under this lock, so an unlocked read
+            // could see a fake one. Released before `with_installer_env`, which
+            // takes the same non-reentrant lock.
+            let has_shasum = {
+                let _lock = crate::app::test_support::lock_path_env();
+                env::var_os("PATH")
+                    .is_some_and(|p| env::split_paths(&p).any(|d| d.join("shasum").is_file()))
+            };
             if !has_shasum {
                 eprintln!("skipping: shasum not on PATH");
                 return;

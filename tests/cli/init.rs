@@ -195,3 +195,77 @@ fn init_skips_brew_actions_when_brew_is_missing() {
     }
     assert!(!stdout.contains("[dry-run] brew install"), "{stdout}");
 }
+
+/// A real `init --skip <skip>` without Homebrew against a temp `HOME` whose
+/// `PATH` holds fake installers plus `tools` (name, script). Returns the
+/// output, the fakes' log and the sandbox directory (`{root}` in `config` and
+/// in the scripts).
+#[cfg(unix)]
+fn run_init(
+    config_toml: &str,
+    args: &[&str],
+    tools: &[(&str, &str)],
+) -> (std::process::Output, String, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().display().to_string();
+    let home = dir.path().join("home");
+    let bin = dir.path().join("bin");
+    let config = dir.path().join("config");
+    let log = dir.path().join("commands.log");
+    for d in [&home, &bin, &config] {
+        fs::create_dir_all(d).unwrap();
+    }
+    make_executable(&bin.join("curl"), FAKE_CURL);
+    make_executable(&bin.join("bash"), FAKE_BASH);
+    make_executable(&bin.join("xcode-select"), "#!/bin/sh\nexit 0\n");
+    for (name, script) in tools {
+        make_executable(&bin.join(name), &script.replace("{root}", &root));
+    }
+    fs::write(
+        config.join("config.toml"),
+        config_toml.replace("{root}", &root),
+    )
+    .unwrap();
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("MANUL_TEST_LOG", &log)
+        .env("MANUL_INIT_SYSTEM_PATH", "")
+        .env("HOME", &home)
+        .env("PATH", &bin)
+        .current_dir(dir.path())
+        .args(["--only", "xcode", "init"])
+        .args(args)
+        .output()
+        .unwrap();
+    let log = fs::read_to_string(&log).unwrap_or_default();
+    (output, log, dir)
+}
+
+#[cfg(unix)]
+#[test]
+fn init_skips_rtk_wiring_once_when_rtk_is_missing() {
+    let config = "init_brew_formulas = []\ninit_brew_casks = []\n";
+    let args = ["--skip", "flutter,xcode"];
+    let agents = [("claude", "#!/bin/sh\n"), ("codex", "#!/bin/sh\n")];
+    let (output, log, _dir) = run_init(config, &args, &agents);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}\n{log}");
+    assert_eq!(
+        stdout.matches("⊘ rtk init — rtk not installed").count(),
+        1,
+        "{stdout}"
+    );
+    assert!(!stdout.contains("rtk init →"), "{stdout}");
+
+    let rtk = "#!/bin/sh\nprintf 'rtk %s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n";
+    let (output, log, _dir) = run_init(config, &args, &[agents[0], agents[1], ("rtk", rtk)]);
+    assert!(output.status.success(), "{log}");
+    let calls: Vec<&str> = log.lines().filter(|l| l.starts_with("rtk ")).collect();
+    assert_eq!(
+        calls,
+        [
+            "rtk init --global --auto-patch",
+            "rtk init --codex --global"
+        ]
+    );
+}

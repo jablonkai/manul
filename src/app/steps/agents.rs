@@ -7,6 +7,7 @@ use crate::config::home_dir;
 use crate::projects::Registry;
 use crate::runner::{ResultKind, Runner, have};
 use crate::{projects, skills};
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -217,50 +218,77 @@ fn fetch_remote_tree(repo: &str) -> Option<RemoteTree> {
     )?)
 }
 
-/// An unpinned skill already installed in `dirs`, due for `gh skill update`.
+/// The unpinned skills already installed in one target's skills directory,
+/// due for one `gh skill update --dir <dir>`.
 #[derive(Debug, PartialEq)]
-struct PendingUpdate {
-    name: String,
-    dirs: Vec<PathBuf>,
+struct UpdateBatch {
+    agent: String,
+    dir: PathBuf,
+    names: Vec<String>,
 }
 
-/// Adds `pending` to the batch, merging a name already queued (gh updates
-/// skills by name) so each name is passed to `gh skill update` once.
-fn queue_update(updates: &mut Vec<PendingUpdate>, pending: Option<PendingUpdate>) {
-    let Some(pending) = pending else {
-        return;
-    };
-    match updates.iter_mut().find(|u| u.name == pending.name) {
-        Some(queued) => queued.dirs.extend(pending.dirs),
-        None => updates.push(pending),
+/// Queues `name`, installed in the skills directory `dir` of `agent`, in the
+/// batch of that directory.
+fn queue_update(updates: &mut Vec<UpdateBatch>, agent: &str, dir: &Path, name: &str) {
+    match updates.iter_mut().find(|u| u.dir == dir) {
+        Some(batch) if batch.names.iter().any(|n| n == name) => {}
+        Some(batch) => batch.names.push(name.to_owned()),
+        None => updates.push(UpdateBatch {
+            agent: agent.to_owned(),
+            dir: dir.to_owned(),
+            names: vec![name.to_owned()],
+        }),
     }
 }
 
-/// Content hashes of one pending update's directories (`None` when one
-/// cannot be read, e.g. it does not exist).
+/// Content hash of each named skill in `dir` (`None` when one cannot be read,
+/// e.g. it does not exist).
 type Snapshot = Vec<Option<String>>;
 
-fn snapshot(updates: &[PendingUpdate]) -> Vec<Snapshot> {
-    updates
+fn snapshot(dir: &Path, names: &[String]) -> Snapshot {
+    names
         .iter()
-        .map(|u| {
-            u.dirs
-                .iter()
-                .map(|dir| skill_records::tree_hash(dir).ok())
-                .collect()
-        })
+        .map(|name| skill_records::tree_hash(&dir.join(name)).ok())
         .collect()
 }
 
-/// Names of the pending updates whose directories changed since `before`.
-fn changed_names<'a>(updates: &'a [PendingUpdate], before: &[Snapshot]) -> Vec<&'a str> {
-    updates
+/// The `names` in `dir` whose content changed since `before`.
+fn changed_names<'a>(dir: &Path, names: &'a [String], before: &Snapshot) -> Vec<&'a str> {
+    names
         .iter()
-        .zip(snapshot(updates))
+        .zip(snapshot(dir, names))
         .zip(before)
         .filter(|((_, after), before)| after != *before)
-        .map(|((u, _), _)| u.name.as_str())
+        .map(|((name, _), _)| name.as_str())
         .collect()
+}
+
+/// Why `gh skill update` cannot update the skill directory `skill_dir`: gh
+/// skips symlinked ones, and fails when no other requested skill is left.
+/// The flag tells whether another target holds the directory it links to, so
+/// that the skill is kept current there.
+fn linked_skill_dir(
+    skill_dir: &Path,
+    name: &str,
+    targets: &[skills::SkillTarget],
+) -> Option<(String, bool)> {
+    let is_link = |p: &Path| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
+    if !is_link(skill_dir) {
+        return None;
+    }
+    let real = fs::canonicalize(skill_dir).ok()?;
+    let covered = targets
+        .iter()
+        .filter_map(|t| t.dir.as_ref())
+        .map(|dir| dir.join(name))
+        .any(|other| !is_link(&other) && fs::canonicalize(&other).is_ok_and(|o| o == real));
+    Some((
+        format!(
+            "{} is a symlink; gh does not update through it",
+            skills::escape_control(&skill_dir.display().to_string())
+        ),
+        covered,
+    ))
 }
 
 impl App {
@@ -365,10 +393,16 @@ impl App {
             }
             let mut updates = Vec::new();
             for name in &resolved.android {
-                let pending = self.gh_skill(cwd, skills::ANDROID_REPO, name, None, &targets);
-                queue_update(&mut updates, pending);
+                self.gh_skill(
+                    cwd,
+                    skills::ANDROID_REPO,
+                    name,
+                    None,
+                    &targets,
+                    &mut updates,
+                );
             }
-            self.update_skills(cwd, updates);
+            self.update_skills(&base, cwd.is_none(), updates);
             return;
         }
         if project.is_some() && !resolved.android.is_empty() {
@@ -379,23 +413,23 @@ impl App {
         }
         let mut updates = Vec::new();
         for skill in &resolved.github {
-            let pending = self.gh_skill(
+            self.gh_skill(
                 cwd,
                 &skill.repo,
                 &skill.path,
                 skill.version.as_deref(),
                 &targets,
+                &mut updates,
             );
-            queue_update(&mut updates, pending);
         }
-        self.update_skills(cwd, updates);
+        self.update_skills(&base, cwd.is_none(), updates);
         if project.is_none() {
             self.report_orphaned_skills(&base);
         }
     }
     /// Installs one skill for every target that lacks it (or holds another
-    /// source or pin). Returns the unpinned copies already installed, which
-    /// the caller updates together with the other skills of the same root.
+    /// source or pin). Unpinned copies already installed are queued in
+    /// `updates`, which the caller runs once per skills directory.
     fn gh_skill(
         &mut self,
         root: Option<&Path>,
@@ -403,10 +437,10 @@ impl App {
         skill_arg: &str,
         version: Option<&str>,
         targets: &[skills::SkillTarget],
-    ) -> Option<PendingUpdate> {
+        updates: &mut Vec<UpdateBatch>,
+    ) {
         let name = skills::skill_name(skill_arg);
         let source = source_marker(repo, skill_arg, version);
-        let mut installed: Vec<PathBuf> = Vec::new();
         for target in targets {
             let label = format!("gh skill install {name} → {}", target.agent);
             let skill_dir = target.dir.as_ref().map(|dir| dir.join(name));
@@ -442,9 +476,20 @@ impl App {
                         // Same source, or installed before manul recorded one:
                         // unpinned skills are kept current by `gh skill update`.
                         None => {
-                            installed.push(skill_dir.clone());
-                            self.runner
-                                .skip_without_summary(label, "already installed, will update");
+                            match (linked_skill_dir(skill_dir, name, targets), &target.dir) {
+                                (Some((reason, true)), _) => {
+                                    self.runner.skip_without_summary(label, reason);
+                                }
+                                (Some((reason, false)), _) => self.runner.skip(label, reason),
+                                (None, Some(dir)) => {
+                                    queue_update(updates, &target.agent, dir, name);
+                                    self.runner.skip_without_summary(
+                                        label,
+                                        "already installed, will update",
+                                    );
+                                }
+                                (None, None) => {}
+                            }
                             continue;
                         }
                     }
@@ -491,11 +536,6 @@ impl App {
                 self.record_skill(&skill_dir);
             }
         }
-        // Pinned skills never get updated: they are skipped or reinstalled.
-        (!installed.is_empty()).then(|| PendingUpdate {
-            name: name.to_owned(),
-            dirs: installed,
-        })
     }
     /// Whether the nested-path skill installed in `skill_dir` still matches
     /// its upstream directory (same tree SHA). Any unknown answer (no
@@ -511,70 +551,76 @@ impl App {
             .and_then(|tree| tree.get(skill_arg))
             == Some(&installed)
     }
-    /// Updates the installed unpinned skills of one root with a single
-    /// `gh skill update` (it scans every agent directory gh knows by itself).
+    /// Updates the installed unpinned skills with one `gh skill update --dir`
+    /// per skills directory. Without `--dir` gh scans every agent directory it
+    /// knows, in the home directory and in the repository around the current
+    /// directory, so it would also modify skills manul never checked. gh also
+    /// runs in `base` (the project root, or the home directory for a global
+    /// run), never in the directory manul was started from.
+    ///
     /// gh fails the whole call when any skill fails, so a failed batch is
     /// retracted and retried one skill at a time to report failures per skill.
-    fn update_skills(&mut self, root: Option<&Path>, updates: Vec<PendingUpdate>) {
-        if updates.is_empty() {
-            return;
-        }
-        let names: Vec<&str> = updates.iter().map(|u| u.name.as_str()).collect();
-        let before = snapshot(&updates);
-        let failed_before = self.runner.failed;
-        if self.gh_update(root, &names) {
-            self.summarize_updated(&updates, &before);
-            self.record_updated(root, &updates);
-            return;
-        }
-        if updates.len() == 1 {
-            return;
-        }
-        self.runner.retract_last_result(failed_before);
-        self.runner
-            .warn("batched gh skill update failed; retrying each skill on its own");
-        for (update, before) in updates.iter().zip(&before) {
-            if self.gh_update(root, &[update.name.as_str()]) {
-                let update = std::slice::from_ref(update);
-                self.summarize_updated(update, std::slice::from_ref(before));
-                self.record_updated(root, update);
+    fn update_skills(&mut self, base: &Path, global: bool, updates: Vec<UpdateBatch>) {
+        for batch in &updates {
+            let before = snapshot(&batch.dir, &batch.names);
+            let failed_before = self.runner.failed;
+            if self.gh_update(base, batch, &batch.names) {
+                self.finish_update(global, batch, &batch.names, &before);
+                continue;
+            }
+            if batch.names.len() == 1 {
+                continue;
+            }
+            self.runner.retract_last_result(failed_before);
+            self.runner
+                .warn("batched gh skill update failed; retrying each skill on its own");
+            for (name, before) in batch.names.iter().zip(before) {
+                let name = std::slice::from_ref(name);
+                if self.gh_update(base, batch, name) {
+                    self.finish_update(global, batch, name, &vec![before]);
+                }
             }
         }
     }
     /// Lists only the skills whose content `gh skill update` changed in the
     /// summary, and leaves the update out of it when none changed. A dry run
-    /// changes nothing, so it keeps every name it would update.
-    fn summarize_updated(&mut self, updates: &[PendingUpdate], before: &[Snapshot]) {
+    /// changes nothing, so it keeps every name it would update. Global skills
+    /// are recorded, see [`Self::record_skill`].
+    fn finish_update(
+        &mut self,
+        global: bool,
+        batch: &UpdateBatch,
+        names: &[String],
+        before: &Snapshot,
+    ) {
         if self.runner.dry_run {
             return;
         }
-        let changed = changed_names(updates, before);
+        let changed = changed_names(&batch.dir, names, before);
         if changed.is_empty() {
             self.runner.hide_last_result_from_summary();
         } else {
-            self.runner
-                .relabel_last_result(format!("gh skill update {}", changed.join(", ")));
+            self.runner.relabel_last_result(format!(
+                "gh skill update {} → {}",
+                changed.join(", "),
+                batch.agent
+            ));
+        }
+        if global {
+            for name in names {
+                self.record_skill(&batch.dir.join(name));
+            }
         }
     }
-    fn gh_update(&mut self, root: Option<&Path>, names: &[&str]) -> bool {
-        let label = format!("gh skill update {}", names.join(", "));
-        let args: Vec<&str> = ["skill", "update"]
+    fn gh_update(&mut self, base: &Path, batch: &UpdateBatch, names: &[String]) -> bool {
+        let label = format!("gh skill update {} → {}", names.join(", "), batch.agent);
+        let args = ["skill", "update"]
             .into_iter()
-            .chain(names.iter().copied())
-            .chain(["--all"])
-            .collect();
-        match root {
-            Some(root) => self.runner.command_at(label, root, "gh", args),
-            None => self.runner.command(label, "gh", args),
-        }
-    }
-    fn record_updated(&mut self, root: Option<&Path>, updates: &[PendingUpdate]) {
-        if root.is_some() {
-            return;
-        }
-        for skill_dir in updates.iter().flat_map(|u| &u.dirs) {
-            self.record_skill(skill_dir);
-        }
+            .chain(names.iter().map(String::as_str))
+            .chain(["--all", "--dir"])
+            .map(OsStr::new)
+            .chain([batch.dir.as_os_str()]);
+        self.runner.command_at(label, base, "gh", args)
     }
     /// Records a global skill directory manul just installed or updated, so
     /// it can be reported (and pruned) once dropped from the config.
@@ -1019,53 +1065,36 @@ mod tests {
     #[test]
     fn only_skills_whose_content_changed_count_as_updated() {
         let tmp = tempfile::tempdir().unwrap();
-        let dir = |name: &str| {
-            let dir = tmp.path().join(name);
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join("SKILL.md"), name).unwrap();
-            dir
-        };
-        let updates = vec![
-            PendingUpdate {
-                name: "same".into(),
-                dirs: vec![dir("same")],
-            },
-            PendingUpdate {
-                name: "edited".into(),
-                dirs: vec![dir("x"), dir("edited")],
-            },
-        ];
-        let before = snapshot(&updates);
-        assert!(changed_names(&updates, &before).is_empty());
-        std::fs::write(tmp.path().join("edited/SKILL.md"), "new").unwrap();
-        assert_eq!(changed_names(&updates, &before), ["edited"]);
+        let names = ["same".to_owned(), "edited".to_owned()];
+        for name in &names {
+            fs::create_dir_all(tmp.path().join(name)).unwrap();
+            fs::write(tmp.path().join(name).join("SKILL.md"), name).unwrap();
+        }
+        let before = snapshot(tmp.path(), &names);
+        assert!(changed_names(tmp.path(), &names, &before).is_empty());
+        fs::write(tmp.path().join("edited/SKILL.md"), "new").unwrap();
+        assert_eq!(changed_names(tmp.path(), &names, &before), ["edited"]);
     }
 
     #[test]
-    fn queued_updates_merge_same_named_skills() {
-        let pending = |name: &str, dir: &str| {
-            Some(PendingUpdate {
-                name: name.into(),
-                dirs: vec![PathBuf::from(dir)],
-            })
-        };
+    fn queued_updates_are_grouped_by_skills_directory() {
         let mut updates = Vec::new();
-        queue_update(&mut updates, pending("a", "x/a"));
-        queue_update(&mut updates, None);
-        queue_update(&mut updates, pending("b", "x/b"));
-        queue_update(&mut updates, pending("a", "y/a"));
+        for (agent, dir, name) in [
+            ("one", "x", "a"),
+            ("two", "y", "a"),
+            ("one", "x", "b"),
+            ("one", "x", "a"),
+        ] {
+            queue_update(&mut updates, agent, Path::new(dir), name);
+        }
+        let batch = |agent: &str, dir: &str, names: &[&str]| UpdateBatch {
+            agent: agent.into(),
+            dir: dir.into(),
+            names: names.iter().map(|n| (*n).to_owned()).collect(),
+        };
         assert_eq!(
             updates,
-            [
-                PendingUpdate {
-                    name: "a".into(),
-                    dirs: vec![PathBuf::from("x/a"), PathBuf::from("y/a")],
-                },
-                PendingUpdate {
-                    name: "b".into(),
-                    dirs: vec![PathBuf::from("x/b")],
-                },
-            ]
+            [batch("one", "x", &["a", "b"]), batch("two", "y", &["a"])]
         );
     }
 

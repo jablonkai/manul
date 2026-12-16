@@ -983,7 +983,10 @@ fn changed_skill_source_reinstalls_from_the_new_source() {
     // Unpinned and unchanged: updated in place.
     let calls = run("gh:e/f|skills/a");
     assert!(!calls.contains("skill install"), "gh calls: {calls}");
-    assert!(calls.contains("skill update a --all"), "gh calls: {calls}");
+    assert!(
+        calls.contains("skill update a --all --dir "),
+        "gh calls: {calls}"
+    );
     assert_eq!(marker(), "e/f|skills/a");
 }
 
@@ -1219,7 +1222,7 @@ fn skill_targets_are_passed_to_gh_verbatim() {
         assert!(calls.contains(&expected), "gh calls: {calls}");
     }
 
-    // Installed where gh puts them, both are updated by one `gh skill
+    // Installed where gh puts them, each directory gets its own `gh skill
     // update`; `amp` has no known directory and is simply reinstalled.
     for sub in [".gemini/config/skills", ".agents/skills"] {
         fs::create_dir_all(home.join(sub).join("a")).unwrap();
@@ -1227,16 +1230,23 @@ fn skill_targets_are_passed_to_gh_verbatim() {
     }
     let calls = run();
     assert_eq!(
-        calls.lines().collect::<Vec<_>>(),
+        calls.lines().map(str::to_owned).collect::<Vec<_>>(),
         [
-            "skill install o/r skills/a/SKILL.md --agent amp --scope user --force",
-            "skill update a --all",
+            "skill install o/r skills/a/SKILL.md --agent amp --scope user --force".to_owned(),
+            format!(
+                "skill update a --all --dir {}",
+                home.join(".gemini/config/skills").display()
+            ),
+            format!(
+                "skill update a --all --dir {}",
+                home.join(".agents/skills").display()
+            ),
         ],
         "gh calls: {calls}"
     );
 }
 
-/// Installed unpinned skills of one root are updated by one `gh skill
+/// Installed unpinned skills of one directory are updated by one `gh skill
 /// update`; when that batch fails, each skill is retried on its own so the
 /// failure is reported for the skill that caused it (issue #364).
 #[cfg(unix)]
@@ -1281,11 +1291,17 @@ printf '%s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n\
         (output, fs::read_to_string(&log).unwrap_or_default())
     };
 
+    let update = |names: &str| {
+        format!(
+            "skill update {names} --all --dir {}",
+            home.join(".claude/skills").display()
+        )
+    };
     let (output, calls) = run("");
     assert!(output.status.success(), "{}", summary(&output));
     assert_eq!(
         calls.lines().collect::<Vec<_>>(),
-        ["skill update a b --all"],
+        [update("a b")],
         "gh calls: {calls}"
     );
 
@@ -1293,11 +1309,7 @@ printf '%s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n\
     assert!(!output.status.success(), "a broken skill must fail the run");
     assert_eq!(
         calls.lines().collect::<Vec<_>>(),
-        [
-            "skill update a b --all",
-            "skill update a --all",
-            "skill update b --all",
-        ],
+        [update("a b"), update("a"), update("b")],
         "gh calls: {calls}"
     );
     let summary = summary(&output);
@@ -1306,6 +1318,104 @@ printf '%s\\n' \"$*\" >> \"$MANUL_TEST_LOG\"\n\
         !summary.contains("gh skill update a, b"),
         "the retried batch must not be reported: {summary}"
     );
+}
+
+/// `gh skill update` without `--dir` also scans the repository around the
+/// current directory and every other agent directory, so a global run started
+/// inside an unregistered repository must neither run there nor omit it
+/// (issue #390).
+#[cfg(unix)]
+#[test]
+fn skill_updates_are_scoped_to_the_checked_directories() {
+    let (_dir, bin, config, home, project, log) = refresh_fixture();
+    let home = home.canonicalize().unwrap();
+    make_executable(
+        &bin.join("gh"),
+        "#!/bin/sh\nprintf '%s | %s\\n' \"$(/bin/pwd -P)\" \"$*\" >> \"$MANUL_TEST_LOG\"\n",
+    );
+    for root in [&home, &project] {
+        for sub in [".claude/skills/x", ".cursor/skills/x"] {
+            fs::create_dir_all(root.join(sub)).unwrap();
+            fs::write(root.join(sub).join("SKILL.md"), "").unwrap();
+        }
+    }
+    fs::write(
+        config.join("config.toml"),
+        "enabled_groups = []\nextra_skills = [\"owner/repo|skills/x\"]\nskill_targets = [\"claude-code\"]\n",
+    )
+    .unwrap();
+    let run = |step: &str| {
+        let _ = fs::remove_file(&log);
+        let output = manul()
+            .current_dir(&project)
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("MANUL_TEST_LOG", &log)
+            .env("HOME", &home)
+            .env("PATH", &bin)
+            .args(["--only", step])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", summary(&output));
+        fs::read_to_string(&log).unwrap()
+    };
+    let update = |root: &std::path::Path| {
+        format!(
+            "{} | skill update x --all --dir {}\n",
+            root.display(),
+            root.join(".claude/skills").display()
+        )
+    };
+    assert_eq!(run("skills"), update(&home));
+    fs::write(config.join("projects"), format!("{}\n", project.display())).unwrap();
+    assert_eq!(run("projects"), update(&project));
+}
+
+/// gh skips a symlinked skill directory and fails when nothing else was
+/// requested, so such a skill is left to the target holding the real one.
+#[cfg(unix)]
+#[test]
+fn symlinked_skill_directories_are_not_passed_to_gh_update() {
+    let (_dir, bin, config, home, _project, log) = refresh_fixture();
+    let real = home.join(".agents/skills/x");
+    let links = home.join(".claude/skills");
+    fs::create_dir_all(&real).unwrap();
+    fs::create_dir_all(&links).unwrap();
+    fs::write(real.join("SKILL.md"), "").unwrap();
+    std::os::unix::fs::symlink(&real, links.join("x")).unwrap();
+    let run = |targets: &str| {
+        fs::write(
+            config.join("config.toml"),
+            format!("enabled_groups = []\nextra_skills = [\"owner/repo|skills/x\"]\nskill_targets = [{targets}]\n"),
+        )
+        .unwrap();
+        let _ = fs::remove_file(&log);
+        let output = manul()
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("MANUL_TEST_LOG", &log)
+            .env("HOME", &home)
+            .env("PATH", &bin)
+            .args(["--only", "skills"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", summary(&output));
+        (
+            fs::read_to_string(&log).unwrap_or_default(),
+            summary(&output),
+        )
+    };
+    let (calls, shown) = run("\"claude-code\", \"universal\"");
+    assert_eq!(
+        calls,
+        format!(
+            "skill update x --all --dir {}\n",
+            home.join(".agents/skills").display()
+        )
+    );
+    assert!(!shown.contains("is a symlink"), "{shown}");
+    // No target keeps the linked directory current: say so.
+    let (calls, shown) = run("\"claude-code\"");
+    assert_eq!(calls, "");
+    assert!(shown.contains("is a symlink"), "{shown}");
 }
 
 /// Fixture for `project refresh`: a project under a fake `$HOME` shipping an

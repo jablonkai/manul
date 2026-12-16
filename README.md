@@ -534,7 +534,9 @@ Projects declare their skill requirements in a safe, literal-only
 than 64 KiB (or not valid UTF-8) with an error for that project:
 
 Skills install via `gh skill install` (missing skills) and `gh skill update`
-(installed skills); an optional `@VERSION` suffix pins a skill to a git tag or
+(installed skills, once per target with `--dir <its skills directory>`, so no
+other agent directory or repository is touched; a symlinked skill directory is
+not updated, as gh does not follow it); an optional `@VERSION` suffix pins a skill to a git tag or
 commit SHA. A pinned skill is never updated. manul records each installed
 skill's source (`repo|path`, plus `@ref` when pinned) in
 `<skill>/.manul-version` and reinstalls the skill when its repository, path or

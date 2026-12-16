@@ -508,7 +508,12 @@ fn prints_config_path_without_creating_it() {
 #[cfg(unix)]
 #[test]
 fn config_rejects_unknown_arguments_without_opening_the_editor() {
-    for args in [&["--pth"][..], &["--path", "extra"], &["edit"]] {
+    for args in [
+        &["--pth"][..],
+        &["--path", "extra"],
+        &["--check", "extra"],
+        &["edit"],
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("bin");
         let config = dir.path().join("config");
@@ -529,7 +534,10 @@ fn config_rejects_unknown_arguments_without_opening_the_editor() {
             .unwrap();
 
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
-        assert!(String::from_utf8_lossy(&output.stderr).contains("usage: manul config [--path]"));
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("usage: manul config [--path | --check]")
+        );
         assert!(!marker.exists(), "{args:?} opened the editor");
         assert!(!config.join("config.toml").exists());
     }
@@ -750,4 +758,137 @@ fn config_refuses_a_dangling_config_toml_symlink() {
         "{output:?}"
     );
     assert!(fs::symlink_metadata(&target).is_err(), "target was created");
+}
+
+/// Runs `manul config --check` with an editor that must never start, and
+/// asserts that neither the config directory nor the editor marker appeared
+/// or changed. Returns the exit code, stdout and stderr.
+#[cfg(unix)]
+fn check_config(root: &std::path::Path) -> (Option<i32>, String, String) {
+    let list = |dir: &std::path::Path| -> Vec<_> {
+        let mut entries: Vec<_> = fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .map(|e| e.unwrap().path())
+            .map(|p| (fs::read(&p).ok(), p))
+            .collect();
+        entries.sort();
+        entries
+    };
+    let editor = root.join("fake-editor");
+    let marker = root.join("editor-ran");
+    make_executable(&editor, "#!/bin/sh\n: > \"$MANUL_TEST_MARKER\"\n");
+    let config = root.join("config");
+    let before = (config.exists(), list(&config));
+    let output = manul()
+        .env("MANUL_CONFIG_DIR", &config)
+        .env("VISUAL", &editor)
+        .env("MANUL_TEST_MARKER", &marker)
+        .args(["config", "--check"])
+        .output()
+        .unwrap();
+    assert_eq!((config.exists(), list(&config)), before);
+    assert!(!marker.exists(), "editor was opened");
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn config_check_accepts_defaults_and_valid_projects_without_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (code, stdout, stderr) = check_config(dir.path());
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains("config ok (0 registered"), "{stdout}");
+
+    let config = dir.path().join("config");
+    let project = dir.path().join("project");
+    let gone = dir.path().join("gone");
+    fs::create_dir(&config).unwrap();
+    fs::create_dir(&project).unwrap();
+    fs::write(project.join(".manul.conf"), "SKILL_GROUPS=(web)\n").unwrap();
+    fs::write(
+        config.join("config.toml"),
+        "enabled_groups = [\"web\"]\n[skill_groups]\nweb = [\"o/r|skills/a\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        config.join("projects"),
+        format!("{}\n{}\n", project.display(), gone.display()),
+    )
+    .unwrap();
+    let (code, stdout, stderr) = check_config(dir.path());
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains("config ok (1 registered"), "{stdout}");
+    assert!(
+        stderr.contains(&format!("warning: {}: missing directory", gone.display())),
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn config_check_fails_on_an_invalid_user_config() {
+    for invalid in INVALID_CONFIGS {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("config")).unwrap();
+        fs::write(dir.path().join("config/config.toml"), invalid).unwrap();
+        let (code, stdout, stderr) = check_config(dir.path());
+        assert_eq!(code, Some(1), "{invalid}: {stderr}");
+        assert!(stderr.starts_with("error: "), "{invalid}: {stderr}");
+        assert!(stdout.is_empty(), "{invalid}: {stdout}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn config_check_reports_every_skill_and_project_problem() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config");
+    let pwned = dir.path().join("pwned");
+    fs::create_dir(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        "enabled_groups = [\"typo\"]\nextra_skills = [\"o/r|skills/a\", \"x/y|tools/a\"]\n",
+    )
+    .unwrap();
+    let mut registry = String::new();
+    for (name, conf) in [
+        ("exec", Some(format!("$(: > {})\n", pwned.display()))),
+        (
+            "refs",
+            Some("SKILL_GROUPS=(bogus)\nEXTRA_SKILLS=(nope)\nTARGETS=(amp)\n".into()),
+        ),
+        ("escape", Some("TARGETS=(\u{1b})\n".into())),
+        ("without", None),
+    ] {
+        let project = dir.path().join(name);
+        fs::create_dir(&project).unwrap();
+        if let Some(conf) = conf {
+            fs::write(project.join(".manul.conf"), conf).unwrap();
+        }
+        registry += &format!("{}\n", project.display());
+    }
+    fs::write(config.join("projects"), registry).unwrap();
+
+    let (code, stdout, stderr) = check_config(dir.path());
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+    for expected in [
+        "error: unknown skill group: typo",
+        "error: conflicting skill entries for 'a'",
+        "exec/.manul.conf: line 1 is not a literal",
+        "refs/.manul.conf: unknown skill group: bogus",
+        "refs/.manul.conf: skipping malformed skill entry: nope",
+        "refs/.manul.conf: unsupported project skill target: amp",
+        "escape/.manul.conf: line 1: unsafe character",
+        "without/.manul.conf: ",
+    ] {
+        assert!(stderr.contains(expected), "missing {expected}: {stderr}");
+    }
+    assert!(!stderr.contains('\u{1b}'), "{stderr:?}");
+    assert!(!pwned.exists(), ".manul.conf was executed");
 }

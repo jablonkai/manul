@@ -6,6 +6,14 @@ user-facing change bumps the patch version and adds its entry under that
 version's own heading. Entries reference the pull request that introduced them. Earlier history is in the git log and the
 [GitHub releases](https://github.com/jablonkai/manul/releases).
 
+## 0.3.147
+
+### Security
+
+- A project skill directory that contains a symlink, or leads into the
+  project's `.git`, is refused. Installing a project's skills could otherwise
+  write files outside the project (#491).
+
 ## 0.3.146
 
 ### Fixed

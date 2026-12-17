@@ -1722,6 +1722,72 @@ fn project_skill_with_a_symlinked_skill_md_is_refused() {
     }
 }
 
+/// gh also writes through any other symlink in the skill directory, and a
+/// skill directory may lead into `.git`: neither may be installed into.
+#[cfg(unix)]
+#[test]
+fn project_skill_dirs_with_symlinks_or_leading_into_git_are_refused() {
+    use std::os::unix::fs::symlink;
+    let (_dir, bin, config, home, project, log) = refresh_fixture();
+    fs::write(config.join("projects"), format!("{}\n", project.display())).unwrap();
+    let skills = project.join(".claude/skills");
+    let skill = skills.join("x");
+    fs::create_dir_all(project.join(".git/hooks")).unwrap();
+    fs::write(project.join("inner"), "").unwrap();
+    let run = || {
+        let _ = fs::remove_file(&log);
+        manul()
+            .env("MANUL_CONFIG_DIR", &config)
+            .env("MANUL_TEST_LOG", &log)
+            .env("HOME", &home)
+            .env("PATH", &bin)
+            .args(["--only", "projects"])
+            .output()
+            .unwrap()
+    };
+    // An installed and a missing skill: neither updated nor installed.
+    for installed in [true, false] {
+        for (link, target) in [
+            ("LICENSE.txt", home.join("precious")),
+            ("scripts", home.clone()),
+            ("a/b/deep", home.join("missing")),
+            ("config", project.join("inner")),
+        ] {
+            let _ = fs::remove_dir_all(&skill);
+            fs::create_dir_all(skill.join(link).parent().unwrap()).unwrap();
+            if installed {
+                fs::write(skill.join("SKILL.md"), skill_md("owner/repo", "skills/x")).unwrap();
+            }
+            symlink(&target, skill.join(link)).unwrap();
+            let output = run();
+            let shown = summary(&output);
+            assert!(!output.status.success(), "{link}: {shown}");
+            assert!(
+                shown.contains(&format!("{link}: it is a symlink")),
+                "{link}: {shown}"
+            );
+            assert!(!log.exists(), "{link}: gh must not run");
+        }
+    }
+    fs::remove_dir_all(&skill).unwrap();
+    for target in [".git", ".git/hooks"] {
+        symlink(project.join(target), &skill).unwrap();
+        let output = run();
+        let shown = summary(&output);
+        assert!(!output.status.success(), "{target}: {shown}");
+        assert!(shown.contains("into its .git"), "{target}: {shown}");
+        assert!(!log.exists(), "{target}: gh must not run");
+        fs::remove_file(&skill).unwrap();
+    }
+    // Regular files and directories do not stand in the way.
+    fs::create_dir_all(skill.join("scripts")).unwrap();
+    fs::write(skill.join("scripts/run.sh"), "").unwrap();
+    let output = run();
+    assert!(output.status.success(), "{}", summary(&output));
+    let calls = fs::read_to_string(&log).unwrap();
+    assert!(calls.contains("skill install owner/repo"), "{calls}");
+}
+
 /// gh skips a symlinked skill directory and fails when nothing else was
 /// requested, so such a skill is left to the target holding the real one.
 #[cfg(unix)]

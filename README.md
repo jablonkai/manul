@@ -562,8 +562,9 @@ pin changes. Without that record (gh drops it when it updates a skill), and
 always in a project, the repository and path gh noted in the skill's
 `SKILL.md` must match the configured ones; otherwise the skill is reinstalled
 from the configured source, overwriting its files. A `SKILL.md` that is a
-symlink is never written through: it is left in place globally and recorded as
-a failure in a project.
+symlink is never written through: globally it is left in place. In a project, a
+skill directory containing any symlink is refused and recorded as a failure,
+because gh would write the skill's files through it.
 Android skills are global-only — `android:` entries inside a
 project config are ignored with a warning. An unknown skill group (globally in
 `enabled_groups` or in a project's `SKILL_GROUPS`) prints a warning and is
@@ -579,8 +580,8 @@ value or malformed skill entry is skipped and recorded as a failure while the
 valid ones still install. The pin marker is always written as a fresh file,
 never through a symlink, and a failure to write it is recorded as a failure; a
 symlinked or oversized marker counts as no recorded pin. A project skill
-directory (or skill) that resolves outside the project root, for example
-through a symlink, is refused and recorded as a failure for that target. An unreadable
+directory (or skill) that resolves outside the project root or into its
+`.git`, for example through a symlink, is refused and recorded as a failure for that target. An unreadable
 project registry fails the `projects` step, and an unresolvable `$HOME` fails
 the `skills`, `android-skills`, `agents` and `claude-md` steps.
 

@@ -56,10 +56,12 @@ fn installed_pin(marker: &Path) -> Option<String> {
     fs::read_to_string(marker).ok().map(|s| s.trim().to_owned())
 }
 
-/// Checks that `path` resolves beneath `root` once every existing component
-/// (symlinks included) is resolved. Missing trailing components are fine: gh
-/// creates them, and they are fixed names that cannot contain `..`. An error
-/// means the path could not be resolved (e.g. a dangling symlink).
+/// Checks that `path` resolves beneath `root`, and not into its `.git`, once
+/// every existing component (symlinks included) is resolved. A skill written
+/// into `.git` could replace `.git/config`, which git runs commands from.
+/// Missing trailing components are fine: gh creates them, and they are fixed
+/// names that cannot contain `..`. An error means the path could not be
+/// resolved (e.g. a dangling symlink).
 fn stays_within(root: &Path, path: &Path) -> io::Result<bool> {
     let root = fs::canonicalize(root)?;
     let mut existing = path;
@@ -73,20 +75,64 @@ fn stays_within(root: &Path, path: &Path) -> io::Result<bool> {
             Err(e) => return Err(e),
         }
     }
-    Ok(fs::canonicalize(existing)?.starts_with(&root))
+    Ok(fs::canonicalize(existing)?
+        .strip_prefix(&root)
+        .is_ok_and(|inside| inside.components().all(|c| c.as_os_str() != ".git")))
+}
+
+/// The first symlink found inside `dir`, searched without following any. gh
+/// writes a skill's files through symlinks, and in a project both the links
+/// and the skill's repository may be chosen by whoever controls the project.
+/// gh itself never creates symlinks, so there is no legitimate one to keep.
+/// `dir` may be missing, or a symlink that was itself checked already.
+fn symlink_inside(dir: &Path) -> io::Result<Option<PathBuf>> {
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(current) = pending.pop() {
+        let entries = match fs::read_dir(&current) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound && current == dir => return Ok(None),
+            entries => entries?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            if kind.is_symlink() {
+                return Ok(Some(entry.path()));
+            }
+            if kind.is_dir() {
+                pending.push(entry.path());
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Why a project skill path must not be written to, or `None` when it stays
-/// inside the project root.
+/// inside the project root and out of its `.git`.
 fn escapes_project(root: &Path, path: &Path) -> Option<String> {
     let shown = skills::escape_control(&path.display().to_string());
     match stays_within(root, path) {
         Ok(true) => None,
-        Ok(false) => Some(format!("refusing {shown}: it resolves outside the project")),
+        Ok(false) => Some(format!(
+            "refusing {shown}: it resolves outside the project or into its .git"
+        )),
         Err(e) => Some(format!(
             "refusing {shown}: cannot resolve it inside the project: {e}"
         )),
     }
+}
+
+/// Why the project skill directory `skill_dir` must not be installed into or
+/// updated, or `None` when gh can only write inside it.
+fn unsafe_project_skill(root: &Path, skill_dir: &Path) -> Option<String> {
+    let shown = |path: &Path| skills::escape_control(&path.display().to_string());
+    escapes_project(root, skill_dir).or_else(|| match symlink_inside(skill_dir) {
+        Ok(None) => None,
+        Ok(Some(link)) => Some(format!("refusing {}: it is a symlink", shown(&link))),
+        Err(e) => Some(format!(
+            "refusing {}: cannot check it for symlinks: {e}",
+            shown(skill_dir)
+        )),
+    })
 }
 
 /// The skill argument for `gh skill install`. A path is passed with a
@@ -543,22 +589,18 @@ impl App {
             let label = format!("gh skill install {name} → {}", target.agent);
             let skill_dir = target.dir.as_ref().map(|dir| dir.join(name));
             if let Some(skill_dir) = &skill_dir {
-                if let Some(reason) = root.and_then(|root| escapes_project(root, skill_dir)) {
+                if let Some(reason) = root.and_then(|root| unsafe_project_skill(root, skill_dir)) {
                     self.runner.fail(label, reason);
                     continue;
                 }
                 let skill_md = skill_dir.join("SKILL.md");
                 let md_type = fs::symlink_metadata(&skill_md).map(|m| m.file_type());
-                // gh writes through a symlinked SKILL.md, wherever it leads.
+                // gh writes through a symlinked SKILL.md, wherever it leads
+                // (in a project, any symlink was refused above).
                 if md_type.as_ref().is_ok_and(|t| t.is_symlink()) {
                     let shown = skills::escape_control(&skill_md.display().to_string());
-                    if root.is_some() {
-                        self.runner
-                            .fail(label, format!("refusing {shown}: it is a symlink"));
-                    } else {
-                        self.runner
-                            .skip(label, format!("{shown} is a symlink; left in place"));
-                    }
+                    self.runner
+                        .skip(label, format!("{shown} is a symlink; left in place"));
                     continue;
                 }
                 if md_type.is_ok_and(|t| t.is_file()) {

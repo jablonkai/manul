@@ -12,7 +12,7 @@ repository = "https://github.com/jablonkai/manul"
 serde_json = "1"
 sha2 = "0.10"
 tempfile = "3"
-toml = "0.8"
+toml = "1.2"
 toml_edit = "0.22"
 
 [target.'cfg(unix)'.dependencies]

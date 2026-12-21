@@ -6,6 +6,13 @@ user-facing change bumps the patch version and adds its entry under that
 version's own heading. Entries reference the pull request that introduced them. Earlier history is in the git log and the
 [GitHub releases](https://github.com/jablonkai/manul/releases).
 
+## 0.3.148
+
+### Changed
+
+- Config files may use TOML 1.1 syntax, such as inline tables that span several
+  lines (#492).
+
 ## 0.3.147
 
 ### Security

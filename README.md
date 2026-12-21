@@ -1009,7 +1009,11 @@ The Cargo package version is the single version source and releases use matching
    creates the tag on that commit together with the GitHub Release. Only the
    current version is released; older untagged versions are not backfilled. A
    failed release leaves no tag, so the next push to `main` or a manual
-   `workflow_dispatch` of `Auto release` retries it.
+   `workflow_dispatch` of `Auto release` retries it. When `CI` on `main` or
+   the release failed only because GitHub had no free runner, the
+   `Retry unacquired runners` workflow (`.github/workflows/retry.yml`) re-runs
+   those jobs until one is found, up to 12 attempts, as long as the commit is
+   still the tip of `main`. Real failures are never re-run.
 
    A release can still be cut by hand by pushing a tag that exactly matches the
    `version` in `Cargo.toml` (`git tag -a vX.Y.Z -m "vX.Y.Z" && git push

@@ -1,0 +1,119 @@
+name: Retry unacquired runners
+
+# GitHub gives up on a job when no hosted runner picks it up for a while, which
+# happens to macOS jobs when capacity is short. That fails CI on main, and with
+# it the release waiting for CI. This re-runs such jobs until a runner is found.
+# A job that ran and failed, or was cancelled by hand, is never re-run.
+#
+# One job follows the commit until it is released, instead of reacting to each
+# failure: re-runs started with GITHUB_TOKEN need not trigger workflows again.
+
+on:
+  workflow_run:
+    workflows: [CI, Auto release]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: retry-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    name: Retry
+    # `branches` also matches a fork's pull request from a branch named main.
+    if: >-
+      github.event.workflow_run.conclusion != 'success' &&
+      github.event.workflow_run.event != 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    steps:
+      - name: Re-run jobs that never got a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+          MAX_ATTEMPTS: 12
+          POLL_SECONDS: 60
+          RETRY_SECONDS: 600
+        run: |
+          # Hours of polling must survive a single failed request.
+          api() {
+            gh api "$@" || { sleep "$POLL_SECONDS"; gh api "$@"; }
+          }
+
+          # The latest main run of workflow file $1 for this commit, as
+          # "<id> <status> <conclusion> <attempt>"; empty when there is none.
+          latest_run() {
+            api "repos/$REPO/actions/workflows/$1/runs?head_sha=$SHA&branch=main&per_page=20" \
+              --jq '[.workflow_runs[] | select(.event != "pull_request")][0] // empty
+                    | "\(.id) \(.status) \(.conclusion) \(.run_attempt)"'
+          }
+
+          # Whether run $1 failed only because of missing runners. A release
+          # that gave up on CI counts too: it is re-run once CI has passed.
+          retryable() {
+            local jobs id name messages found=
+            jobs=$(api "repos/$REPO/actions/runs/$1/jobs?filter=latest&per_page=100" \
+              --jq '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped")
+                    | "\(.id) \(.name)"')
+            while read -r id name; do
+              [ -n "$id" ] || continue
+              found=1
+              case "$name" in *"CI passed for this commit") continue ;; esac
+              messages=$(api "repos/$REPO/check-runs/$id/annotations" --jq '.[].message')
+              case "$messages" in *"not acquired by Runner"*) ;; *) return 1 ;; esac
+            done <<<"$jobs"
+            [ -n "$found" ]
+          }
+
+          while :; do
+            # A newer commit runs its own CI and release; releasing this one
+            # late would make an older version the latest release.
+            tip=$(api "repos/$REPO/git/ref/heads/main" --jq .object.sha)
+            if [ "$tip" != "$SHA" ]; then
+              echo "main moved on to $tip; nothing to retry."
+              exit 0
+            fi
+
+            next=
+            for workflow in ci.yml tag.yml; do
+              read -r id status conclusion attempt <<<"$(latest_run "$workflow")" || true
+              if [ -z "$id" ]; then
+                echo "$workflow has no run for $SHA."
+                exit 0
+              fi
+              if [ "$status" != completed ] || [ "$conclusion" != success ]; then
+                next=$workflow
+                break
+              fi
+            done
+            if [ -z "$next" ]; then
+              echo "CI and release succeeded for $SHA."
+              exit 0
+            fi
+
+            if [ "$status" = completed ]; then
+              if ! retryable "$id"; then
+                echo "$next run $id ended with $conclusion for another reason; not retrying."
+                exit 0
+              fi
+              if [ "$attempt" -ge "$MAX_ATTEMPTS" ]; then
+                echo "::error::$next run $id got no runner in $attempt attempts; re-run it by hand"
+                exit 1
+              fi
+              if [ "$attempt" -gt 1 ]; then
+                sleep "$RETRY_SECONDS"
+              fi
+              echo "Re-running failed jobs of $next run $id (attempt $((attempt + 1)))."
+              api -X POST "repos/$REPO/actions/runs/$id/rerun-failed-jobs" --silent
+            fi
+            sleep "$POLL_SECONDS"
+          done

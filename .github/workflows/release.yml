@@ -97,6 +97,9 @@ jobs:
     name: Build (${{ matrix.target }})
     needs: [verify, check-tag-matches-version]
     strategy:
+      # A target that got no runner must not cancel the others, or retry.yml
+      # could not tell it from a real failure.
+      fail-fast: false
       matrix:
         include:
           - os: macos-latest

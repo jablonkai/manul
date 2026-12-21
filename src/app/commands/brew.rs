@@ -1120,6 +1120,17 @@ mod tests {
     }
 
     #[test]
+    fn write_brew_config_accepts_the_toml_the_config_reader_accepts() {
+        // `toml` reads the config and `toml_edit` writes it: when only one of
+        // them supports TOML 1.1, a valid config cannot be saved.
+        let steps = "steps = [\n  { id = \"self\",\n    enabled = true, },\n]\n";
+        let (_dir, saved) = write_and_reload(&format!("{steps}\n[brew]\nbrews = [\"jq\"]\n"));
+        assert!(saved.starts_with(steps), "{saved}");
+        let parsed: toml::Table = toml::from_str(&saved).unwrap();
+        assert_eq!(parsed["brew"]["brews"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
     fn write_brew_config_replaces_commented_brew_header() {
         let (_dir, saved) = write_and_reload("[brew] # packages\nbrews = [\"jq\"]\n");
         assert_eq!(saved.matches("[brew]").count(), 1, "{saved}");

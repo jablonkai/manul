@@ -136,3 +136,29 @@ fn agents_prune_refuses_to_run_without_home() {
         assert!(stderr.contains("$HOME"), "HOME={home:?}: {stderr}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn fake_tools_can_run_at_once_while_other_tests_start_processes() {
+    // On Linux a tool cannot be executed while any process holds it open for
+    // writing, and a concurrently forked child briefly holds every descriptor
+    // of this process.
+    let dir = tempfile::tempdir().unwrap();
+    std::thread::scope(|scope| {
+        for thread in 0..8 {
+            let dir = dir.path();
+            scope.spawn(move || {
+                for i in 0..25 {
+                    let tool = dir.join(format!("tool-{thread}-{i}"));
+                    make_executable(&tool, "#!/bin/sh\nexit 0\n");
+                    let status = Command::new(&tool).status();
+                    assert!(
+                        status.as_ref().is_ok_and(|s| s.success()),
+                        "{}: {status:?}",
+                        tool.display()
+                    );
+                }
+            });
+        }
+    });
+}

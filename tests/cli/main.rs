@@ -25,7 +25,7 @@ mod xcode;
 use std::ops::{Deref, DerefMut};
 use std::process::Command;
 #[cfg(unix)]
-use std::{fs, os::unix::fs::PermissionsExt};
+use std::{fs, io::Write, os::unix::fs::PermissionsExt, process::Stdio};
 
 /// A `manul` command together with the sandbox directory it runs in.
 ///
@@ -137,8 +137,21 @@ pub fn output_when_free(command: &mut Command) -> std::process::Output {
     }
 }
 
+/// Writes a fake tool that can be executed right away. A child process does the
+/// writing: a write descriptor of this process could be inherited by a child
+/// another test thread forks meanwhile, and `manul` would then fail to run the
+/// tool with ETXTBSY (see [`output_when_free`]).
 #[cfg(unix)]
 pub fn make_executable(path: &std::path::Path, contents: &str) {
-    fs::write(path, contents).unwrap();
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", "exec /bin/cat > \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = writer.stdin.take().unwrap();
+    stdin.write_all(contents.as_bytes()).unwrap();
+    drop(stdin);
+    assert!(writer.wait().unwrap().success(), "{}", path.display());
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }

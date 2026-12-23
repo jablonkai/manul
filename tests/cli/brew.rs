@@ -9,12 +9,10 @@ fn brew_installed_check_does_not_print_package_files() {
     fs::create_dir_all(&bin).unwrap();
     fs::create_dir_all(&config).unwrap();
     let brew = bin.join("brew");
-    fs::write(
+    make_executable(
         &brew,
         "#!/bin/sh\nif [ \"$1 $2 $3\" = \"list --formula demo\" ]; then\n  echo /opt/homebrew/Cellar/demo/1.0/bin/demo\n  exit 0\nfi\nexit 1\n",
-    )
-    .unwrap();
-    fs::set_permissions(&brew, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     fs::write(
         config.join("config.toml"),
         "[brew]\ntaps=[]\nbrews=[\"demo\"]\ncasks=[]\n",
@@ -44,7 +42,7 @@ fn groups_brew_results_in_the_final_summary() {
     fs::create_dir_all(&bin).unwrap();
     fs::create_dir_all(&config).unwrap();
     let brew = bin.join("brew");
-    fs::write(
+    make_executable(
         &brew,
         r#"#!/bin/sh
 case "$*" in
@@ -62,9 +60,7 @@ case "$*" in
 esac
 exit 0
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&brew, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     fs::write(
         config.join("config.toml"),
         "[brew]\ntaps=[]\nbrews=[\"old\", \"fresh\"]\ncasks=[\"installed-app\"]\n",
@@ -123,12 +119,10 @@ fn brew_install_migrates_malformed_legacy_config_to_typed_toml() {
     fs::create_dir_all(&bin).unwrap();
     fs::create_dir_all(&config).unwrap();
     let brew = bin.join("brew");
-    fs::write(
+    make_executable(
         &brew,
         "#!/bin/sh\nif [ \"$1 $2 $3\" = \"list --formula chezmoi\" ]; then\n  exit 0\nfi\nexit 1\n",
-    )
-    .unwrap();
-    fs::set_permissions(&brew, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     fs::write(
         config.join("config.toml"),
         "[brew]\ntap = [\n  \"homebrew/cask\"\n]\npackages = [\n  brew \"gh\"\n]\n",
@@ -169,12 +163,10 @@ fn brew_install_reports_package_already_in_config() {
     fs::create_dir_all(&bin).unwrap();
     fs::create_dir_all(&config).unwrap();
     let brew = bin.join("brew");
-    fs::write(
+    make_executable(
         &brew,
         "#!/bin/sh\nif [ \"$1 $2 $3\" = \"list --formula jq\" ]; then\n  exit 0\nfi\nexit 1\n",
-    )
-    .unwrap();
-    fs::set_permissions(&brew, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     fs::write(
         config.join("config.toml"),
         "[brew]\ntaps=[]\nbrews=[\"jq\"]\ncasks=[]\n",
@@ -210,7 +202,7 @@ fn brew_uninstall_short_name_removes_tap_qualified_config_entry() {
     fs::create_dir_all(&bin).unwrap();
     fs::create_dir_all(&config).unwrap();
     let brew = bin.join("brew");
-    fs::write(
+    make_executable(
         &brew,
         r#"#!/bin/sh
 case "$*" in
@@ -218,9 +210,7 @@ case "$*" in
 esac
 exit 1
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&brew, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let path = config.join("config.toml");
     fs::write(
         &path,
@@ -258,8 +248,7 @@ fn brew_uninstall_reports_package_not_in_config() {
     fs::create_dir_all(&bin).unwrap();
     fs::create_dir_all(&config).unwrap();
     let brew = bin.join("brew");
-    fs::write(&brew, "#!/bin/sh\nexit 1\n").unwrap();
-    fs::set_permissions(&brew, fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(&brew, "#!/bin/sh\nexit 1\n");
     fs::write(
         config.join("config.toml"),
         "[brew]\ntaps=[]\nbrews=[]\ncasks=[]\n",

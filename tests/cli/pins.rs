@@ -26,12 +26,6 @@ esac
 "#;
 
 #[cfg(unix)]
-fn sha256(text: &str) -> String {
-    use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(text.as_bytes()))
-}
-
-#[cfg(unix)]
 #[test]
 fn pins_prints_installer_checksums_and_marks_changes() {
     let dir = tempfile::tempdir().unwrap();
@@ -40,9 +34,9 @@ fn pins_prints_installer_checksums_and_marks_changes() {
     fs::create_dir_all(&bin).unwrap();
     fs::create_dir_all(&config).unwrap();
     make_executable(&bin.join("curl"), FAKE_CURL);
-    let rustup = sha256("body:https://sh.rustup.rs");
+    let rustup = sha256_hex(b"body:https://sh.rustup.rs");
     let homebrew =
-        sha256("body:https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh");
+        sha256_hex(b"body:https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh");
     let flutter = "F".repeat(64);
     let stale = "0".repeat(64);
     fs::write(
@@ -64,7 +58,7 @@ fn pins_prints_installer_checksums_and_marks_changes() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stdout}\n{stderr}");
-    let gen_ai = sha256("body:https://picsart.com/gen-ai-cli/install.sh");
+    let gen_ai = sha256_hex(b"body:https://picsart.com/gen-ai-cli/install.sh");
     let lines: Vec<_> = stdout.lines().collect();
     assert_eq!(lines.len(), 8, "{stdout}");
     assert_eq!(lines[0], "pin_sha256 = [");

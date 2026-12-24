@@ -197,7 +197,12 @@ pub(crate) fn fetch_bytes_with_status(
 
 /// The lowercase hex SHA-256 digest of `bytes`.
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    hex(&Sha256::digest(bytes))
+}
+
+/// `bytes` in lowercase hex.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 pub(crate) fn is_sha256_hex(value: &str) -> bool {
@@ -290,6 +295,14 @@ mod tests {
         let items: Vec<usize> = (0..MAX_PARALLEL_FETCHES * 2 + 1).collect();
         assert_eq!(fetch_all(&items, |n| *n), items);
         assert!(fetch_all(&[] as &[u8], |n| *n).is_empty());
+    }
+
+    #[test]
+    fn sha256_hex_matches_a_known_digest() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 
     #[test]

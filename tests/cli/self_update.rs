@@ -727,7 +727,6 @@ fn platform_asset_name() -> Option<&'static str> {
 /// itself when `None`).
 #[cfg(unix)]
 fn asset_release(tag: &str, name: &str, checksum_of: Option<&[u8]>) -> (String, tempfile::TempDir) {
-    use sha2::{Digest, Sha256};
     let api = "https://api.github.com/repos/example/manul/releases/assets";
     let json = format!(
         r#"{{"tag_name":"{tag}","draft":false,"prerelease":false,"assets":[
@@ -740,8 +739,8 @@ fn asset_release(tag: &str, name: &str, checksum_of: Option<&[u8]>) -> (String, 
         tag.trim_start_matches('v')
     );
     fs::write(dir.path().join("1"), &binary).unwrap();
-    let hash = Sha256::digest(checksum_of.unwrap_or(binary.as_bytes()));
-    fs::write(dir.path().join("2"), format!("{hash:x}  {name}\n")).unwrap();
+    let hash = sha256_hex(checksum_of.unwrap_or(binary.as_bytes()));
+    fs::write(dir.path().join("2"), format!("{hash}  {name}\n")).unwrap();
     (json, dir)
 }
 

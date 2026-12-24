@@ -231,9 +231,9 @@ mv "$stage/flutter" "$MANUL_FLUTTER_DIR"
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::download::sha256_hex;
     use crate::config::Config;
     use crate::runner::{ResultKind, Runner};
-    use sha2::{Digest, Sha256};
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
@@ -500,7 +500,7 @@ echo "${MANUL_TEST_ACTUAL_SHA:-0000000000000000000000000000000000000000000000000
             make_fake_executable(&bin.join("curl"), FAKE_CURL);
             let sentinel = dir.path().join("ran.marker");
             let body = format!("#!/bin/sh\ntouch '{}'\n", sentinel.display());
-            let hash = format!("{:x}", Sha256::digest(body.as_bytes()));
+            let hash = sha256_hex(body.as_bytes());
             let config = Config {
                 pin_sha256: vec![format!("testpin|{hash}")],
                 ..Config::default()
@@ -930,8 +930,8 @@ echo "${MANUL_TEST_ACTUAL_SHA:-0000000000000000000000000000000000000000000000000
                 eprintln!("skipping: shasum not on PATH");
                 return;
             }
-            let digest = format!("{:x}", Sha256::digest(b"archive-bytes"));
-            let wrong = format!("{:x}", Sha256::digest(b"other-bytes"));
+            let digest = sha256_hex(b"archive-bytes");
+            let wrong = sha256_hex(b"other-bytes");
             for (manifest_sha, should_install) in [(&digest, true), (&wrong, false)] {
                 let dir = tempfile::tempdir().unwrap();
                 let bin = dir.path().join("bin");

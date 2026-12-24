@@ -137,6 +137,16 @@ pub fn output_when_free(command: &mut Command) -> std::process::Output {
     }
 }
 
+/// The lowercase hex SHA-256 digest of `bytes`.
+#[cfg(unix)]
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 /// Writes a fake tool that can be executed right away. A child process does the
 /// writing: a write descriptor of this process could be inherited by a child
 /// another test thread forks meanwhile, and `manul` would then fail to run the

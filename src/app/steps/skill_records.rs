@@ -5,7 +5,7 @@
 //! the tree hash of the skill directory after manul's last install or update,
 //! a newline, and the directory path.
 
-use crate::app::download::sha256_hex;
+use crate::app::download::{hex, sha256_hex};
 use crate::app::steps::prune::{PruneCandidate, prune};
 use crate::config::Config;
 use crate::runner::Runner;
@@ -13,7 +13,7 @@ use crate::skills;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 /// Directory (inside the manul config dir) holding the skill records.
@@ -29,6 +29,20 @@ fn record_path(skill_dir: &Path, state_dir: &Path) -> PathBuf {
 fn feed(hasher: &mut Sha256, bytes: &[u8]) {
     hasher.update((bytes.len() as u64).to_le_bytes());
     hasher.update(bytes);
+}
+
+/// Lets [`io::copy`] write into a hasher.
+struct HashWriter<'a>(&'a mut Sha256);
+
+impl Write for HashWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Hashes a regular file like [`feed`], without holding it in memory. The open
@@ -48,7 +62,8 @@ fn feed_file(hasher: &mut Sha256, path: &Path) -> io::Result<()> {
         return Err(io::Error::other("not a regular file"));
     }
     hasher.update(meta.len().to_le_bytes());
-    if io::copy(&mut file.take(meta.len()), hasher)? != meta.len() {
+    let copied = io::copy(&mut file.take(meta.len()), &mut HashWriter(hasher))?;
+    if copied != meta.len() {
         return Err(io::Error::other("file changed while it was read"));
     }
     Ok(())
@@ -90,7 +105,7 @@ fn hash_dir(hasher: &mut Sha256, dir: &Path, rel: &Path) -> io::Result<()> {
 pub(crate) fn tree_hash(dir: &Path) -> io::Result<String> {
     let mut hasher = Sha256::new();
     hash_dir(&mut hasher, dir, Path::new(""))?;
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(hex(&hasher.finalize()))
 }
 
 /// Records the current content of `skill_dir` as what manul last installed.
@@ -314,13 +329,9 @@ mod tests {
         // recorded skill look edited.
         let tmp = tempfile::tempdir().unwrap();
         fs::write(tmp.path().join("SKILL.md"), "skill").unwrap();
-        let mut expected = Sha256::new();
-        feed(&mut expected, b"SKILL.md");
-        expected.update(b"f");
-        feed(&mut expected, b"skill");
         assert_eq!(
             tree_hash(tmp.path()).unwrap(),
-            format!("{:x}", expected.finalize())
+            "aba0c5413dbe5181c67790f13bd88582592f06e6f377c8d46924f0ce42d8e75b"
         );
     }
 

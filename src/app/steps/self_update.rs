@@ -1282,8 +1282,7 @@ mod tests {
 
     #[test]
     fn asset_checksum_must_match_the_published_file() {
-        use sha2::{Digest, Sha256};
-        let hash = format!("{:x}", Sha256::digest(b"binary"));
+        let hash = sha256_hex(b"binary");
         for file in [
             format!("{hash}  manul-x\n"),
             format!("{hash} *manul-x"),

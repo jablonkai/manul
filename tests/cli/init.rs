@@ -1,7 +1,5 @@
 use super::*;
 #[cfg(unix)]
-use sha2::{Digest, Sha256};
-#[cfg(unix)]
 use std::fs;
 
 /// Fake `curl`: logs the downloaded URL and writes an installer script that
@@ -85,12 +83,7 @@ fn init_runs_each_pinned_installer_with_isolated_tools() {
     make_executable(&bin.join("xcode-select"), "#!/bin/sh\nexit 0\n");
     let pins: Vec<String> = installers()
         .iter()
-        .map(|(pin, _, url)| {
-            format!(
-                "\"{pin}|{:x}\"",
-                Sha256::digest(installer_body(url).as_bytes())
-            )
-        })
+        .map(|(pin, _, url)| format!("\"{pin}|{}\"", sha256_hex(installer_body(url).as_bytes())))
         .collect();
     fs::write(
         config.join("config.toml"),

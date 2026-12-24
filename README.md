@@ -24,7 +24,7 @@ To build from source instead, manul requires Rust 1.89 or newer
 (`rust-version` in `Cargo.toml`):
 
 ```bash
-cargo install --path .
+cargo install --locked --path .
 ```
 
 `cargo install` puts the binary in `~/.cargo/bin/manul`, not at the default
@@ -972,7 +972,7 @@ The crate is split by responsibility:
 
 | Module | Responsibility |
 |---|---|
-| `app/` | CLI dispatch (`mod.rs`), argument parsing (`cli.rs`), `init` bootstrap, the pinned installer trust boundary and `manul pins` (`pins.rs`) |
+| `app/` | CLI dispatch (`mod.rs`), argument parsing (`cli.rs`), `init` bootstrap, downloads (`download.rs`), the pinned installer trust boundary (`installer.rs`) and `manul pins` (`pins.rs`) |
 | `app/steps/` | ordered step registry and selection (`mod.rs`), one file per step family (brew, flutter, xcode, cargo, npm, uv, chezmoi, self-update, …) |
 | `app/commands/` | `config`, `brew`, `project`, `agents prune`, `skills prune` and `self rollback` subcommands |
 | `config/` | embedded defaults, strict TOML layering (`load.rs`, `sections.rs`), legacy recovery, value validation, user template |
@@ -987,6 +987,13 @@ cargo fmt -- --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 cargo run -- --list
+```
+
+To run a single test:
+
+```bash
+cargo test --lib <name_substring>          # unit tests in src/
+cargo test --test cli <module>::<name>     # end-to-end tests in tests/cli/
 ```
 
 The CLI tests in `tests/cli/` run the built binary against a temporary `HOME`
